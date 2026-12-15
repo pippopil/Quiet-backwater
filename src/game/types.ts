@@ -359,4 +359,5 @@ export interface PlayerSaveState {
   totalMoneyEarned: number;
   shiftsCompleted: number;
   cameraMode: CameraMode;
+  hardcoreMode: boolean;
 }

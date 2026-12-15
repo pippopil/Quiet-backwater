@@ -25,7 +25,30 @@ export function createInitialSaveState(): PlayerSaveState {
       ing_garlic: 2,
       ing_corn_crushed: 2,
     },
-    groundbaitBatches: [],
+    groundbaitBatches: [
+      {
+        id: 'gb_starter_garlic',
+        name: 'Сухарная «Чеснок»',
+        baseId: 'ing_breadcrumbs',
+        aromaId: 'ing_garlic',
+        additiveId: 'ing_corn_crushed',
+        quality: 68,
+        attractBonus: 0.34,
+        marketValue: 110,
+        portions: 3,
+      },
+      {
+        id: 'gb_starter_vanilla',
+        name: 'Пшённая «Ваниль»',
+        baseId: 'ing_millet',
+        aromaId: 'ing_vanilla',
+        additiveId: 'ing_corn_crushed',
+        quality: 74,
+        attractBonus: 0.42,
+        marketValue: 135,
+        portions: 2,
+      },
+    ],
     activeGroundbait: null,
     equipped: {
       rodId: 'rod_float_bamboo',
@@ -42,6 +65,7 @@ export function createInitialSaveState(): PlayerSaveState {
     totalMoneyEarned: 0,
     shiftsCompleted: 0,
     cameraMode: 'first_person',
+    hardcoreMode: false,
   };
 }
 
@@ -55,6 +79,7 @@ export function loadSaveState(): PlayerSaveState {
     return {
       ...initial,
       ...parsed,
+      hardcoreMode: Boolean(parsed.hardcoreMode),
       baitInventory: { ...initial.baitInventory, ...(parsed.baitInventory ?? {}) },
       ingredientInventory: { ...initial.ingredientInventory, ...(parsed.ingredientInventory ?? {}) },
       equipped: { ...initial.equipped, ...(parsed.equipped ?? {}) },

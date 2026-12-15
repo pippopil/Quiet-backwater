@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Anchor,
   BookOpen,
+  Camera,
   CloudRain,
   Eye,
+  Flame,
   Gauge,
   Map,
   Pause,
@@ -13,6 +15,7 @@ import {
   Volume2,
   VolumeX,
   Wind,
+  Zap,
 } from 'lucide-react';
 import { LookJoystick, MovementDpad } from './TouchControls';
 import { BAIT_BY_ID, LINE_BY_ID, REEL_BY_ID, ROD_BY_ID } from '../game/data/catalog';
@@ -44,16 +47,20 @@ interface FishingHudProps {
   muted: boolean;
   onToggleCamera: () => void;
   onToggleMute: () => void;
+  onOpenPhotoMode: () => void;
   onOpenPause: () => void;
   onOpenHub: (tab?: 'waters' | 'shop' | 'market' | 'craft' | 'work' | 'diary') => void;
   onMoveInput: (x: number, y: number) => void;
   onLookInput: (lookX: number, lookY: number) => void;
   onPrimaryActionDown: () => void;
   onPrimaryActionUp: () => void;
+  onHookSet: () => void;
   onRetrieveLine: () => void;
   onChangeDrag: (drag: number) => void;
   onEquipTackle: (field: 'rodId' | 'reelId' | 'lineId' | 'baitId', id: string) => void;
   onThrowGroundbait: (batchId: string) => void;
+  onClearGroundbait: () => void;
+  onToggleHardcore: () => void;
   onAdvanceTime: () => void;
 }
 
@@ -69,19 +76,36 @@ export function FishingHud({
   muted,
   onToggleCamera,
   onToggleMute,
+  onOpenPhotoMode,
   onOpenPause,
   onOpenHub,
   onMoveInput,
   onLookInput,
   onPrimaryActionDown,
   onPrimaryActionUp,
+  onHookSet,
   onRetrieveLine,
   onChangeDrag,
   onEquipTackle,
   onThrowGroundbait,
+  onClearGroundbait,
+  onToggleHardcore,
   onAdvanceTime,
 }: FishingHudProps) {
   const [tackleOpen, setTackleOpen] = useState(false);
+  const [selectedBatchId, setSelectedBatchId] = useState<string>(
+    () => save.groundbaitBatches[0]?.id ?? '',
+  );
+
+  useEffect(() => {
+    if (save.groundbaitBatches.length === 0) {
+      setSelectedBatchId('');
+      return;
+    }
+    if (!save.groundbaitBatches.some((b) => b.id === selectedBatchId)) {
+      setSelectedBatchId(save.groundbaitBatches[0].id);
+    }
+  }, [save.groundbaitBatches, selectedBatchId]);
 
   const rod = ROD_BY_ID[save.equipped.rodId];
   const reel = REEL_BY_ID[save.equipped.reelId];
@@ -111,6 +135,13 @@ export function FishingHud({
         ? '↓'
         : '→';
 
+  const isHardcore = Boolean(save.hardcoreMode);
+  const showHookSetButton = !isHardcore && (phase === 'waiting' || phase === 'biting');
+  const selectedBatch =
+    save.groundbaitBatches.find((b) => b.id === selectedBatchId) ?? save.groundbaitBatches[0] ?? null;
+
+  // In Hardcore Mode, the primary button never changes text/color during a bite so the player
+  // must read the float/tip motion or feel the spinning retrieve vibration.
   const primaryLabel =
     phase === 'idle'
       ? 'Забросить'
@@ -118,20 +149,25 @@ export function FishingHud({
         ? `Сила ${Math.round(castPower * 100)}%`
         : phase === 'casting'
           ? 'Летит...'
-          : phase === 'waiting'
+          : phase === 'waiting' || (phase === 'biting' && isHardcore)
             ? rod.rigType === 'spinning'
               ? 'Проводка'
               : 'Подмотать'
             : phase === 'biting'
-              ? 'ПОДСЕЧЬ!'
+              ? rod.rigType === 'spinning'
+                ? 'Проводка'
+                : 'Подмотать'
               : 'МОТАТЬ';
 
   const primaryButtonClass =
+    phase === 'fighting'
+      ? 'bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] border-2 border-[#fff0c2]'
+      : 'bg-[#2a6b4e] hover:bg-[#347f5d] text-[#f4f7f2] border border-[#72b895]/45';
+
+  const hookSetButtonClass =
     phase === 'biting'
-      ? 'bg-[#e0522b] hover:bg-[#ef6139] text-white border-2 border-[#ffd494]'
-      : phase === 'fighting'
-        ? 'bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] border-2 border-[#fff0c2]'
-        : 'bg-[#2a6b4e] hover:bg-[#347f5d] text-[#f4f7f2] border border-[#72b895]/45';
+      ? 'bg-[#e0522b] hover:bg-[#ef6139] text-white border-2 border-[#ffd494] shadow-2xl'
+      : 'bg-[#2c3329] hover:bg-[#3b4536] text-[#f3dfb0] border border-[#d4a853]/65 shadow-xl';
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-3 sm:p-4">
@@ -140,8 +176,19 @@ export function FishingHud({
         {/* Top-Left World Readout */}
         <div className="hud-panel rounded-xl px-3 py-2 sm:px-3.5 sm:py-2.5 pointer-events-auto w-full sm:w-auto sm:max-w-xl">
           <div className="flex items-center justify-between gap-2 sm:gap-3">
-            <div className="truncate font-display text-sm sm:text-lg font-semibold text-[#f3f7f2] tracking-wide">
-              {water.name}
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="truncate font-display text-sm sm:text-lg font-semibold text-[#f3f7f2] tracking-wide">
+                {water.name}
+              </div>
+              {isHardcore && (
+                <span
+                  data-testid="hardcore-badge"
+                  className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#4a1c15] border border-[#e07048]/60 text-[10px] font-bold tracking-wider uppercase text-[#ffbfa6]"
+                >
+                  <Flame className="w-3 h-3 text-[#f27c54]" />
+                  Хардкор
+                </span>
+              )}
             </div>
             <button
               type="button"
@@ -232,6 +279,20 @@ export function FishingHud({
             tabIndex={-1}
             onClick={(e) => {
               e.currentTarget.blur();
+              onOpenPhotoMode();
+            }}
+            aria-label="Фоторежим"
+            title="Фоторежим"
+            className="hud-panel hover:border-[#d4a853]/60 w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[#dce6dd] cursor-pointer"
+          >
+            <Camera className="w-4 h-4 text-[#d4a853]" />
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
               onToggleMute();
             }}
             aria-label={muted ? 'Включить звук' : 'Выключить звук'}
@@ -263,8 +324,11 @@ export function FishingHud({
           </div>
         )}
 
-        {phase === 'biting' && (
-          <div className="bg-[#c93e1d] border-2 border-[#ffd894] px-5 py-2 rounded-xl font-display text-xl sm:text-2xl font-bold tracking-wider text-white shadow-2xl">
+        {phase === 'biting' && !isHardcore && (
+          <div
+            data-testid="bite-alert-banner"
+            className="bg-[#c93e1d] border-2 border-[#ffd894] px-5 py-2 rounded-xl font-display text-xl sm:text-2xl font-bold tracking-wider text-white shadow-2xl"
+          >
             КЛЮЁТ! ЖМИТЕ ПОДСЕЧКУ!
           </div>
         )}
@@ -353,7 +417,7 @@ export function FishingHud({
         {/* Bottom-Left: Touch Walk Pad + Live Tackle Switcher */}
         <div className="flex flex-col items-start gap-2 pointer-events-auto">
           {tackleOpen && (
-            <div className="hud-panel-warm rounded-2xl p-3.5 w-[min(340px,88vw)] max-h-[48vh] overflow-y-auto custom-scroll">
+            <div className="hud-panel-warm rounded-2xl p-3.5 w-[min(340px,88vw)] max-h-[62vh] overflow-y-auto custom-scroll">
               <div className="flex items-center justify-between mb-2.5">
                 <span className="font-display text-sm uppercase tracking-wider text-[#e6be6c]">
                   Быстрая смена снастей
@@ -452,16 +516,37 @@ export function FishingHud({
                   </select>
                 </div>
 
-                {/* Throw Crafted Groundbait into the spot */}
-                <div className="pt-2 border-t border-white/10">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[#a9baa9]">Прикормить точку</span>
-                    {save.activeGroundbait && (
-                      <span className="text-[#7fd19f] font-mono-num">
-                        +{Math.round(save.activeGroundbait.bonus * 100)}% ({save.activeGroundbait.remainingCasts} забр.)
-                      </span>
+                {/* Full Groundbait Selection & Mid-Session Switching */}
+                <div className="pt-2 border-t border-white/10 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="quick-groundbait" className="text-[#a9baa9]">
+                      Прикормка точки
+                    </label>
+                    {save.activeGroundbait ? (
+                      <button
+                        type="button"
+                        onClick={onClearGroundbait}
+                        className="text-[11px] text-[#e39c88] hover:text-[#ffb9a6] cursor-pointer"
+                      >
+                        Убрать
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-[#7c9484]">Не активна</span>
                     )}
                   </div>
+
+                  {save.activeGroundbait && (
+                    <div
+                      data-testid="active-groundbait-status"
+                      className="rounded-lg bg-[#162b21] border border-[#62b587]/35 px-2.5 py-1.5 text-[11px] text-[#8be0ad] flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate font-semibold">{save.activeGroundbait.name}</span>
+                      <span className="font-mono-num shrink-0">
+                        +{Math.round(save.activeGroundbait.bonus * 100)}% · {save.activeGroundbait.remainingCasts} забр.
+                      </span>
+                    </div>
+                  )}
+
                   {save.groundbaitBatches.length === 0 ? (
                     <button
                       type="button"
@@ -469,28 +554,92 @@ export function FishingHud({
                         setTackleOpen(false);
                         onOpenHub('craft');
                       }}
-                      className="w-full py-1.5 rounded-lg bg-[#1c2b23] hover:bg-[#253a2f] text-[#cfe2d3] cursor-pointer"
+                      className="w-full py-2 rounded-lg bg-[#1c2b23] hover:bg-[#253a2f] text-[#cfe2d3] cursor-pointer font-semibold"
                     >
                       Замешать прикормку на базе
                     </button>
                   ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {save.groundbaitBatches.slice(0, 3).map((batch) => (
+                    <div className="space-y-1.5">
+                      <select
+                        id="quick-groundbait"
+                        data-testid="quick-groundbait-select"
+                        value={selectedBatch?.id ?? ''}
+                        onChange={(e) => setSelectedBatchId(e.target.value)}
+                        className="w-full bg-[#101a15] border border-white/15 rounded-lg px-2.5 py-2 text-[#edf3ee]"
+                      >
+                        {save.groundbaitBatches.map((batch) => (
+                          <option key={batch.id} value={batch.id}>
+                            {batch.name} (+{Math.round(batch.attractBonus * 100)}% · {batch.portions} порц.)
+                          </option>
+                        ))}
+                      </select>
+                      <div className="flex items-center gap-1.5">
                         <button
-                          key={batch.id}
                           type="button"
-                          onClick={() => onThrowGroundbait(batch.id)}
-                          className="px-2.5 py-1.5 rounded-lg bg-[#274b39] hover:bg-[#316049] text-white text-[11px] font-medium cursor-pointer"
+                          data-testid="quick-groundbait-apply"
+                          disabled={!selectedBatch}
+                          onClick={() => {
+                            if (selectedBatch) onThrowGroundbait(selectedBatch.id);
+                          }}
+                          className="flex-1 py-2 px-2.5 rounded-lg bg-[#275c43] hover:bg-[#317354] disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
                         >
-                          Забросить «{batch.name}» ({batch.portions})
+                          {save.activeGroundbait ? 'Сменить прикормку' : 'Прикормить точку'}
                         </button>
-                      ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTackleOpen(false);
+                            onOpenHub('craft');
+                          }}
+                          className="py-2 px-2.5 rounded-lg bg-[#192821] hover:bg-[#22362d] text-[#c4d8c8] text-xs cursor-pointer shrink-0"
+                        >
+                          Ещё
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
 
-                <div className="text-[11px] text-[#9eb4a3] pt-1">
-                  {forecast.tip}
+                {/* Hardcore Mode Quick Toggle */}
+                <div className="pt-2 border-t border-white/10 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#a9baa9]">Режим подсечки</span>
+                    <div className="flex items-center gap-1 bg-[#101a15] p-0.5 rounded-lg border border-white/10">
+                      <button
+                        type="button"
+                        data-testid="quick-mode-normal"
+                        onClick={() => {
+                          if (isHardcore) onToggleHardcore();
+                        }}
+                        className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                          !isHardcore
+                            ? 'bg-[#2a6b4e] text-white'
+                            : 'text-[#9ab09f] hover:text-white'
+                        }`}
+                      >
+                        Обычный
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="quick-mode-hardcore"
+                        onClick={() => {
+                          if (!isHardcore) onToggleHardcore();
+                        }}
+                        className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                          isHardcore
+                            ? 'bg-[#b53e22] text-white'
+                            : 'text-[#9ab09f] hover:text-white'
+                        }`}
+                      >
+                        Хардкор
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-[10px] text-[#9eb4a3] leading-snug">
+                    {isHardcore
+                      ? 'Без кнопки подсечки: следите за поплавком или ловите вибрацию при проводке спиннинга (+25% XP, +15% ₽).'
+                      : forecast.tip}
+                  </div>
                 </div>
               </div>
             </div>
@@ -547,39 +696,60 @@ export function FishingHud({
           )}
 
           <div className="flex flex-col items-end sm:flex-row sm:items-end gap-2 sm:gap-3.5">
-            {/* Fishing Action Controls (above Joystick on mobile, beside Joystick on desktop) */}
-            <div className="flex items-center gap-2">
-              {(phase === 'waiting' || phase === 'biting') && (
+            {/* Fishing Action Controls (stacked compactly above Joystick on mobile, horizontal beside Joystick on desktop) */}
+            <div className="flex flex-col items-end sm:flex-row sm:items-center gap-1.5 sm:gap-2">
+              {/* Dedicated Mobile & Desktop Hook-Set Button (Standard Mode only; hidden in Hardcore Mode) */}
+              {showHookSetButton && (
                 <button
                   type="button"
-                  onClick={onRetrieveLine}
-                  className="hud-panel hover:border-white/35 px-3 py-2.5 sm:px-3.5 sm:py-3 rounded-xl text-xs font-semibold text-[#d2dfd4] cursor-pointer whitespace-nowrap"
+                  data-testid="fishing-hookset-btn"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    onHookSet();
+                  }}
+                  className={`touch-none select-none min-w-[146px] sm:min-w-[152px] h-11 sm:h-15 px-4 sm:px-5 rounded-2xl font-display text-base sm:text-xl font-bold tracking-wide flex items-center justify-center gap-1.5 cursor-pointer transition-transform active:scale-95 ${hookSetButtonClass}`}
                 >
-                  Вынуть
+                  <Zap className="w-4 h-4 sm:w-5 sm:h-5" />
+                  <span>{phase === 'biting' ? 'ПОДСЕЧЬ!' : 'Подсечь'}</span>
                 </button>
               )}
 
-              <button
-                type="button"
-                data-testid="fishing-primary-action"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  onPrimaryActionDown();
-                }}
-                onPointerUp={(e) => {
-                  e.preventDefault();
-                  onPrimaryActionUp();
-                }}
-                onPointerLeave={() => {
-                  if (phase === 'fighting' || phase === 'waiting') {
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                {(phase === 'waiting' || phase === 'biting') && (
+                  <button
+                    type="button"
+                    onClick={onRetrieveLine}
+                    className="touch-none select-none hud-panel hover:border-white/35 px-2.5 sm:px-3.5 h-11 sm:h-12 rounded-xl text-xs font-semibold text-[#d2dfd4] cursor-pointer whitespace-nowrap"
+                  >
+                    Вынуть
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="fishing-primary-action"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    onPrimaryActionDown();
+                  }}
+                  onPointerUp={(e) => {
+                    e.preventDefault();
                     onPrimaryActionUp();
-                  }
-                }}
-                className={`min-w-[132px] sm:min-w-[164px] h-12 sm:h-15 px-4 sm:px-6 rounded-2xl font-display text-base sm:text-xl font-bold tracking-wide shadow-2xl flex items-center justify-center gap-2 cursor-pointer transition-transform active:scale-95 ${primaryButtonClass}`}
-              >
-                <Anchor className="w-4 h-4 sm:w-5 sm:h-5" />
-                <span>{primaryLabel}</span>
-              </button>
+                  }}
+                  onPointerCancel={() => {
+                    onPrimaryActionUp();
+                  }}
+                  onPointerLeave={() => {
+                    if (phase === 'fighting' || phase === 'waiting') {
+                      onPrimaryActionUp();
+                    }
+                  }}
+                  className={`touch-none select-none min-w-[116px] sm:min-w-[164px] h-11 sm:h-15 px-3.5 sm:px-6 rounded-2xl font-display text-sm sm:text-xl font-bold tracking-wide shadow-2xl flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-transform active:scale-95 ${primaryButtonClass}`}
+                >
+                  <Anchor className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                  <span>{primaryLabel}</span>
+                </button>
+              </div>
             </div>
 
             {/* Bottom-Right 3D Spatial Character Rotation Joystick (Джойстик вращения) */}

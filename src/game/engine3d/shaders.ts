@@ -362,9 +362,12 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
         vec3 V = normalize(cameraPosition - vWorldPos);
         vec3 L = normalize(uSunDir);
 
-        // 1. Rich Depth-Based Water Absorption + Sunlit Shallow Underwater Caustics
+        // 1. Rich Depth-Based Water Absorption + Shallow Sandy-Bed Blending + Sunlit Caustics
         float depthT = smoothstep(0.0, 26.0, shoreDist);
+        vec3 shallowSandTint = vec3(0.38, 0.34, 0.24);
+        float sandEdge = (1.0 - smoothstep(0.0, 2.35, shoreDist)) * smoothstep(-0.35, 0.35, shoreDist);
         vec3 waterBody = mix(uShallowColor, uDeepColor, depthT);
+        waterBody = mix(waterBody, mix(shallowSandTint, uShallowColor, 0.42), sandEdge * 0.65);
 
         // Animated underwater caustic web visible in clear near-shore shallows
         float shallowMask = (1.0 - smoothstep(0.2, 11.5, shoreDist)) * smoothstep(-0.2, 0.7, shoreDist);
@@ -380,6 +383,8 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
         // 2. TRUE Reflected Sky + Drifting Clouds + Wavy Distant Forest & Mountain Ridge Reflection!
         float NdotV = max(dot(N, V), 0.02);
         float fresnel = clamp(0.025 + 0.94 * pow(1.0 - NdotV, 4.5), 0.04, 0.93);
+        // Reduce reflection right at the wet shoreline edge so shallow sandy water reads cleanly
+        fresnel *= (0.45 + 0.55 * smoothstep(0.0, 2.4, shoreDist));
 
         vec3 R = reflect(-V, N);
         float reflY = clamp(abs(R.y), 0.0, 1.0);
@@ -436,12 +441,32 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
           col += vec3(1.0, 0.72, 0.34) * (lSpec * 1.85 + 0.14) * atten * uLanternIntensity;
         }
 
-        // 5. Organic Shoreline Lapping Foam + Wind Whitecaps + Bobber Foam
-        float shoreLine = smoothstep(1.8, 0.04, shoreDist) * smoothstep(-0.38, 0.12, shoreDist);
-        float shoreRipple = 0.5 + 0.5 * sin(wp.x * 0.88 + shoreDist * 2.5 + uTime * 2.1 + n1.x * 2.8);
-        float shoreFoam = shoreLine * smoothstep(0.36, 0.85, shoreRipple) * 0.46;
+        // 5. Organic Shoreline Lapping Foam + Pier Piling & Boat Hull Contact Foam + Wind Whitecaps
+        float shoreLine = smoothstep(2.05, 0.04, shoreDist) * smoothstep(-0.38, 0.14, shoreDist);
+        float shoreRipple = 0.5 + 0.5 * sin(wp.x * 0.92 + shoreDist * 2.8 + uTime * 2.15 + n1.x * 2.8);
+        float shoreFoam = shoreLine * smoothstep(0.32, 0.84, shoreRipple) * 0.52;
+
+        // Subtle broken waterline ripples around wooden pier pilings and moored rowboat hull
+        float postDist = min(
+          min(length(wp - vec2(-2.9, -9.8)), length(wp - vec2(2.9, -9.8))),
+          min(length(wp - vec2(-2.9, -4.6)), length(wp - vec2(2.9, -4.6)))
+        );
+        float foamBreakup = smoothstep(0.32, 0.78, vnoise(wp * 3.8 + vec2(uTime * 0.45, -uTime * 0.35)));
+        float postRing = smoothstep(0.54, 0.16, postDist) * (0.45 + 0.55 * sin(postDist * 11.0 - uTime * 2.6 + n2.x * 2.5)) * foamBreakup;
+
+        // Transform world XZ into moored boat's local rotated frame (rotation.y = -2.45 rad)
+        vec2 bRel = wp - vec2(-5.2, -13.4);
+        float bc = cos(2.45);
+        float bs = sin(2.45);
+        vec2 bLocal = vec2(bRel.x * bc - bRel.y * bs, bRel.x * bs + bRel.y * bc);
+        float boatHullDist = length(vec2(bLocal.x / 0.88, bLocal.y / 1.88));
+        float boatFoam = smoothstep(1.24, 0.98, boatHullDist) * smoothstep(0.76, 0.96, boatHullDist)
+                         * (0.4 + 0.6 * sin(boatHullDist * 14.0 - uTime * 2.2 + n1.y * 3.0))
+                         * foamBreakup;
+        float contactFoam = clamp(postRing * 0.28 + boatFoam * 0.22, 0.0, 0.35);
+
         float windWhitecap = smoothstep(0.68, 0.98, vCrest + n2.x * 0.22) * smoothstep(4.5, 11.0, uWindSpeed) * 0.44;
-        float totalFoam = clamp(shoreFoam + windWhitecap + bobFoam, 0.0, 0.76);
+        float totalFoam = clamp(shoreFoam + contactFoam + windWhitecap + bobFoam, 0.0, 0.8);
         vec3 foamColor = mix(vec3(0.78, 0.86, 0.90), vec3(0.98, 0.99, 1.0), clamp(uSunIntensity * 0.45, 0.3, 1.0));
         col = mix(col, foamColor, totalFoam);
 

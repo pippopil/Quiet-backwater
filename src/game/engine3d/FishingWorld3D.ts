@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { FISH_BY_ID } from '../data/fishCatalog';
@@ -40,6 +42,14 @@ import {
   computeLookForward,
   stepCharacterOrientation,
 } from './characterControls';
+import {
+  AdaptiveResolutionController,
+  FixedTimestepLoop,
+  computeAdaptiveExposure,
+  computeSpatialAudioPan,
+  computeWindDriftOffset,
+  snapShadowTarget,
+} from './renderTuning';
 import {
   PIER_DECK_Y,
   anglerGroundY,
@@ -311,13 +321,22 @@ export class FishingWorld3D {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
+  private smaaPass: SMAAPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private bokehPass: BokehPass | null = null;
   private envMapTex: THREE.Texture | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private isSoftwareGl: boolean;
+  private isMobile: boolean;
+  private shadowMapSize: number;
   private textures: TextureBundle;
   private callbacks: WorldCallbacks;
+  private fixedLoop = new FixedTimestepLoop();
+  private drs: AdaptiveResolutionController;
+  private photoMode = false;
+  private photoFocusM = 12;
+  private photoAperture = 0.0016;
 
   // Dynamic Lighting & Atmospheric Sky
   private sunLight: THREE.DirectionalLight;
@@ -365,10 +384,17 @@ export class FishingWorld3D {
   private roadSideGround: THREE.Mesh;
   private finishArch: THREE.Group;
 
-  // Weather Particles (Rain / Snow)
+  // Weather Particles (Rain / Snow) & Pooled Water Splash Droplets
   private weatherPoints: THREE.Points;
   private weatherPositions: Float32Array;
   private weatherCount = 320;
+  private splashPoints: THREE.Points;
+  private splashPositions: Float32Array;
+  private splashVelocities: Float32Array;
+  private splashLife: Float32Array;
+  private splashCount = 64;
+  private splashCursor = 0;
+  private lastFightSplashSec = 0;
 
   // Shared Procedural Geometries
   private trunkGeo: THREE.BufferGeometry;
@@ -396,6 +422,9 @@ export class FishingWorld3D {
   private anglerPitch = -0.05; // vertical look pitch (radians)
   private castYaw = Math.PI; // yaw locked for the active cast line/bobber
   private lookYawOffset = 0; // free 360° look-around offset while line is in water
+  private strikeKick = 0; // sharp rod kick on bite strike (especially spinning)
+  private falseStrikeKick = 0; // snappy upward rod twitch on early hook-set
+  private cameraShake = 0; // subtle camera micro-tremor for spinning strike feedback
   private fishingSync: FishingVisualSync = {
     phase: 'idle',
     rigType: 'float',
@@ -452,18 +481,25 @@ export class FishingWorld3D {
     this.callbacks = callbacks;
     this.timeHours = initialWeather.timeHours ?? timeOfDayToDefaultHour(initialWeather.timeOfDay);
     this.isSoftwareGl = detectSoftwareGl();
+    this.isMobile =
+      typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const maxDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.75 : 2);
+    this.drs = new AdaptiveResolutionController(maxDpr);
 
-    // Renderer with ACES Filmic Tone Mapping & Real Soft Shadows on every device
+    // Renderer with AgX Tone Mapping, disabled unused alpha/stencil buffers & optimized soft shadows
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
+      alpha: false,
+      stencil: false,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = computeAdaptiveExposure(this.timeHours, initialWeather.condition);
+    this.renderer.setPixelRatio(this.drs.getCurrentPixelRatio());
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = this.isSoftwareGl ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type =
+      this.isSoftwareGl || this.isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
@@ -484,17 +520,34 @@ export class FishingWorld3D {
     this.scene.environment = this.envMapTex;
     this.scene.environmentIntensity = 0.78;
 
-    // Cinematic Post-Processing Pipeline (RenderPass -> UnrealBloomPass -> OutputPass) on GPU devices
+    // Cinematic Post-Processing Pipeline (RenderPass -> SMAAPass -> UnrealBloomPass -> BokehPass [Photo Mode] -> OutputPass)
     if (!this.isSoftwareGl) {
+      const pr = this.renderer.getPixelRatio();
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
+
+      // SMAA restores crisp anti-aliased edges on foliage, rod, and line inside EffectComposer
+      this.smaaPass = new SMAAPass();
+      this.smaaPass.setSize(Math.floor(w * pr), Math.floor(h * pr));
+      this.composer.addPass(this.smaaPass);
+
       this.bloomPass = new UnrealBloomPass(
         new THREE.Vector2(Math.floor(w / 2), Math.floor(h / 2)),
-        0.28, // subtle natural sun/water/lantern glow
-        0.55,
-        1.05, // HDR threshold — only sun disc, sparkling water highlights & lamps bloom!
+        0.26, // subtle natural sun/water/lantern glow
+        0.52,
+        1.08, // HDR threshold — only sun disc, sparkling water highlights & lamps bloom!
       );
       this.composer.addPass(this.bloomPass);
+
+      // Depth-of-Field Bokeh pass stays disabled during normal gameplay and activates ONLY in Photo Mode
+      this.bokehPass = new BokehPass(this.scene, this.camera, {
+        focus: this.photoFocusM,
+        aperture: this.photoAperture,
+        maxblur: 0.012,
+      });
+      this.bokehPass.enabled = false;
+      this.composer.addPass(this.bokehPass);
+
       this.composer.addPass(new OutputPass());
     }
 
@@ -516,8 +569,8 @@ export class FishingWorld3D {
     this.sunLight = new THREE.DirectionalLight(0xffe1b5, 2.2);
     this.sunLight.position.set(35, 28, -42);
     this.sunLight.castShadow = true;
-    const shadowSize = this.isSoftwareGl ? 1024 : 2048;
-    this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
+    this.shadowMapSize = this.isSoftwareGl || this.isMobile ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.set(this.shadowMapSize, this.shadowMapSize);
     this.sunLight.shadow.camera.near = 2;
     this.sunLight.shadow.camera.far = 160;
     this.sunLight.shadow.camera.left = -36;
@@ -710,10 +763,12 @@ export class FishingWorld3D {
       this.angler.fishMesh,
     );
 
-    // Dynamic 3D Fishing Line
+    // Dynamic 3D Fishing Line (DynamicDrawUsage for zero-stall per-frame VBO uploads)
     this.fishingLinePositions = new Float32Array(12 * 3);
     const lineGeo = new THREE.BufferGeometry();
-    lineGeo.setAttribute('position', new THREE.BufferAttribute(this.fishingLinePositions, 3));
+    const linePosAttr = new THREE.BufferAttribute(this.fishingLinePositions, 3);
+    linePosAttr.setUsage(THREE.DynamicDrawUsage);
+    lineGeo.setAttribute('position', linePosAttr);
     const lineMat = new THREE.LineBasicMaterial({ color: 0xeaf2ee, transparent: true, opacity: 0.72 });
     this.fishingLine = new THREE.Line(lineGeo, lineMat);
     this.fishingLine.frustumCulled = false;
@@ -734,6 +789,30 @@ export class FishingWorld3D {
     this.rippleRing.position.y = 0.06;
     this.rippleRing.visible = false;
     this.fishingGroup.add(this.rippleRing);
+
+    // Pooled GPU Water Splash Droplets (Cast Plop, Bite Strike, Fighting Fish Jumps)
+    this.splashPositions = new Float32Array(this.splashCount * 3);
+    this.splashVelocities = new Float32Array(this.splashCount * 3);
+    this.splashLife = new Float32Array(this.splashCount);
+    for (let i = 0; i < this.splashCount; i++) {
+      this.splashPositions[i * 3 + 1] = -20; // parked below water when inactive
+      this.splashLife[i] = 0;
+    }
+    const splashGeo = new THREE.BufferGeometry();
+    const splashAttr = new THREE.BufferAttribute(this.splashPositions, 3);
+    splashAttr.setUsage(THREE.DynamicDrawUsage);
+    splashGeo.setAttribute('position', splashAttr);
+    const splashMat = new THREE.PointsMaterial({
+      color: 0xf0f8fc,
+      map: this.textures.mistPuffMap,
+      size: 0.26,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    this.splashPoints = new THREE.Points(splashGeo, splashMat);
+    this.splashPoints.frustumCulled = false;
+    this.fishingGroup.add(this.splashPoints);
 
     // Ambient Wildlife: Soaring Lake Birds (Day) + Warm Fireflies over Reeds (Dusk/Night)
     this.birdsGroup = new THREE.Group();
@@ -766,7 +845,9 @@ export class FishingWorld3D {
       this.fireflyPositions[i * 3 + 2] = 4 - Math.random() * 20;
     }
     const ffGeo = new THREE.BufferGeometry();
-    ffGeo.setAttribute('position', new THREE.BufferAttribute(this.fireflyPositions, 3));
+    const ffAttr = new THREE.BufferAttribute(this.fireflyPositions, 3);
+    ffAttr.setUsage(THREE.DynamicDrawUsage);
+    ffGeo.setAttribute('position', ffAttr);
     const ffMat = new THREE.PointsMaterial({
       color: 0xffe478,
       map: this.textures.glowOrbMap,
@@ -788,7 +869,9 @@ export class FishingWorld3D {
       this.shoreMistPositions[i * 3 + 2] = -26 - Math.random() * 75;
     }
     const mistGeo = new THREE.BufferGeometry();
-    mistGeo.setAttribute('position', new THREE.BufferAttribute(this.shoreMistPositions, 3));
+    const mistAttr = new THREE.BufferAttribute(this.shoreMistPositions, 3);
+    mistAttr.setUsage(THREE.DynamicDrawUsage);
+    mistGeo.setAttribute('position', mistAttr);
     const mistMat = new THREE.PointsMaterial({
       color: 0xf4f8fa,
       map: this.textures.mistPuffMap,
@@ -894,7 +977,9 @@ export class FishingWorld3D {
       this.weatherPositions[i * 3 + 2] = (Math.random() - 0.5) * 70;
     }
     const wGeo = new THREE.BufferGeometry();
-    wGeo.setAttribute('position', new THREE.BufferAttribute(this.weatherPositions, 3));
+    const wAttr = new THREE.BufferAttribute(this.weatherPositions, 3);
+    wAttr.setUsage(THREE.DynamicDrawUsage);
+    wGeo.setAttribute('position', wAttr);
     const wMat = new THREE.PointsMaterial({
       color: 0xd8e6f2,
       size: 0.22,
@@ -921,15 +1006,37 @@ export class FishingWorld3D {
     this.tick();
   }
 
+  private applyPixelRatio(dpr: number): void {
+    if (this.disposed) return;
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(w, h);
+    if (this.composer) {
+      this.composer.setPixelRatio(dpr);
+      this.composer.setSize(w, h);
+    }
+    if (this.smaaPass) {
+      this.smaaPass.setSize(Math.floor(w * dpr), Math.floor(h * dpr));
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(Math.floor(w / 2), Math.floor(h / 2));
+    }
+  }
+
   private handleResize(): void {
     if (this.disposed) return;
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
+    const pr = this.renderer.getPixelRatio();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     if (this.composer) {
       this.composer.setSize(w, h);
+    }
+    if (this.smaaPass) {
+      this.smaaPass.setSize(Math.floor(w * pr), Math.floor(h * pr));
     }
     if (this.bloomPass) {
       this.bloomPass.resolution.set(Math.floor(w / 2), Math.floor(h / 2));
@@ -938,10 +1045,121 @@ export class FishingWorld3D {
 
   public setShellState(state: AppShellState): void {
     this.shellState = state;
+    if (state === 'playing') {
+      this.fixedLoop.reset();
+      this.lastFrameMs = performance.now();
+    }
   }
 
   public setCameraMode(mode: CameraMode): void {
     this.cameraMode = mode;
+  }
+
+  public setPhotoMode(enabled: boolean, focusM = 12, aperture = 0.0016): void {
+    this.photoMode = enabled;
+    this.photoFocusM = focusM;
+    this.photoAperture = aperture;
+    if (this.bokehPass) {
+      this.bokehPass.enabled = enabled && aperture > 0.0001;
+      const uniforms = this.bokehPass.uniforms as Record<string, { value: number }>;
+      if (uniforms.focus) uniforms.focus.value = focusM;
+      if (uniforms.aperture) uniforms.aperture.value = aperture;
+    }
+    this.container.dataset.photomode = enabled ? '1' : '0';
+  }
+
+  public updatePhotoFocus(focusM: number, aperture: number): void {
+    this.photoFocusM = focusM;
+    this.photoAperture = aperture;
+    if (this.bokehPass) {
+      this.bokehPass.enabled = this.photoMode && aperture > 0.0001;
+      const uniforms = this.bokehPass.uniforms as Record<string, { value: number }>;
+      if (uniforms.focus) uniforms.focus.value = focusM;
+      if (uniforms.aperture) uniforms.aperture.value = aperture;
+    }
+  }
+
+  /**
+   * Renders one fresh frame synchronously and exports a crisp PNG data URL for Photo Mode
+   * without needing preserveDrawingBuffer: true during normal gameplay.
+   */
+  public capturePhotoDataUrl(): string {
+    this.skyMesh.position.copy(this.camera.position);
+    if (this.composer && !this.isSoftwareGl) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+    return this.renderer.domElement.toDataURL('image/png');
+  }
+
+  public triggerWaterSplash(strength = 1.0): void {
+    this.spawnSplashBurst(this.lurePos.x, 0.1, this.lurePos.z, strength);
+  }
+
+  public triggerStrikeImpulse(isSpinning: boolean): void {
+    this.strikeKick = Math.max(this.strikeKick, isSpinning ? 1.0 : 0.45);
+    this.cameraShake = Math.max(this.cameraShake, isSpinning ? 0.9 : 0.2);
+    this.spawnSplashBurst(this.lurePos.x, 0.1, this.lurePos.z, isSpinning ? 1.15 : 0.85);
+  }
+
+  public triggerFalseStrike(): void {
+    this.falseStrikeKick = 1.0;
+    this.spawnSplashBurst(this.lurePos.x, 0.08, this.lurePos.z, 0.52);
+  }
+
+  public getLureStereoPan(): number {
+    this.camera.getWorldDirection(_v1);
+    return computeSpatialAudioPan(
+      this.camera.position.x,
+      this.camera.position.z,
+      _v1.x,
+      _v1.z,
+      this.lurePos.x,
+      this.lurePos.z,
+    );
+  }
+
+  private spawnSplashBurst(x: number, y: number, z: number, strength = 1.0): void {
+    const count = Math.min(24, Math.max(8, Math.round(14 * strength)));
+    for (let n = 0; n < count; n++) {
+      const idx = this.splashCursor;
+      this.splashCursor = (this.splashCursor + 1) % this.splashCount;
+      const angle = (n / count) * Math.PI * 2 + Math.random() * 0.45;
+      const horizSpeed = (0.8 + Math.random() * 1.9) * strength;
+      this.splashPositions[idx * 3] = x + (Math.random() - 0.5) * 0.16;
+      this.splashPositions[idx * 3 + 1] = y + Math.random() * 0.08;
+      this.splashPositions[idx * 3 + 2] = z + (Math.random() - 0.5) * 0.16;
+      this.splashVelocities[idx * 3] = Math.cos(angle) * horizSpeed;
+      this.splashVelocities[idx * 3 + 1] = (2.1 + Math.random() * 2.2) * Math.min(1.45, strength);
+      this.splashVelocities[idx * 3 + 2] = Math.sin(angle) * horizSpeed;
+      this.splashLife[idx] = 0.45 + Math.random() * 0.35;
+    }
+    this.splashPoints.geometry.attributes.position.needsUpdate = true;
+  }
+
+  private updateSplashParticles(dt: number): void {
+    let anyActive = false;
+    for (let i = 0; i < this.splashCount; i++) {
+      if (this.splashLife[i] <= 0) continue;
+      anyActive = true;
+      this.splashLife[i] -= dt;
+      if (this.splashLife[i] <= 0) {
+        this.splashPositions[i * 3 + 1] = -20;
+        continue;
+      }
+      this.splashVelocities[i * 3 + 1] -= 9.6 * dt;
+      this.splashPositions[i * 3] += this.splashVelocities[i * 3] * dt;
+      this.splashPositions[i * 3 + 1] += this.splashVelocities[i * 3 + 1] * dt;
+      this.splashPositions[i * 3 + 2] += this.splashVelocities[i * 3 + 2] * dt;
+      if (this.splashPositions[i * 3 + 1] < 0.02) {
+        this.splashLife[i] = 0;
+        this.splashPositions[i * 3 + 1] = -20;
+      }
+    }
+    if (anyActive) {
+      this.splashPoints.geometry.attributes.position.needsUpdate = true;
+    }
   }
 
   public setInputState(partial: Partial<WorldInputState>): void {
@@ -966,6 +1184,15 @@ export class FishingWorld3D {
         this.anglerYaw = Math.PI;
       }
       this.lookYawOffset = 0;
+    }
+    if (sync.phase === 'waiting' && prevPhase === 'casting') {
+      this.spawnSplashBurst(this.lurePos.x, 0.1, this.lurePos.z, 0.95);
+    }
+    if (sync.phase === 'biting' && prevPhase !== 'biting') {
+      this.spawnSplashBurst(this.lurePos.x, 0.08, this.lurePos.z, 0.72);
+    }
+    if (sync.phase === 'fighting' && prevPhase !== 'fighting') {
+      this.spawnSplashBurst(this.lurePos.x, 0.12, this.lurePos.z, 1.35);
     }
     if (sync.phase === 'idle' && prevPhase !== 'idle') {
       this.lookYawOffset = 0;
@@ -1650,25 +1877,36 @@ export class FishingWorld3D {
     this.skyMat.uniforms.uCloudCoverage.value = cloudCoverage;
     this.skyMat.uniforms.uNightFactor.value = nightFactor;
 
-    // Position shadow-casting directional light along active celestial body (Sun by day, Moon by night)
+    // Position texel-snapped dynamic shadow frustum around active actor (prevents shadow swimming!)
     const activeLightDir = sunY > -0.04 ? _v1 : _v2;
     const shadowElevY = Math.max(0.28, activeLightDir.y);
-    const focusX = this.sceneMode === 'driving' ? this.drivePos.x : this.anglerPos.x;
-    const focusZ = this.sceneMode === 'driving' ? this.drivePos.z - 12 : this.anglerPos.z;
-    this.sunLight.target.position.set(focusX, 0, focusZ);
+    const rawFocusX = this.sceneMode === 'driving' ? this.drivePos.x : this.anglerPos.x;
+    const rawFocusZ = this.sceneMode === 'driving' ? this.drivePos.z - 12 : this.anglerPos.z;
+    const snapped = snapShadowTarget(rawFocusX, rawFocusZ, 72, this.shadowMapSize);
+    this.sunLight.target.position.set(snapped.x, 0, snapped.z);
     this.sunLight.position.set(
-      focusX + activeLightDir.x * 58,
+      snapped.x + activeLightDir.x * 58,
       shadowElevY * 58,
-      focusZ + activeLightDir.z * 58,
+      snapped.z + activeLightDir.z * 58,
     );
     this.sunLight.color.copy(_cSun);
     this.sunLight.intensity = keyIntensity;
+
+    // Adaptive AgX camera exposure across dawn / bright noon / dusk / night & overcast weather
+    this.renderer.toneMappingExposure = computeAdaptiveExposure(this.timeHours, weather.condition);
 
     this.hemiLight.color.copy(_cHemiSky);
     this.hemiLight.groundColor.copy(_cHemiGround);
     this.hemiLight.intensity = hemiIntensity;
     this.scene.environmentIntensity = 0.28 + dayFactor * 0.64;
-    this.scene.fog = new THREE.FogExp2(_cFog.getHex(), fogDensity);
+
+    // Mutate FogExp2 in-place (zero per-frame heap allocation)
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.copy(_cFog);
+      this.scene.fog.density = fogDensity;
+    } else {
+      this.scene.fog = new THREE.FogExp2(_cFog.getHex(), fogDensity);
+    }
 
     // Push synchronized lighting, Fresnel sky + cloud reflection colors & wind wave energy into GLSL Water Shader
     _cDeepWater.setHex(pal.waterDeep).lerp(_color.setHex(0x0b2a3c), 0.24);
@@ -1857,6 +2095,10 @@ export class FishingWorld3D {
     const fwdZ = Math.cos(activeCastYaw);
 
     // 3. Rod pose, bending, bobber/lure & 3D fighting fish
+    this.strikeKick *= Math.exp(-5.8 * dt);
+    this.falseStrikeKick *= Math.exp(-7.5 * dt);
+    this.cameraShake *= Math.exp(-6.2 * dt);
+
     let rodPitch = -0.3;
     let rodBend = 0.08;
     let sidePull = 0;
@@ -1875,8 +2117,23 @@ export class FishingWorld3D {
         this.angler.reelHandle.rotation.x += dt * 11;
       }
     } else if (sync.phase === 'biting') {
-      rodPitch = -0.18 + Math.sin(this.elapsed * 22) * 0.06;
-      rodBend = 0.28 + Math.sin(this.elapsed * 26) * 0.14;
+      if (sync.rigType === 'feeder') {
+        // Distinct feeder quiver-tip pulsing & sideways shake
+        rodPitch = -0.15 + Math.sin(this.elapsed * 26) * 0.075;
+        rodBend = 0.36 + Math.sin(this.elapsed * 28) * 0.22;
+        sidePull = Math.sin(this.elapsed * 21) * 0.26;
+      } else if (sync.rigType === 'spinning') {
+        // Sharp predatory strike tug felt through rod tip while retrieving
+        rodPitch = -0.06 + Math.sin(this.elapsed * 30) * 0.095;
+        rodBend = 0.48 + Math.sin(this.elapsed * 32) * 0.24;
+        sidePull = Math.sin(this.elapsed * 24) * 0.3;
+        if (this.input.reeling) {
+          this.angler.reelHandle.rotation.x += dt * 7;
+        }
+      } else {
+        rodPitch = -0.19 + Math.sin(this.elapsed * 20) * 0.045;
+        rodBend = 0.24 + Math.sin(this.elapsed * 24) * 0.12;
+      }
     } else if (sync.phase === 'fighting' && sync.fight) {
       rodPitch = -0.58 + fightTensionNorm * 0.25;
       rodBend = 0.35 + fightTensionNorm * 1.15;
@@ -1886,10 +2143,15 @@ export class FishingWorld3D {
       }
     }
 
+    // Apply snappy rod kick impulses (spinning bite strike or early false hook-set twitch)
+    rodPitch += this.strikeKick * 0.24 - this.falseStrikeKick * 0.42;
+    rodBend += this.strikeKick * 0.48 + this.falseStrikeKick * 0.22;
+    sidePull += this.strikeKick * Math.sin(this.elapsed * 42) * 0.28;
+
     this.angler.rodAnchor.rotation.x = THREE.MathUtils.damp(
       this.angler.rodAnchor.rotation.x,
       rodPitch,
-      10,
+      12,
       dt,
     );
     this.angler.setRodBend(rodBend, sidePull);
@@ -1905,7 +2167,12 @@ export class FishingWorld3D {
     const lateralOffset =
       sync.phase === 'fighting' && sync.fight
         ? sync.fight.fishDirection * Math.min(5.5, activeDist * 0.32)
-        : this.currentWater.currentStrength * Math.sin(this.elapsed * 0.4) * 1.5;
+        : computeWindDriftOffset(
+            this.currentWeather.windSpeedMs,
+            this.currentWater.currentStrength,
+            sync.rigType,
+            this.elapsed,
+          );
 
     const targetLureX = this.anglerPos.x + fwdX * activeDist + fwdZ * lateralOffset;
     const targetLureZ = this.anglerPos.z + fwdZ * activeDist - fwdX * lateralOffset;
@@ -1926,19 +2193,28 @@ export class FishingWorld3D {
         );
         this.waterMat.uniforms.uRippleStrength.value = 0;
       } else {
-        const waveBob = Math.sin(this.elapsed * 2.4 + targetLureX * 0.3) * 0.06;
-        const bobDip =
-          sync.phase === 'biting'
-            ? -0.14 - Math.abs(Math.sin(this.elapsed * 16)) * 0.24
-            : waveBob;
-        this.lurePos.x = THREE.MathUtils.damp(this.lurePos.x, targetLureX, 5, dt);
-        this.lurePos.z = THREE.MathUtils.damp(this.lurePos.z, targetLureZ, 5, dt);
+        const waveBob = Math.sin(this.elapsed * 2.4 + targetLureX * 0.3) * 0.05;
+        // Realistic bobber bite: sharp pre-nibbles followed by decisive plunge underwater
+        const bitePlunge =
+          -0.16 - Math.pow(Math.abs(Math.sin(this.elapsed * 8.2)), 0.65) * 0.26;
+        const bobDip = sync.phase === 'biting' ? bitePlunge : waveBob;
+        const biteDriftX =
+          sync.phase === 'biting' && sync.rigType === 'float'
+            ? Math.sin(this.elapsed * 6.5) * 0.22
+            : 0;
+        const biteDriftZ =
+          sync.phase === 'biting' && sync.rigType === 'float'
+            ? Math.cos(this.elapsed * 5.2) * 0.18
+            : 0;
+
+        this.lurePos.x = THREE.MathUtils.damp(this.lurePos.x, targetLureX + biteDriftX, 6, dt);
+        this.lurePos.z = THREE.MathUtils.damp(this.lurePos.z, targetLureZ + biteDriftZ, 6, dt);
         this.lurePos.y = sync.phase === 'fighting' ? 0.05 : 0.08 + bobDip;
 
         // Pass live bobber/fish coordinates directly into GLSL water ripple shader!
         this.waterMat.uniforms.uRippleCenter.value.set(this.lurePos.x, this.lurePos.z);
         this.waterMat.uniforms.uRippleStrength.value =
-          sync.phase === 'fighting' ? 1.0 : sync.phase === 'biting' ? 0.85 : 0.32;
+          sync.phase === 'fighting' ? 1.0 : sync.phase === 'biting' ? 0.92 : 0.32;
       }
 
       const activeEndMesh =
@@ -1952,6 +2228,30 @@ export class FishingWorld3D {
       this.angler.feederMesh.visible = sync.rigType === 'feeder' && sync.phase !== 'fighting';
       activeEndMesh.position.copy(this.lurePos);
 
+      // Authentic bobber tilt when fish pulls sideways/down vs gentle upright wave sway
+      if (sync.rigType === 'float') {
+        const targetTiltZ =
+          sync.phase === 'biting'
+            ? Math.sin(this.elapsed * 14) * 0.56
+            : Math.sin(this.elapsed * 1.9) * 0.06;
+        const targetTiltX =
+          sync.phase === 'biting'
+            ? 0.32 + Math.cos(this.elapsed * 11) * 0.26
+            : Math.cos(this.elapsed * 1.5) * 0.05;
+        this.angler.bobberMesh.rotation.z = THREE.MathUtils.damp(
+          this.angler.bobberMesh.rotation.z,
+          targetTiltZ,
+          14,
+          dt,
+        );
+        this.angler.bobberMesh.rotation.x = THREE.MathUtils.damp(
+          this.angler.bobberMesh.rotation.x,
+          targetTiltX,
+          14,
+          dt,
+        );
+      }
+
       if (sync.phase === 'fighting' && sync.fight && !sync.fight.artifactId) {
         this.angler.fishMesh.visible = true;
         const jumpY = sync.fight.fishRunning ? Math.max(0, Math.sin(this.elapsed * 9) * 0.45) : -0.04;
@@ -1959,6 +2259,10 @@ export class FishingWorld3D {
         this.angler.fishMesh.rotation.y =
           this.anglerYaw + sync.fight.fishDirection * 1.1 + Math.sin(this.elapsed * 12) * 0.25;
         this.angler.fishTail.rotation.y = Math.sin(this.elapsed * 24) * 0.55;
+        if (sync.fight.fishRunning && this.elapsed - this.lastFightSplashSec > 0.65) {
+          this.lastFightSplashSec = this.elapsed;
+          this.spawnSplashBurst(this.lurePos.x, 0.14, this.lurePos.z, 1.1);
+        }
       } else {
         this.angler.fishMesh.visible = false;
       }
@@ -1973,12 +2277,19 @@ export class FishingWorld3D {
 
       this.fishingLine.visible = true;
       const sag = sync.phase === 'fighting' ? 0.06 : 0.42;
+      const windBow =
+        sync.phase === 'waiting'
+          ? Math.min(0.65, this.currentWeather.windSpeedMs * 0.065) * (sync.rigType === 'float' ? 1 : 0.4)
+          : 0;
       for (let i = 0; i < 12; i++) {
         const t = i / 11;
-        this.fishingLinePositions[i * 3] = THREE.MathUtils.lerp(_v1.x, this.lurePos.x, t);
+        const arc = Math.sin(t * Math.PI);
+        this.fishingLinePositions[i * 3] =
+          THREE.MathUtils.lerp(_v1.x, this.lurePos.x, t) + fwdZ * windBow * arc;
         this.fishingLinePositions[i * 3 + 1] =
-          THREE.MathUtils.lerp(_v1.y, this.lurePos.y, t) - Math.sin(t * Math.PI) * sag;
-        this.fishingLinePositions[i * 3 + 2] = THREE.MathUtils.lerp(_v1.z, this.lurePos.z, t);
+          THREE.MathUtils.lerp(_v1.y, this.lurePos.y, t) - arc * sag;
+        this.fishingLinePositions[i * 3 + 2] =
+          THREE.MathUtils.lerp(_v1.z, this.lurePos.z, t) - fwdX * windBow * arc;
       }
       this.fishingLine.geometry.attributes.position.needsUpdate = true;
     } else {
@@ -2035,6 +2346,11 @@ export class FishingWorld3D {
     this.camPosCurrent.lerp(_v2, alpha);
     this.camLookCurrent.lerp(_v3, alpha);
     this.camera.position.copy(this.camPosCurrent);
+    if (this.cameraShake > 0.01) {
+      const shakeAmp = this.cameraShake * 0.026;
+      this.camera.position.x += Math.sin(this.elapsed * 54) * shakeAmp;
+      this.camera.position.y += Math.cos(this.elapsed * 63) * shakeAmp * 0.85;
+    }
     this.camera.lookAt(this.camLookCurrent);
   }
 
@@ -2250,32 +2566,48 @@ export class FishingWorld3D {
     if (this.disposed) return;
 
     const nowMs = performance.now();
-    const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    const rawDt = Math.max(0.0005, (nowMs - this.lastFrameMs) / 1000);
     this.lastFrameMs = nowMs;
 
+    // Silent Dynamic Resolution Scaling on real GPUs (never triggered on software WebGL or Photo Mode)
+    if (!this.isSoftwareGl && !this.photoMode && this.shellState === 'playing') {
+      const nextDpr = this.drs.recordFrame(rawDt);
+      if (nextDpr !== null) {
+        this.applyPixelRatio(nextDpr);
+      }
+    }
+
     if (this.shellState !== 'paused') {
-      this.elapsed += dt;
-      this.windTimeUniform.value = this.elapsed;
-      this.skyMat.uniforms.uTime.value = this.elapsed;
-      this.waterMat.uniforms.uTime.value = this.elapsed;
+      // Fixed 60 Hz simulation step prevents jitter on 90/120 Hz screens and lag-spike teleportation
+      const { clampedDt } = this.fixedLoop.advance(rawDt, (fixedDt) => {
+        this.elapsed += fixedDt;
+        this.windTimeUniform.value = this.elapsed;
+        this.skyMat.uniforms.uTime.value = this.elapsed;
+        this.waterMat.uniforms.uTime.value = this.elapsed;
 
-      // Smooth continuous real-time Day-Night progression (~1 in-game hour per 45s while playing)
-      if (this.shellState === 'playing') {
-        this.timeHours = (this.timeHours + dt / 45.0) % 24.0;
-        if (this.elapsed - this.lastTimeEmitSec >= 1.2) {
-          this.lastTimeEmitSec = this.elapsed;
-          this.callbacks.onTimeUpdate?.(this.timeHours, hourToTimeOfDay(this.timeHours));
+        // Smooth continuous real-time Day-Night progression (~1 in-game hour per 45s while playing)
+        if (this.shellState === 'playing' && !this.photoMode) {
+          this.timeHours = (this.timeHours + fixedDt / 45.0) % 24.0;
+          if (this.elapsed - this.lastTimeEmitSec >= 1.2) {
+            this.lastTimeEmitSec = this.elapsed;
+            this.callbacks.onTimeUpdate?.(this.timeHours, hourToTimeOfDay(this.timeHours));
+          }
         }
-      }
 
-      if (this.sceneMode === 'fishing') {
-        this.updateFishingScene(dt);
-        this.updateAmbientWildlife(dt);
-      } else {
-        this.updateDrivingScene(dt);
+        if (this.sceneMode === 'fishing') {
+          this.updateFishingScene(fixedDt);
+          this.updateAmbientWildlife(fixedDt);
+          this.updateSplashParticles(fixedDt);
+        } else {
+          this.updateDrivingScene(fixedDt);
+        }
+        this.updateWeatherParticles(fixedDt);
+      });
+
+      // Keep atmosphere lighting, adaptive AgX exposure & snapped shadow frustum synced once per render frame
+      if (clampedDt > 0) {
+        this.updateDynamicAtmosphere();
       }
-      this.updateDynamicAtmosphere();
-      this.updateWeatherParticles(dt);
     }
 
     this.skyMesh.position.copy(this.camera.position);
@@ -2303,6 +2635,8 @@ export class FishingWorld3D {
     this.bushGeo.dispose();
     this.grassTuftGeo.dispose();
     this.boulderGeo.dispose();
+    this.splashPoints.geometry.dispose();
+    (this.splashPoints.material as THREE.Material).dispose();
     this.envMapTex?.dispose();
     this.composer?.dispose();
     this.textures.dispose();

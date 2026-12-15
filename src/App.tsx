@@ -4,6 +4,7 @@ import { CatchModal } from './components/CatchModal';
 import { DrivingHud } from './components/DrivingHud';
 import { FishingHud } from './components/FishingHud';
 import { PauseModal } from './components/PauseModal';
+import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 import { TitleScreen } from './components/TitleScreen';
 import { WorldHubModal, type HubTab } from './components/WorldHubModal';
 import { ARTIFACT_BY_ID } from './game/data/artifacts';
@@ -24,9 +25,13 @@ import {
 } from './game/engine3d/FishingWorld3D';
 import {
   advanceTimeOfDay,
+  applyGroundbaitBatchInSave,
+  applyHardcoreRewardMultiplier,
   calculateFishMarketPrice,
   calculateLevelFromXp,
+  canTriggerBiteNow,
   checkWaterUnlockStatus,
+  clearGroundbaitInSave,
   computeBiteTiming,
   createActiveFight,
   createArtifactFight,
@@ -39,6 +44,7 @@ import {
   selectHookedFish,
   stepFightPhysics,
 } from './game/fishingEngine';
+import { haptics } from './game/haptics';
 import { soundEngine } from './game/soundEngine';
 import {
   clearSaveState,
@@ -74,6 +80,9 @@ export default function App() {
   const [sceneMode, setSceneMode] = useState<SceneMode>('fishing');
   const [hubTab, setHubTab] = useState<HubTab | null>(null);
   const [muted, setMuted] = useState(false);
+  const [photoMode, setPhotoMode] = useState(false);
+  const [photoFocusM, setPhotoFocusM] = useState(12);
+  const [photoBlur, setPhotoBlur] = useState(35);
 
   // Live fishing state
   const [phase, setPhase] = useState<FishingPhase>('idle');
@@ -106,6 +115,7 @@ export default function App() {
   const castDistanceRef = useRef(castDistanceM);
   const castDepthRef = useRef(castDepthM);
   const hubOpenRef = useRef(false);
+  const photoModeRef = useRef(false);
   const pendingCatchRef = useRef<CaughtFish | null>(null);
   const pendingArtifactRef = useRef<CaughtArtifact | null>(null);
   const pendingArtifactPriceRef = useRef<number>(0);
@@ -116,6 +126,8 @@ export default function App() {
   const keysPressedRef = useRef<Set<string>>(new Set());
   const biteCountdownRef = useRef(0);
   const biteWindowRef = useRef(0);
+  const lastSpinTugMsRef = useRef(0);
+  const canvasTapRef = useRef<{ x: number; y: number; downAt: number } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   saveRef.current = save;
@@ -127,6 +139,7 @@ export default function App() {
   castDistanceRef.current = castDistanceM;
   castDepthRef.current = castDepthM;
   hubOpenRef.current = hubTab !== null;
+  photoModeRef.current = photoMode;
   pendingCatchRef.current = pendingCatch;
   pendingArtifactRef.current = pendingArtifact;
   drivingDestRef.current = drivingDest;
@@ -168,6 +181,11 @@ export default function App() {
   useEffect(() => {
     worldRef.current?.setVehicleClass(save.selectedVehicleId);
   }, [save.selectedVehicleId]);
+
+  useEffect(() => {
+    const aperture = (photoBlur / 100) * 0.0042;
+    worldRef.current?.setPhotoMode(photoMode, photoFocusM, aperture);
+  }, [photoMode, photoFocusM, photoBlur]);
 
   const handleArrival = useCallback(
     (dest: DrivingDestination) => {
@@ -309,6 +327,19 @@ export default function App() {
     setMuted(nowMuted);
   }, []);
 
+  const handleToggleHardcore = useCallback(() => {
+    setSave((prev) => {
+      const next = !prev.hardcoreMode;
+      showToast(
+        next
+          ? 'Режим ХАРДКОР включён: без кнопки подсечки — следите за поплавком и вибрацией на спиннинге (+25% XP, +15% ₽).'
+          : 'Обычный режим включён: кнопка «Подсечь» и звуковая сигнализация активны.',
+        3400,
+      );
+      return { ...prev, hardcoreMode: next };
+    });
+  }, [showToast]);
+
   // Launch Cast after holding cast button
   const releaseCast = useCallback(() => {
     const st = saveRef.current;
@@ -359,7 +390,9 @@ export default function App() {
     // After cast flight (~0.55s), land in water and schedule realistic bite timer
     window.setTimeout(() => {
       if (phaseRef.current !== 'casting') return;
-      soundEngine.playPlop();
+      const pan = worldRef.current?.getLureStereoPan() ?? 0;
+      soundEngine.playPlop(pan);
+      haptics.pulseCastPlop();
       const forecast = evaluateBiteForecast(
         water,
         saveRef.current.weather,
@@ -378,11 +411,13 @@ export default function App() {
   const attemptHookSet = useCallback(() => {
     const st = saveRef.current;
     const water = WATER_BY_ID[st.currentWaterId];
+    const pan = worldRef.current?.getLureStereoPan() ?? 0;
 
     // Check if the hook snagged a sunken antique/artifact instead of a fish
     const artRoll = rollArtifactCatch(water, st.equipped, castDepthRef.current);
     if (artRoll) {
-      soundEngine.playSplash();
+      soundEngine.playSplash(pan);
+      haptics.pulseHookSet();
       pendingArtifactPriceRef.current = artRoll.marketPrice;
       const snagFight = createArtifactFight(artRoll.artifact, castDistanceRef.current);
       setFight(snagFight);
@@ -404,7 +439,8 @@ export default function App() {
       return;
     }
 
-    soundEngine.playSplash();
+    soundEngine.playSplash(pan);
+    haptics.pulseHookSet();
     const newFight = createActiveFight(
       picked.species,
       picked.weightKg,
@@ -424,7 +460,7 @@ export default function App() {
 
   const handlePrimaryActionDown = useCallback(() => {
     if (shellStateRef.current !== 'playing' || sceneModeRef.current !== 'fishing') return;
-    if (hubOpenRef.current || pendingCatchRef.current || pendingArtifactRef.current) return;
+    if (hubOpenRef.current || photoModeRef.current || pendingCatchRef.current || pendingArtifactRef.current) return;
 
     const p = phaseRef.current;
     primaryHeldRef.current = true;
@@ -447,6 +483,20 @@ export default function App() {
     }
   }, [releaseCast]);
 
+  const handleHookSet = useCallback(() => {
+    if (shellStateRef.current !== 'playing' || sceneModeRef.current !== 'fishing') return;
+    if (hubOpenRef.current || photoModeRef.current || pendingCatchRef.current || pendingArtifactRef.current) return;
+
+    const p = phaseRef.current;
+    if (p === 'biting') {
+      attemptHookSet();
+    } else if (p === 'waiting') {
+      worldRef.current?.triggerFalseStrike();
+      soundEngine.playCast();
+      showToast('Поклёвки ещё нет — дождитесь рывка!', 1600);
+    }
+  }, [attemptHookSet, showToast]);
+
   const handleRetrieveLine = useCallback(() => {
     primaryHeldRef.current = false;
     worldRef.current?.setInputState({ reeling: false });
@@ -454,6 +504,34 @@ export default function App() {
     setPhase('idle');
     showToast('Снасть вымотана.', 1400);
   }, [showToast]);
+
+  // Quick tap anywhere on the 3D water viewport triggers hook-set in Hardcore Mode
+  // (crucial when holding «Проводка» on spinning with one thumb and tapping water with the other!)
+  const handleViewportPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    canvasTapRef.current = { x: e.clientX, y: e.clientY, downAt: performance.now() };
+  }, []);
+
+  const handleViewportPointerUp = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const start = canvasTapRef.current;
+      canvasTapRef.current = null;
+      if (!start) return;
+      if (shellStateRef.current !== 'playing' || sceneModeRef.current !== 'fishing') return;
+      if (hubOpenRef.current || photoModeRef.current || pendingCatchRef.current || pendingArtifactRef.current) return;
+
+      const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
+      const dur = performance.now() - start.downAt;
+      if (dist > 14 || dur > 340) return;
+
+      if (phaseRef.current === 'biting') {
+        attemptHookSet();
+      } else if (phaseRef.current === 'waiting' && saveRef.current.hardcoreMode) {
+        worldRef.current?.triggerFalseStrike();
+        soundEngine.playCast();
+      }
+    },
+    [attemptHookSet],
+  );
 
   // Core 20Hz gameplay logic loop for charging cast, bite timer, and fish fight physics
   useEffect(() => {
@@ -467,6 +545,7 @@ export default function App() {
         shellStateRef.current !== 'playing' ||
         sceneModeRef.current !== 'fishing' ||
         hubOpenRef.current ||
+        photoModeRef.current ||
         pendingCatchRef.current ||
         pendingArtifactRef.current
       ) {
@@ -482,31 +561,63 @@ export default function App() {
       } else if (p === 'waiting') {
         // Spinning retrieve accelerates strike realistically
         const rod = ROD_BY_ID[saveRef.current.equipped.rodId];
-        const mult = rod?.rigType === 'spinning' && primaryHeldRef.current ? 1.65 : 1.0;
-        if (rod?.rigType === 'spinning' && primaryHeldRef.current) {
+        const rigType = rod?.rigType ?? 'float';
+        const isHardcore = Boolean(saveRef.current.hardcoreMode);
+        const mult = rigType === 'spinning' && primaryHeldRef.current ? 1.65 : 1.0;
+        if (rigType === 'spinning' && primaryHeldRef.current) {
           soundEngine.playReelTick(18);
         }
         biteCountdownRef.current -= dt * mult;
         if (biteCountdownRef.current <= 0) {
-          const curWater = WATER_BY_ID[saveRef.current.currentWaterId];
-          const curForecast = evaluateBiteForecast(
-            curWater,
-            saveRef.current.weather,
-            saveRef.current.equipped,
-            saveRef.current.activeGroundbait,
-            castDepthRef.current,
-          );
-          const timing = computeBiteTiming(curForecast.percent, rod?.sensitivity ?? 1.0);
-          biteWindowRef.current = timing.hookWindowSec;
-          soundEngine.playBiteBell();
-          setPhase('biting');
+          if (!canTriggerBiteNow(rigType, isHardcore, primaryHeldRef.current)) {
+            // In Hardcore spinning, hold strike ready until the angler actively reels the lure
+            biteCountdownRef.current = 0.12;
+          } else {
+            const curWater = WATER_BY_ID[saveRef.current.currentWaterId];
+            const curForecast = evaluateBiteForecast(
+              curWater,
+              saveRef.current.weather,
+              saveRef.current.equipped,
+              saveRef.current.activeGroundbait,
+              castDepthRef.current,
+            );
+            const timing = computeBiteTiming(curForecast.percent, rod?.sensitivity ?? 1.0);
+            biteWindowRef.current = timing.hookWindowSec + (isHardcore ? 0.35 : 0);
+            const pan = worldRef.current?.getLureStereoPan() ?? 0;
+
+            if (isHardcore) {
+              // Authentic Hardcore cues: NO bell, NO banner — watch float/tip or feel spinning strike vibration
+              soundEngine.playPlop(pan);
+              if (rigType === 'spinning') {
+                haptics.pulseSpinningStrike();
+                worldRef.current?.triggerStrikeImpulse(true);
+                lastSpinTugMsRef.current = now;
+              } else {
+                worldRef.current?.triggerStrikeImpulse(false);
+              }
+            } else {
+              soundEngine.playBiteBell(pan);
+              haptics.pulseBite();
+              worldRef.current?.triggerStrikeImpulse(rigType === 'spinning');
+            }
+            setPhase('biting');
+          }
         }
       } else if (p === 'biting') {
+        const rod = ROD_BY_ID[saveRef.current.equipped.rodId];
+        if (
+          saveRef.current.hardcoreMode &&
+          rod?.rigType === 'spinning' &&
+          now - lastSpinTugMsRef.current >= 550
+        ) {
+          lastSpinTugMsRef.current = now;
+          haptics.pulseSpinningTug();
+          worldRef.current?.triggerStrikeImpulse(true);
+        }
         biteWindowRef.current -= dt;
         if (biteWindowRef.current <= 0) {
           setPhase('waiting');
           const curWater = WATER_BY_ID[saveRef.current.currentWaterId];
-          const rod = ROD_BY_ID[saveRef.current.equipped.rodId];
           const curForecast = evaluateBiteForecast(
             curWater,
             saveRef.current.weather,
@@ -515,7 +626,12 @@ export default function App() {
             castDepthRef.current,
           );
           biteCountdownRef.current = computeBiteTiming(curForecast.percent, rod?.sensitivity ?? 1.0).retryWaitSec;
-          showToast('Рыба бросила наживку — подсекайте вовремя!', 2000);
+          showToast(
+            saveRef.current.hardcoreMode
+              ? 'Поклёвка упущена — следите внимательнее!'
+              : 'Рыба бросила наживку — подсекайте вовремя!',
+            2000,
+          );
         }
       } else if (p === 'fighting' && fightRef.current) {
         const reeling = primaryHeldRef.current;
@@ -529,6 +645,7 @@ export default function App() {
           reeling && fightRef.current.lineTension < 75,
           dt,
         );
+        haptics.pulseHighTension(nextFight.lineTension);
 
         if (nextFight.status === 'landed') {
           primaryHeldRef.current = false;
@@ -555,7 +672,9 @@ export default function App() {
                 foundAt: `День ${saveRef.current.weather.dayNumber}`,
                 isFirstDiscovery,
               };
-              soundEngine.playCatchFanfare(spec.rarity === 'rare' || spec.rarity === 'relic');
+              const isSpecialArt = spec.rarity === 'rare' || spec.rarity === 'relic';
+              soundEngine.playCatchFanfare(isSpecialArt);
+              haptics.pulseCatch(isSpecialArt);
               setFight(null);
               setPhase('idle');
               setPendingArtifact(caughtArt);
@@ -569,7 +688,7 @@ export default function App() {
           import('./game/data/fishCatalog').then(({ FISH_BY_ID }) => {
             const sp = FISH_BY_ID[nextFight.speciesId];
             if (!sp) return;
-            const marketPrice = calculateFishMarketPrice(sp, nextFight.weightKg);
+            const basePrice = calculateFishMarketPrice(sp, nextFight.weightKg);
             const xpMult =
               nextFight.trophyRank === 'legendary'
                 ? 2.6
@@ -578,6 +697,12 @@ export default function App() {
                   : nextFight.trophyRank === 'large'
                     ? 1.35
                     : 1.0;
+            const baseXp = Math.round(sp.baseXp * xpMult);
+            const { marketPrice, xpEarned } = applyHardcoreRewardMultiplier(
+              basePrice,
+              baseXp,
+              Boolean(saveRef.current.hardcoreMode),
+            );
             const caught: CaughtFish = {
               uid: `fish_${Date.now()}_${Math.floor(Math.random() * 9999)}`,
               speciesId: sp.id,
@@ -589,14 +714,15 @@ export default function App() {
               caughtAt: `День ${saveRef.current.weather.dayNumber}`,
               trophyRank: nextFight.trophyRank,
               marketPrice,
-              xpEarned: Math.round(sp.baseXp * xpMult),
+              xpEarned,
               isNewRecord,
             };
-            soundEngine.playCatchFanfare(
+            const isSpecialCatch =
               Boolean(sp.isRareSpecial) ||
-                caught.trophyRank === 'trophy' ||
-                caught.trophyRank === 'legendary',
-            );
+              caught.trophyRank === 'trophy' ||
+              caught.trophyRank === 'legendary';
+            soundEngine.playCatchFanfare(isSpecialCatch);
+            haptics.pulseCatch(isSpecialCatch);
             setFight(null);
             setPhase('idle');
             setPendingCatch(caught);
@@ -604,7 +730,9 @@ export default function App() {
         } else if (nextFight.status === 'snapped') {
           primaryHeldRef.current = false;
           worldRef.current?.setInputState({ reeling: false });
-          soundEngine.playSplash();
+          const pan = worldRef.current?.getLureStereoPan() ?? 0;
+          soundEngine.playSplash(pan);
+          haptics.pulseSnap();
           setFight(null);
           setPhase('idle');
           showToast('Обрыв лески! Слишком сильное натяжение — ослабляйте фрикцион или поставьте шнур прочнее.', 3600);
@@ -666,7 +794,9 @@ export default function App() {
 
       if (e.code === 'Escape' || e.code === 'KeyP') {
         e.preventDefault();
-        if (hubOpenRef.current) {
+        if (photoModeRef.current) {
+          setPhotoMode(false);
+        } else if (hubOpenRef.current) {
           setHubTab(null);
         } else {
           setShellState((s) => (s === 'paused' ? 'playing' : 'paused'));
@@ -778,22 +908,22 @@ export default function App() {
   const handleThrowGroundbait = (batchId: string) => {
     const batch = save.groundbaitBatches.find((b) => b.id === batchId);
     if (!batch) return;
-    soundEngine.playPlop();
-    setSave((prev) => {
-      const updatedBatches = prev.groundbaitBatches
-        .map((b) => (b.id === batchId ? { ...b, portions: b.portions - 1 } : b))
-        .filter((b) => b.portions > 0);
-      return {
-        ...prev,
-        groundbaitBatches: updatedBatches,
-        activeGroundbait: {
-          name: batch.name,
-          bonus: batch.attractBonus,
-          remainingCasts: 5,
-        },
-      };
-    });
-    showToast(`Точка закормлена: ${batch.name} (+${Math.round(batch.attractBonus * 100)}% клёв на 5 забросов)!`);
+    const wasActive = Boolean(save.activeGroundbait);
+    const pan = worldRef.current?.getLureStereoPan() ?? 0;
+    soundEngine.playPlop(pan);
+    worldRef.current?.triggerWaterSplash(0.8);
+    setSave((prev) => applyGroundbaitBatchInSave(prev, batchId));
+    showToast(
+      wasActive
+        ? `Прикормка сменена на «${batch.name}» (+${Math.round(batch.attractBonus * 100)}% на 5 забр.)!`
+        : `Точка закормлена: «${batch.name}» (+${Math.round(batch.attractBonus * 100)}% на 5 забр.)!`,
+    );
+  };
+
+  const handleClearGroundbait = () => {
+    if (!save.activeGroundbait) return;
+    setSave((prev) => clearGroundbaitInSave(prev));
+    showToast('Прикормка убрана с точки.', 1600);
   };
 
   // Economy & Hub handlers
@@ -1066,6 +1196,8 @@ export default function App() {
       <div
         ref={mountRef}
         data-testid="three-viewport"
+        onPointerDown={handleViewportPointerDown}
+        onPointerUp={handleViewportPointerUp}
         className="fixed inset-0 w-full h-full"
       />
 
@@ -1079,8 +1211,8 @@ export default function App() {
         />
       )}
 
-      {/* Playing: Fishing HUD */}
-      {shellState === 'playing' && sceneMode === 'fishing' && !hubTab && (
+      {/* Playing: Fishing HUD (hidden during Photo Mode for clean composition) */}
+      {shellState === 'playing' && sceneMode === 'fishing' && !hubTab && !photoMode && (
         <FishingHud
           save={save}
           water={currentWater}
@@ -1093,19 +1225,47 @@ export default function App() {
           muted={muted}
           onToggleCamera={handleToggleCamera}
           onToggleMute={handleToggleMute}
+          onOpenPhotoMode={() => setPhotoMode(true)}
           onOpenPause={() => setShellState('paused')}
           onOpenHub={(t) => setHubTab(t ?? 'waters')}
           onMoveInput={(x, y) => worldRef.current?.setInputState({ moveX: x, moveY: y })}
           onLookInput={(lookX, lookY) => worldRef.current?.setInputState({ lookX, lookY })}
           onPrimaryActionDown={handlePrimaryActionDown}
           onPrimaryActionUp={handlePrimaryActionUp}
+          onHookSet={handleHookSet}
           onRetrieveLine={handleRetrieveLine}
           onChangeDrag={(drag) => setFight((prev) => (prev ? { ...prev, dragSetting: drag } : null))}
           onEquipTackle={handleEquipTackle}
           onThrowGroundbait={handleThrowGroundbait}
+          onClearGroundbait={handleClearGroundbait}
+          onToggleHardcore={handleToggleHardcore}
           onAdvanceTime={() =>
             setSave((prev) => ({ ...prev, weather: advanceTimeOfDay(prev.weather) }))
           }
+        />
+      )}
+
+      {/* Photo Mode Overlay (Hide HUD + Bokeh Depth-of-Field + PNG Snapshot Export) */}
+      {shellState === 'playing' && sceneMode === 'fishing' && !hubTab && photoMode && (
+        <PhotoModeOverlay
+          waterName={currentWater.name}
+          cameraMode={save.cameraMode}
+          focusM={photoFocusM}
+          blurStrength={photoBlur}
+          onChangeFocus={setPhotoFocusM}
+          onChangeBlur={setPhotoBlur}
+          onToggleCamera={handleToggleCamera}
+          onCapture={() => {
+            const dataUrl = worldRef.current?.capturePhotoDataUrl();
+            if (!dataUrl) return;
+            const link = document.createElement('a');
+            link.href = dataUrl;
+            link.download = `tihaya-zavod-${currentWater.id}-${Date.now()}.png`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+          }}
+          onExit={() => setPhotoMode(false)}
         />
       )}
 
@@ -1168,6 +1328,7 @@ export default function App() {
           onSellArtifact={handleSellArtifact}
           onSellAllArtifacts={handleSellAllArtifacts}
           onCraftGroundbait={handleCraftGroundbait}
+          onThrowGroundbait={handleThrowGroundbait}
           onSellGroundbait={handleSellGroundbait}
           onCompleteQuickJob={handleCompleteQuickJob}
         />
@@ -1177,6 +1338,8 @@ export default function App() {
       {shellState === 'paused' && (
         <PauseModal
           weather={save.weather}
+          hardcoreMode={Boolean(save.hardcoreMode)}
+          onToggleHardcore={handleToggleHardcore}
           onResume={() => setShellState('playing')}
           onChangeSeason={handleChangeSeason}
           onChangeTime={handleChangeTime}

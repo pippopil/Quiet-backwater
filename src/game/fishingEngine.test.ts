@@ -4,11 +4,15 @@ import { ARTIFACT_CATALOG } from './data/artifacts';
 import { FISH_BY_ID, FISH_CATALOG } from './data/fishCatalog';
 import { WATER_BODIES, WATER_BY_ID } from './data/waters';
 import {
+  applyGroundbaitBatchInSave,
+  applyHardcoreRewardMultiplier,
   calculateBiteScore,
   calculateFishMarketPrice,
   calculateLevelFromXp,
+  canTriggerBiteNow,
   canVehicleAccessWater,
   checkWaterUnlockStatus,
+  clearGroundbaitInSave,
   computeBiteTiming,
   computeFishLengthCm,
   createActiveFight,
@@ -457,4 +461,51 @@ test('sunken artifacts can be snagged, reeled in safely, stored, and sold for ru
   save = recordArtifactInSave(save, { ...caughtArt, uid: 'art_test_2' }, true);
   assert.equal(save.money, moneyBefore + caughtArt.marketPrice);
   assert.equal(save.artifacts.length, 1);
+});
+
+test('hardcore mode gates spinning bites to active retrieve and grants mastery bonuses', () => {
+  assert.equal(canTriggerBiteNow('spinning', true, false), false, 'Hardcore spinning requires active retrieve');
+  assert.equal(canTriggerBiteNow('spinning', true, true), true, 'Hardcore spinning strikes during retrieve');
+  assert.equal(canTriggerBiteNow('float', true, false), true, 'Hardcore float bites while watching bobber');
+  assert.equal(canTriggerBiteNow('feeder', true, false), true, 'Hardcore feeder bites on rod tip quiver');
+  assert.equal(canTriggerBiteNow('spinning', false, false), true, 'Standard spinning can bite anytime');
+
+  const normalRewards = applyHardcoreRewardMultiplier(1000, 200, false);
+  assert.deepEqual(normalRewards, { marketPrice: 1000, xpEarned: 200 });
+
+  const hardcoreRewards = applyHardcoreRewardMultiplier(1000, 200, true);
+  assert.deepEqual(hardcoreRewards, { marketPrice: 1150, xpEarned: 250 });
+});
+
+test('groundbait batches can be applied, switched mid-session, depleted cleanly, and cleared', () => {
+  let save = createInitialSaveState();
+  assert.ok(save.groundbaitBatches.length >= 2, 'Starter save should include at least 2 groundbait batches');
+  const [firstBatch, secondBatch] = save.groundbaitBatches;
+  const firstPortions = firstBatch.portions;
+
+  save = applyGroundbaitBatchInSave(save, firstBatch.id);
+  assert.equal(save.activeGroundbait?.name, firstBatch.name);
+  assert.equal(save.activeGroundbait?.remainingCasts, 5);
+  assert.equal(
+    save.groundbaitBatches.find((b) => b.id === firstBatch.id)?.portions,
+    firstPortions - 1,
+  );
+
+  // Switch directly to second groundbait while first is still active
+  save = applyGroundbaitBatchInSave(save, secondBatch.id);
+  assert.equal(save.activeGroundbait?.name, secondBatch.name);
+  assert.equal(save.activeGroundbait?.bonus, secondBatch.attractBonus);
+
+  // Clear active groundbait
+  save = clearGroundbaitInSave(save);
+  assert.equal(save.activeGroundbait, null);
+
+  // Depleting last portion removes batch from inventory
+  const singlePortionSave = {
+    ...save,
+    groundbaitBatches: [{ ...firstBatch, id: 'gb_single', portions: 1 }],
+  };
+  const depleted = applyGroundbaitBatchInSave(singlePortionSave, 'gb_single');
+  assert.equal(depleted.groundbaitBatches.length, 0);
+  assert.equal(depleted.activeGroundbait?.name, firstBatch.name);
 });

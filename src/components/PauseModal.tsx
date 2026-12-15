@@ -4,6 +4,8 @@ import type { Season, TimeOfDay, WeatherState } from '../game/types';
 
 interface PauseModalProps {
   weather: WeatherState;
+  hardcoreMode: boolean;
+  onToggleHardcore: () => void;
   onResume: () => void;
   onChangeSeason: (season: Season) => void;
   onChangeTime: (time: TimeOfDay) => void;
@@ -13,6 +15,8 @@ interface PauseModalProps {
 
 export function PauseModal({
   weather,
+  hardcoreMode,
+  onToggleHardcore,
   onResume,
   onChangeSeason,
   onChangeTime,
@@ -69,6 +73,45 @@ export function PauseModal({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold text-[#c5d6c8] mb-2">Режим ловли</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="pause-mode-normal"
+                onClick={() => {
+                  if (hardcoreMode) onToggleHardcore();
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                  !hardcoreMode
+                    ? 'bg-[#2a6b4e] text-white'
+                    : 'bg-[#121e19] text-[#bfd1c2] hover:bg-[#1b2c25]'
+                }`}
+              >
+                Обычный
+              </button>
+              <button
+                type="button"
+                data-testid="pause-mode-hardcore"
+                onClick={() => {
+                  if (!hardcoreMode) onToggleHardcore();
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                  hardcoreMode
+                    ? 'bg-[#b53e22] text-white'
+                    : 'bg-[#121e19] text-[#bfd1c2] hover:bg-[#1b2c25]'
+                }`}
+              >
+                Хардкор (+25% XP)
+              </button>
+            </div>
+            <p className="text-[11px] text-[#9bb1a0] mt-1.5 leading-snug">
+              {hardcoreMode
+                ? 'Кнопка «Подсечь» и подсказки отключены. Следите за движениями поплавка, а на спиннинге реагируйте на вибрацию при подмотке (подсечка: касание экрана или повторная подмотка). +25% XP и +15% к цене улова.'
+                : 'Стандартный режим с отдельной кнопкой «Подсечь» и звуковым колокольчиком при поклёвке.'}
+            </p>
           </div>
         </div>
 

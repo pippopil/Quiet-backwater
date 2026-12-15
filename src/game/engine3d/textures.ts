@@ -1078,11 +1078,14 @@ export function createTextureBundle(renderer: THREE.WebGLRenderer): TextureBundl
 
   const grassBump = makeSmoothBumpTexture(128, 70, 101);
   grassBump.repeat.set(20, 20);
+  grassBump.anisotropy = maxAniso;
 
   const woodBump = makeSmoothBumpTexture(128, 55, 202);
   woodBump.repeat.set(1, 1);
+  woodBump.anisotropy = maxAniso;
 
   const rockBump = makeSmoothBumpTexture(128, 110, 303);
+  rockBump.anisotropy = maxAniso;
 
   const waterNormal = makeSeamlessWaterNormalTexture(384);
   waterNormal.anisotropy = maxAniso;
@@ -1132,6 +1135,7 @@ export function createTextureBundle(renderer: THREE.WebGLRenderer): TextureBundl
   grassClusterMap.anisotropy = maxAniso;
 
   const lilyPadMap = makeLilyPadTexture();
+  lilyPadMap.anisotropy = maxAniso;
 
   const faceMap = makeHumanFaceTexture();
   faceMap.anisotropy = maxAniso;

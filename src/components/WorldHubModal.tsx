@@ -70,6 +70,7 @@ interface WorldHubModalProps {
   onSellArtifact: (uid: string) => void;
   onSellAllArtifacts: () => void;
   onCraftGroundbait: (baseId: string, aromaId: string, additiveId: string, sellImmediately: boolean) => void;
+  onThrowGroundbait: (batchId: string) => void;
   onSellGroundbait: (batchId: string) => void;
   onCompleteQuickJob: (jobId: string) => void;
 }
@@ -112,6 +113,7 @@ export function WorldHubModal({
   onSellArtifact,
   onSellAllArtifacts,
   onCraftGroundbait,
+  onThrowGroundbait,
   onSellGroundbait,
   onCompleteQuickJob,
 }: WorldHubModalProps) {
@@ -880,26 +882,45 @@ export function WorldHubModal({
                     Готовые партии прикормки ({save.groundbaitBatches.length})
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {save.groundbaitBatches.map((batch) => (
-                      <div
-                        key={batch.id}
-                        className="bg-[#121f19] border border-white/10 rounded-xl p-3 flex items-center justify-between gap-2"
-                      >
-                        <div>
-                          <div className="text-sm font-bold text-white">{batch.name}</div>
-                          <div className="text-xs text-[#9eb4a2] font-mono-num">
-                            Качество {batch.quality}% · +{Math.round(batch.attractBonus * 100)}% к клёву · {batch.portions} порц.
+                    {save.groundbaitBatches.map((batch) => {
+                      const isActive = save.activeGroundbait?.name === batch.name;
+                      return (
+                        <div
+                          key={batch.id}
+                          className="bg-[#121f19] border border-white/10 rounded-xl p-3 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-sm font-bold text-white truncate">{batch.name}</span>
+                              {isActive && (
+                                <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#1d4531] text-[#8be0ad] shrink-0">
+                                  Активна
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-[#9eb4a2] font-mono-num">
+                              Качество {batch.quality}% · +{Math.round(batch.attractBonus * 100)}% к клёву · {batch.portions} порц.
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onThrowGroundbait(batch.id)}
+                              className="px-2.5 py-2 rounded-lg bg-[#256647] hover:bg-[#2f7d58] text-white font-bold text-xs cursor-pointer"
+                            >
+                              {isActive ? 'Обновить' : 'Применить'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSellGroundbait(batch.id)}
+                              className="px-2.5 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-xs font-mono-num cursor-pointer"
+                            >
+                              {batch.marketValue} ₽
+                            </button>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => onSellGroundbait(batch.id)}
-                          className="px-3 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-xs font-mono-num cursor-pointer shrink-0"
-                        >
-                          Продать {batch.marketValue} ₽
-                        </button>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

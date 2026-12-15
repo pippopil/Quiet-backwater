@@ -19,6 +19,7 @@ import type {
   FishSpecies,
   GroundbaitBatch,
   PlayerSaveState,
+  RigType,
   Season,
   TimeOfDay,
   VehicleClass,
@@ -957,4 +958,72 @@ export function checkWaterUnlockStatus(
     };
   }
   return { unlocked: false, canUnlockNow: true };
+}
+
+/**
+ * Applies Hardcore Mode mastery bonuses (+15% catch price, +25% XP) when enabled.
+ */
+export function applyHardcoreRewardMultiplier(
+  basePrice: number,
+  baseXp: number,
+  hardcoreMode: boolean,
+): { marketPrice: number; xpEarned: number } {
+  if (!hardcoreMode) {
+    return { marketPrice: basePrice, xpEarned: baseXp };
+  }
+  return {
+    marketPrice: Math.round(basePrice * 1.15),
+    xpEarned: Math.round(baseXp * 1.25),
+  };
+}
+
+/**
+ * In Hardcore Mode on spinning tackle, bites only strike during active line retrieve
+ * so the player feels the tactile vibration burst while reeling.
+ */
+export function canTriggerBiteNow(
+  rigType: RigType,
+  hardcoreMode: boolean,
+  isReeling: boolean,
+): boolean {
+  if (hardcoreMode && rigType === 'spinning') {
+    return isReeling;
+  }
+  return true;
+}
+
+/**
+ * Applies (or immediately replaces) active groundbait from any owned batch, decrementing 1 portion.
+ */
+export function applyGroundbaitBatchInSave(
+  save: PlayerSaveState,
+  batchId: string,
+): PlayerSaveState {
+  const batch = save.groundbaitBatches.find((b) => b.id === batchId);
+  if (!batch || batch.portions <= 0) return save;
+
+  const updatedBatches = save.groundbaitBatches
+    .map((b) => (b.id === batchId ? { ...b, portions: b.portions - 1 } : b))
+    .filter((b) => b.portions > 0);
+
+  return {
+    ...save,
+    groundbaitBatches: updatedBatches,
+    activeGroundbait: {
+      name: batch.name,
+      bonus: batch.attractBonus,
+      remainingCasts: 5,
+    },
+  };
+}
+
+/**
+ * Clears active groundbait from the fishing spot.
+ */
+export function clearGroundbaitInSave(save: PlayerSaveState): PlayerSaveState {
+  if (!save.activeGroundbait) return save;
+  return {
+    ...save,
+    activeGroundbait: null,
+  };
 }

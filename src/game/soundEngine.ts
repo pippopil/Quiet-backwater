@@ -67,7 +67,18 @@ class ProceduralSoundEngine {
     noise.start(now);
   }
 
-  public playPlop(): void {
+  private connectToOutput(ctx: AudioContext, node: AudioNode, pan = 0): void {
+    if (Math.abs(pan) > 0.02 && typeof ctx.createStereoPanner === 'function') {
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      node.connect(panner);
+      panner.connect(ctx.destination);
+      return;
+    }
+    node.connect(ctx.destination);
+  }
+
+  public playPlop(pan = 0): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -80,12 +91,12 @@ class ProceduralSoundEngine {
     gain.gain.setValueAtTime(0.22, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    this.connectToOutput(ctx, gain, pan);
     osc.start(now);
     osc.stop(now + 0.19);
   }
 
-  public playBiteBell(): void {
+  public playBiteBell(pan = 0): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -97,7 +108,7 @@ class ProceduralSoundEngine {
       gain.gain.setValueAtTime(0.18, now + idx * 0.09);
       gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.24);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      this.connectToOutput(ctx, gain, pan);
       osc.start(now + idx * 0.09);
       osc.stop(now + idx * 0.09 + 0.25);
     });
@@ -124,7 +135,7 @@ class ProceduralSoundEngine {
     osc.stop(now + 0.03);
   }
 
-  public playSplash(): void {
+  public playSplash(pan = 0): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -148,7 +159,7 @@ class ProceduralSoundEngine {
 
     noise.connect(filter);
     filter.connect(gain);
-    gain.connect(ctx.destination);
+    this.connectToOutput(ctx, gain, pan);
     noise.start(now);
   }
 
