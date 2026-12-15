@@ -1,0 +1,12 @@
+{
+  "appId": "ru.tikhayazavod.fishing3d",
+  "appName": "Тихая Заводь 3D",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#0d1512"
+  }
+}
