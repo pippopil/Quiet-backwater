@@ -1,0 +1,118 @@
+import { generateWeather } from './fishingEngine';
+import type { PlayerSaveState } from './types';
+
+const SAVE_KEY = 'tikhaya_zavod_3d_save_v1';
+
+export function createInitialSaveState(): PlayerSaveState {
+  return {
+    money: 1650,
+    xp: 0,
+    level: 1,
+    currentWaterId: 'zarechye_pond',
+    unlockedWaterIds: ['zarechye_pond'],
+    ownedRodIds: ['rod_float_bamboo'],
+    ownedReelIds: ['reel_classic'],
+    ownedLineIds: ['line_mono_4'],
+    ownedVehicleIds: ['sedan'],
+    selectedVehicleId: 'sedan',
+    baitInventory: {
+      bread: 25,
+      worm: 18,
+      maggot: 12,
+    },
+    ingredientInventory: {
+      ing_breadcrumbs: 2,
+      ing_garlic: 2,
+      ing_corn_crushed: 2,
+    },
+    groundbaitBatches: [],
+    activeGroundbait: null,
+    equipped: {
+      rodId: 'rod_float_bamboo',
+      reelId: 'reel_classic',
+      lineId: 'line_mono_4',
+      baitId: 'worm',
+    },
+    keepnet: [],
+    artifacts: [],
+    foundArtifactIds: [],
+    diary: {},
+    weather: generateWeather(1, 'summer', 'dawn', () => 0.35),
+    totalFishCaught: 0,
+    totalMoneyEarned: 0,
+    shiftsCompleted: 0,
+    cameraMode: 'first_person',
+  };
+}
+
+export function loadSaveState(): PlayerSaveState {
+  const initial = createInitialSaveState();
+  if (typeof window === 'undefined') return initial;
+  try {
+    const raw = window.localStorage.getItem(SAVE_KEY);
+    if (!raw) return initial;
+    const parsed = JSON.parse(raw) as Partial<PlayerSaveState>;
+    return {
+      ...initial,
+      ...parsed,
+      baitInventory: { ...initial.baitInventory, ...(parsed.baitInventory ?? {}) },
+      ingredientInventory: { ...initial.ingredientInventory, ...(parsed.ingredientInventory ?? {}) },
+      equipped: { ...initial.equipped, ...(parsed.equipped ?? {}) },
+      weather: { ...initial.weather, ...(parsed.weather ?? {}) },
+      diary: parsed.diary ?? {},
+      keepnet: Array.isArray(parsed.keepnet) ? parsed.keepnet : [],
+      artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : [],
+      foundArtifactIds: Array.isArray(parsed.foundArtifactIds) ? parsed.foundArtifactIds : [],
+      groundbaitBatches: Array.isArray(parsed.groundbaitBatches) ? parsed.groundbaitBatches : [],
+      unlockedWaterIds:
+        Array.isArray(parsed.unlockedWaterIds) && parsed.unlockedWaterIds.length > 0
+          ? parsed.unlockedWaterIds
+          : initial.unlockedWaterIds,
+      ownedRodIds:
+        Array.isArray(parsed.ownedRodIds) && parsed.ownedRodIds.length > 0
+          ? parsed.ownedRodIds
+          : initial.ownedRodIds,
+      ownedReelIds:
+        Array.isArray(parsed.ownedReelIds) && parsed.ownedReelIds.length > 0
+          ? parsed.ownedReelIds
+          : initial.ownedReelIds,
+      ownedLineIds:
+        Array.isArray(parsed.ownedLineIds) && parsed.ownedLineIds.length > 0
+          ? parsed.ownedLineIds
+          : initial.ownedLineIds,
+      ownedVehicleIds:
+        Array.isArray(parsed.ownedVehicleIds) && parsed.ownedVehicleIds.length > 0
+          ? parsed.ownedVehicleIds
+          : initial.ownedVehicleIds,
+    };
+  } catch {
+    return initial;
+  }
+}
+
+export function saveGameState(state: PlayerSaveState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SAVE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearSaveState(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(SAVE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function hasSavedGame(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(SAVE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}

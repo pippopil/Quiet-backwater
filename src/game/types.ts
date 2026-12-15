@@ -1,0 +1,362 @@
+export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
+export type WeatherCondition = 'clear' | 'partly_cloudy' | 'overcast' | 'rain' | 'storm' | 'fog';
+export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
+
+export type RigType = 'float' | 'feeder' | 'spinning';
+export type VehicleClass = 'sedan' | 'offroad' | 'swamp_buggy' | 'hovercraft';
+export type TerrainType = 'asphalt' | 'dirt' | 'mud' | 'swamp' | 'ice_water';
+
+export type CameraMode = 'first_person' | 'third_person';
+export type SceneMode = 'fishing' | 'driving';
+export type AppShellState = 'title' | 'playing' | 'paused';
+
+export type FishingPhase =
+  | 'idle'
+  | 'charging'
+  | 'casting'
+  | 'waiting'
+  | 'biting'
+  | 'fighting';
+
+export type FishBodyShape =
+  | 'deep'        // карась, лещ, сазан, линь
+  | 'fusiform'    // плотва, язь, голавль, елец, жерех, сиг, нельма
+  | 'elongated'   // щука, судак, таймень, ленок, форель, голец, хариус
+  | 'perch'       // окунь
+  | 'catfish'     // сом, налим
+  | 'sturgeon';   // осётр, белуга
+
+export interface FishSpecies {
+  id: string;
+  name: string;
+  latinName: string;
+  family: string;
+  description: string;
+  habitatNote: string;
+  // Realistic ichthyological parameters
+  minWeightKg: number;
+  avgWeightKg: number;
+  trophyWeightKg: number;
+  maxWeightKg: number;
+  // Allometry: lengthCm = lengthCoeff * (weightKg ^ lengthExp)
+  lengthCoeff: number;
+  lengthExp: number;
+  // Ecological preferences (ichthyology handbook model)
+  preferredSeasons: Season[];
+  preferredWeather: WeatherCondition[];
+  preferredTime: TimeOfDay[];
+  optimalPressureMin: number; // mmHg
+  optimalPressureMax: number; // mmHg
+  optimalWaterTempMin: number; // °C water temperature
+  optimalWaterTempMax: number; // °C water temperature
+  preferredCurrent: 'still' | 'moderate' | 'fast';
+  feedingLayer: 'surface' | 'mid' | 'bottom';
+  wariness: number; // 0.15 (bold) .. 0.95 (very cautious, demands stealth line)
+  groundbaitAffinity: number; // 0.0 (predator ignores) .. 1.4 (strong schooling response)
+  predator: boolean;
+  preferredRigs: RigType[];
+  preferredBaits: string[];
+  minDepthM: number;
+  maxDepthM: number;
+  // Gameplay & economy
+  basePricePerKg: number;
+  baseXp: number;
+  fightPower: number; // 0.3 to 1.8
+  staminaBase: number; // 30 to 260
+  isRareSpecial?: boolean; // Exclusive ultra-rare high-value fish for a specific water body
+  rarityWeight?: number; // Selection weight multiplier (e.g. 0.045..0.075)
+  exclusiveWaterId?: string;
+  // Visual anatomy for realistic SVG & 3D mesh
+  bodyShape: FishBodyShape;
+  backColor: string;
+  flankColor: string;
+  bellyColor: string;
+  finColor: string;
+  pattern: 'scales' | 'stripes' | 'spots' | 'marbled' | 'plates' | 'plain';
+  hasAdiposeFin?: boolean;
+  hasBarbels?: boolean;
+}
+
+export type ArtifactRarity = 'common' | 'uncommon' | 'rare' | 'relic';
+
+export type ArtifactIconType =
+  | 'anchor'
+  | 'lure'
+  | 'coin'
+  | 'bottle'
+  | 'pipe'
+  | 'compass'
+  | 'horseshoe'
+  | 'watch'
+  | 'samovar'
+  | 'pendant'
+  | 'spearhead'
+  | 'goblet'
+  | 'ivory'
+  | 'astrolabe';
+
+export interface ArtifactSpec {
+  id: string;
+  name: string;
+  era: string;
+  rarity: ArtifactRarity;
+  description: string;
+  baseValue: number;
+  weightKg: number;
+  xpReward: number;
+  waterIds?: string[]; // If omitted, can be found in any water body
+  iconType: ArtifactIconType;
+  accentColor: string;
+}
+
+export interface CaughtArtifact {
+  uid: string;
+  artifactId: string;
+  name: string;
+  era: string;
+  rarity: ArtifactRarity;
+  weightKg: number;
+  marketPrice: number;
+  xpEarned: number;
+  waterId: string;
+  waterName: string;
+  foundAt: string;
+  isFirstDiscovery: boolean;
+}
+
+export interface WaterBiomePalette {
+  skyTop: number;
+  skyHorizon: number;
+  fogColor: number;
+  fogDensity: number;
+  waterDeep: number;
+  waterShallow: number;
+  shoreTint: number;
+  treeType: 'mixed' | 'pine' | 'birch' | 'swamp' | 'rocky_pine' | 'arctic';
+  hasReeds: boolean;
+  hasRocks: boolean;
+  hasIceFloes: boolean;
+  hasLilyPads: boolean;
+}
+
+export interface WaterBody {
+  id: string;
+  order: number;
+  name: string;
+  region: string;
+  featureTitle: string;
+  featureDescription: string;
+  unlockLevel: number;
+  unlockCost: number;
+  requiredVehicle: VehicleClass;
+  travelDistanceM: number;
+  roadTerrain: TerrainType;
+  maxDepthM: number;
+  currentStrength: number; // 0 = still, 1 = rapid
+  speciesIds: string[];
+  rareSpeciesId: string; // Ultra-rare valuable fish exclusive to this water body
+  // Mechanical bonus from this water's unique feature
+  featureRigBonus?: RigType;
+  featurePredatorBoost?: number;
+  featureTrophyBoost?: number;
+  featureMorningBoost?: number;
+  palette: WaterBiomePalette;
+}
+
+export interface RodItem {
+  id: string;
+  name: string;
+  rigType: RigType;
+  maxLoadKg: number;
+  castRangeM: number;
+  sensitivity: number; // 0.5 - 1.5
+  price: number;
+  description: string;
+}
+
+export interface ReelItem {
+  id: string;
+  name: string;
+  dragPowerKg: number;
+  retrieveSpeed: number; // 0.8 - 2.2
+  price: number;
+  description: string;
+}
+
+export interface LineItem {
+  id: string;
+  name: string;
+  strengthKg: number;
+  visibility: number; // 0.1 (stealth fluorocarbon) - 0.5 (thick braid)
+  price: number;
+  description: string;
+}
+
+export interface BaitItem {
+  id: string;
+  name: string;
+  rigTypes: RigType[];
+  isLure: boolean; // lures don't consume per cast
+  price: number;
+  packSize: number;
+  description: string;
+}
+
+export interface VehicleSpec {
+  id: VehicleClass;
+  name: string;
+  subtitle: string;
+  price: number;
+  maxSpeedKmh: number;
+  acceleration: number;
+  handling: number;
+  allowedTerrains: TerrainType[];
+  description: string;
+  bodyColor: number;
+  accentColor: number;
+}
+
+export interface GroundbaitIngredient {
+  id: string;
+  name: string;
+  category: 'base' | 'aroma' | 'additive';
+  cost: number;
+  attractPower: number;
+  marketAppeal: number;
+  targetNote: string;
+}
+
+export interface GroundbaitBatch {
+  id: string;
+  name: string;
+  baseId: string;
+  aromaId: string;
+  additiveId: string;
+  quality: number; // 1 - 100
+  attractBonus: number; // 0.15 - 0.85
+  marketValue: number;
+  portions: number;
+}
+
+export interface WeatherState {
+  season: Season;
+  condition: WeatherCondition;
+  timeOfDay: TimeOfDay;
+  timeHours?: number; // 0.0..24.0 continuous solar clock
+  temperatureC: number;
+  waterTempC: number;
+  pressureMmHg: number;
+  pressureTrend: 'rising' | 'steady' | 'falling';
+  windSpeedMs: number;
+  dayNumber: number;
+}
+
+export interface CaughtFish {
+  uid: string;
+  speciesId: string;
+  speciesName: string;
+  weightKg: number;
+  lengthCm: number;
+  waterId: string;
+  waterName: string;
+  caughtAt: string;
+  trophyRank: 'common' | 'large' | 'trophy' | 'legendary';
+  marketPrice: number;
+  xpEarned: number;
+  isNewRecord: boolean;
+}
+
+export interface DiaryRecord {
+  speciesId: string;
+  caughtCount: number;
+  maxWeightKg: number;
+  maxLengthCm: number;
+  bestWaterName: string;
+  bestCaughtAt: string;
+  bestTrophyRank: 'common' | 'large' | 'trophy' | 'legendary';
+}
+
+export interface JobSpec {
+  id: string;
+  title: string;
+  employer: string;
+  description: string;
+  payRubles: number;
+  xpReward: number;
+  requiredVehicle: VehicleClass;
+  terrain: TerrainType;
+  distanceM: number;
+  durationSec: number;
+}
+
+export interface ActiveFightState {
+  speciesId: string;
+  speciesName: string;
+  artifactId?: string; // Present when reeling in a heavy sunken artifact instead of a fish
+  weightKg: number;
+  lengthCm: number;
+  trophyRank: 'common' | 'large' | 'trophy' | 'legendary';
+  distanceM: number;
+  initialDistanceM: number;
+  fishStamina: number;
+  maxStamina: number;
+  lineTension: number; // 0..100
+  dragSetting: number; // 0.2..1.0
+  fishRunTimer: number;
+  fishRunning: boolean;
+  fishDirection: number; // -1..1 lateral pull
+  slackTimer: number;
+  overTensionTimer: number;
+  status: 'active' | 'landed' | 'snapped' | 'escaped';
+}
+
+export interface ActiveGroundbaitEffect {
+  name: string;
+  bonus: number;
+  remainingCasts: number;
+}
+
+export interface EquippedSetup {
+  rodId: string;
+  reelId: string;
+  lineId: string;
+  baitId: string;
+}
+
+export interface DrivingDestination {
+  type: 'water' | 'shop' | 'market' | 'work' | 'craft';
+  id: string;
+  title: string;
+  subtitle: string;
+  distanceM: number;
+  terrain: TerrainType;
+  requiredVehicle: VehicleClass;
+  jobId?: string;
+}
+
+export interface PlayerSaveState {
+  money: number;
+  xp: number;
+  level: number;
+  currentWaterId: string;
+  unlockedWaterIds: string[];
+  ownedRodIds: string[];
+  ownedReelIds: string[];
+  ownedLineIds: string[];
+  ownedVehicleIds: VehicleClass[];
+  selectedVehicleId: VehicleClass;
+  baitInventory: Record<string, number>;
+  ingredientInventory: Record<string, number>;
+  groundbaitBatches: GroundbaitBatch[];
+  activeGroundbait: ActiveGroundbaitEffect | null;
+  equipped: EquippedSetup;
+  keepnet: CaughtFish[];
+  artifacts: CaughtArtifact[];
+  foundArtifactIds: string[];
+  diary: Record<string, DiaryRecord>;
+  weather: WeatherState;
+  totalFishCaught: number;
+  totalMoneyEarned: number;
+  shiftsCompleted: number;
+  cameraMode: CameraMode;
+}

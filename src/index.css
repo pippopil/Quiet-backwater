@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Oswald', system-ui, sans-serif;
+    --font-sans: 'Manrope', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #0d1512;
+    color: #edf2ec;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-text-shadow {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 0 8px rgba(0, 0, 0, 0.55);
+}
+
+.hud-panel {
+  background-color: rgba(14, 23, 19, 0.88);
+  border: 1px solid rgba(196, 214, 198, 0.18);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+}
+
+.hud-panel-warm {
+  background-color: rgba(24, 21, 16, 0.92);
+  border: 1px solid rgba(217, 179, 108, 0.28);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+/* Custom sleek scrollbar for modals */
+.custom-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scroll::-webkit-scrollbar-track {
+  background: rgba(10, 18, 14, 0.5);
+}
+.custom-scroll::-webkit-scrollbar-thumb {
+  background: rgba(164, 190, 168, 0.28);
+  border-radius: 3px;
+}
+.custom-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(217, 179, 108, 0.55);
+}

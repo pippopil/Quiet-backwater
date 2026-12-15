@@ -1,0 +1,101 @@
+import { Award, Check, RefreshCw, Sparkles } from 'lucide-react';
+import { FISH_BY_ID } from '../game/data/fishCatalog';
+import type { CaughtFish } from '../game/types';
+import { FishIllustration } from './FishIllustration';
+
+interface CatchModalProps {
+  caught: CaughtFish;
+  onKeep: () => void;
+  onRelease: () => void;
+}
+
+const TROPHY_LABELS: Record<CaughtFish['trophyRank'], { text: string; color: string }> = {
+  common: { text: 'Обычный экземпляр', color: 'text-[#bdd0c0]' },
+  large: { text: 'Крупный улов', color: 'text-[#7fd19f]' },
+  trophy: { text: 'ТРОФЕЙ!', color: 'text-[#f0c05a]' },
+  legendary: { text: 'РЕКОРД ВОДОЁМА!', color: 'text-[#ff8a54]' },
+};
+
+export function CatchModal({ caught, onKeep, onRelease }: CatchModalProps) {
+  const species = FISH_BY_ID[caught.speciesId];
+  const rank = TROPHY_LABELS[caught.trophyRank];
+  const isRare = Boolean(species?.isRareSpecial);
+
+  return (
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/65">
+      <div
+        className={`hud-panel-warm rounded-2xl max-w-md w-full p-5 sm:p-6 text-[#edf3ee] ${
+          isRare ? 'ring-2 ring-[#f0c05a]/80' : ''
+        }`}
+      >
+        {isRare && (
+          <div className="mb-3 px-3 py-1.5 rounded-lg bg-[#332710] border border-[#f0c05a]/55 text-[#f7ce6a] text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5">
+            <Sparkles className="w-4 h-4" />
+            <span>Особая редкая рыба водоёма!</span>
+          </div>
+        )}
+        <div className="flex items-start justify-between gap-2 mb-3">
+          <div>
+            <div className={`text-xs font-bold uppercase tracking-wider ${rank.color}`}>
+              {rank.text}
+            </div>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#f7faf7] mt-0.5">
+              {caught.speciesName}
+            </h2>
+            {species && (
+              <div className="text-xs italic text-[#9eb4a2]">{species.latinName}</div>
+            )}
+          </div>
+          {caught.isNewRecord && (
+            <div className="flex items-center gap-1 text-xs font-bold text-[#f5c85b] shrink-0">
+              <Award className="w-4 h-4" />
+              <span>Новый рекорд!</span>
+            </div>
+          )}
+        </div>
+
+        {/* Realistic Fish Illustration Stage */}
+        {species && (
+          <div className="bg-[#0e1915] border border-white/10 rounded-xl p-4 my-3 flex items-center justify-center">
+            <FishIllustration species={species} className="w-full max-w-[280px] h-28" />
+          </div>
+        )}
+
+        {/* Quantitative Metrics (tabular-nums) */}
+        <div className="grid grid-cols-3 gap-2.5 my-4 font-mono-num">
+          <div className="bg-[#111c17] rounded-xl p-2.5 border border-white/10 text-center">
+            <div className="text-[11px] text-[#9eb4a2]">Вес</div>
+            <div className="text-lg font-bold text-[#f7faf7]">{caught.weightKg.toFixed(2)} кг</div>
+          </div>
+          <div className="bg-[#111c17] rounded-xl p-2.5 border border-white/10 text-center">
+            <div className="text-[11px] text-[#9eb4a2]">Длина</div>
+            <div className="text-lg font-bold text-[#f7faf7]">{caught.lengthCm} см</div>
+          </div>
+          <div className="bg-[#111c17] rounded-xl p-2.5 border border-white/10 text-center">
+            <div className="text-[11px] text-[#9eb4a2]">На рынке</div>
+            <div className="text-lg font-bold text-[#e8bc5c]">{caught.marketPrice} ₽</div>
+          </div>
+        </div>
+
+        <div className="flex gap-2.5 mt-4">
+          <button
+            type="button"
+            onClick={onKeep}
+            className="flex-1 py-3 px-4 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Check className="w-4 h-4" />
+            <span>В садок (+{caught.xpEarned} XP)</span>
+          </button>
+          <button
+            type="button"
+            onClick={onRelease}
+            className="py-3 px-4 rounded-xl bg-[#1a2b23] hover:bg-[#243b30] border border-white/15 text-[#d5e3d7] font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>Отпустить (+{Math.round(caught.xpEarned * 1.35)} XP)</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

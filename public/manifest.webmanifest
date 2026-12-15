@@ -1,0 +1,18 @@
+{
+  "name": "Тихая Заводь 3D — Симулятор рыбака",
+  "short_name": "Тихая Заводь",
+  "description": "3D симулятор рыбалки и жизни рыбака: 10 водоёмов, техника, работа, крафт прикормки и дневник рекордов.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#0d1512",
+  "theme_color": "#13221b",
+  "icons": [
+    {
+      "src": "/src/assets/images/app_icon_1796843962816.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}
