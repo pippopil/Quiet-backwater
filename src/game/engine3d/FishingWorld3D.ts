@@ -396,6 +396,17 @@ export class FishingWorld3D {
   private splashCursor = 0;
   private lastFightSplashSec = 0;
 
+  // Pooled Ambient Surface Rings (Migrating Fish Rings & Predator Hunting Boils)
+  private ambientRings: Array<{
+    mesh: THREE.Mesh;
+    age: number;
+    maxAge: number;
+    maxScale: number;
+    baseOpacity: number;
+  }> = [];
+  private ambientRingCursor = 0;
+  private ambientRingGeo!: THREE.RingGeometry;
+
   // Shared Procedural Geometries
   private trunkGeo: THREE.BufferGeometry;
   private pineCanopyGeo: THREE.BufferGeometry;
@@ -418,8 +429,13 @@ export class FishingWorld3D {
 
   // Angler position & full 3D spatial orientation on pier/shore
   private anglerPos = new THREE.Vector3(0, PIER_DECK_Y, -7.8);
+  private anglerVelX = 0; // Smooth human walking velocity inertia
+  private anglerVelZ = 0;
   private anglerYaw = Math.PI; // facing -Z out over lake (full 360° unclamped)
+  private anglerYawVel = 0; // Smooth angular turning velocity
   private anglerPitch = -0.05; // vertical look pitch (radians)
+  private walkBobPhase = 0; // Natural human stride phase for subtle 1st-person head-bob
+  private landingNetAnim = 0; // 1 -> 0 scoop animation timer
   private castYaw = Math.PI; // yaw locked for the active cast line/bobber
   private lookYawOffset = 0; // free 360° look-around offset while line is in water
   private strikeKick = 0; // sharp rod kick on bite strike (especially spinning)
@@ -814,6 +830,30 @@ export class FishingWorld3D {
     this.splashPoints.frustumCulled = false;
     this.fishingGroup.add(this.splashPoints);
 
+    // Pooled Ambient Water Surface Rings for Migrating Fish & Predator Hunting Splashes
+    this.ambientRingGeo = new THREE.RingGeometry(0.18, 0.255, 28);
+    for (let i = 0; i < 14; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xeaf6f8,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.ambientRingGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(0, 0.068, -22);
+      mesh.visible = false;
+      this.fishingGroup.add(mesh);
+      this.ambientRings.push({
+        mesh,
+        age: 99,
+        maxAge: 2.2,
+        maxScale: 5.5,
+        baseOpacity: 0.48,
+      });
+    }
+
     // Ambient Wildlife: Soaring Lake Birds (Day) + Warm Fireflies over Reeds (Dusk/Night)
     this.birdsGroup = new THREE.Group();
     const birdMat = new THREE.MeshStandardMaterial({ color: 0x24282c, roughness: 0.7, side: THREE.DoubleSide });
@@ -1106,6 +1146,100 @@ export class FishingWorld3D {
   public triggerFalseStrike(): void {
     this.falseStrikeKick = 1.0;
     this.spawnSplashBurst(this.lurePos.x, 0.08, this.lurePos.z, 0.52);
+  }
+
+  public triggerLandingNetScoop(): void {
+    this.landingNetAnim = 1.0;
+    this.spawnSplashBurst(this.lurePos.x, 0.14, this.lurePos.z, 1.15);
+  }
+
+  public getLureWorldPosition(): { x: number; z: number } {
+    return { x: this.lurePos.x, z: this.lurePos.z };
+  }
+
+  public getAimedCastPosition(distanceM: number): { x: number; z: number } {
+    const activeYaw =
+      this.fishingSync.phase === 'idle' || this.fishingSync.phase === 'charging'
+        ? this.anglerYaw
+        : this.castYaw;
+    const effDist = Math.max(6, distanceM * 0.85);
+    const tx = this.anglerPos.x + Math.sin(activeYaw) * effDist;
+    const tz = this.anglerPos.z + Math.cos(activeYaw) * effDist;
+    if (tz < shorelineZ(tx) - 1.0) {
+      return { x: tx, z: tz };
+    }
+    return { x: this.anglerPos.x, z: this.anglerPos.z - effDist };
+  }
+
+  public getPanForWorldPoint(x: number, z: number): number {
+    this.camera.getWorldDirection(_v1);
+    return computeSpatialAudioPan(
+      this.camera.position.x,
+      this.camera.position.z,
+      _v1.x,
+      _v1.z,
+      x,
+      z,
+    );
+  }
+
+  /**
+   * Renders live surface rings from rising peaceful fish schools or dramatic
+   * hunting boils + water droplet sprays when a predator ambushes baitfish!
+   */
+  public spawnSurfaceActivity(
+    kind: 'fish_ring' | 'predator_splash',
+    x: number,
+    z: number,
+    intensity = 1.0,
+  ): void {
+    if (this.sceneMode !== 'fishing' || this.disposed) return;
+
+    const ringCount = kind === 'predator_splash' ? 3 : 2;
+    for (let r = 0; r < ringCount; r++) {
+      const slot = this.ambientRings[this.ambientRingCursor];
+      this.ambientRingCursor = (this.ambientRingCursor + 1) % this.ambientRings.length;
+      slot.age = -r * (kind === 'predator_splash' ? 0.18 : 0.28);
+      slot.maxAge = (kind === 'predator_splash' ? 2.4 : 2.8) * (0.9 + intensity * 0.2);
+      slot.maxScale = (kind === 'predator_splash' ? 9.5 : 6.2) * (0.85 + intensity * 0.25);
+      slot.baseOpacity = kind === 'predator_splash' ? 0.68 : 0.44;
+      slot.mesh.position.set(x, 0.068 + r * 0.002, z);
+      slot.mesh.scale.setScalar(0.5);
+      (slot.mesh.material as THREE.MeshBasicMaterial).color.setHex(
+        kind === 'predator_splash' ? 0xffffff : 0xdff2f5,
+      );
+      slot.mesh.visible = false;
+    }
+
+    if (kind === 'predator_splash') {
+      this.spawnSplashBurst(x, 0.14, z, 1.45 * intensity);
+      // Secondary chase boil slightly offset to look like baitfish scattering
+      this.spawnSplashBurst(x + (Math.random() - 0.5) * 1.4, 0.1, z + (Math.random() - 0.5) * 1.2, 0.9 * intensity);
+    } else {
+      this.spawnSplashBurst(x, 0.07, z, 0.36 * intensity);
+    }
+  }
+
+  private updateAmbientRings(dt: number): void {
+    for (const slot of this.ambientRings) {
+      if (slot.age >= slot.maxAge) continue;
+      slot.age += dt;
+      if (slot.age < 0) {
+        slot.mesh.visible = false;
+        continue;
+      }
+      if (slot.age >= slot.maxAge) {
+        slot.mesh.visible = false;
+        continue;
+      }
+      slot.mesh.visible = true;
+      const t = slot.age / slot.maxAge;
+      const easeOut = 1 - Math.pow(1 - t, 2.2);
+      slot.mesh.scale.setScalar(0.45 + easeOut * slot.maxScale);
+      const fadeIn = Math.min(1, t * 6.0);
+      const fadeOut = Math.pow(1 - t, 1.35);
+      (slot.mesh.material as THREE.MeshBasicMaterial).opacity = slot.baseOpacity * fadeIn * fadeOut;
+    }
   }
 
   public getLureStereoPan(): number {
@@ -1988,8 +2122,11 @@ export class FishingWorld3D {
       return;
     }
 
-    // 2. Character 3D rotation (right joystick) & pure directional movement (left cross)
+    // 2. Smooth Human Locomotion with Natural Acceleration/Deceleration Inertia & Turning
     let walkSpeed = 0;
+    let strafeSpeed = 0;
+    const prevYaw = this.anglerYaw;
+
     if (Math.abs(this.input.aimDeltaX) > 0.0001) {
       if (sync.phase === 'idle') {
         const nextOrient = stepCharacterOrientation(
@@ -2007,12 +2144,14 @@ export class FishingWorld3D {
     }
 
     if (sync.phase === 'idle') {
-      // Right-hand analog joystick rotates character freely 360° (yaw) and tilts view up/down (pitch)
-      if (Math.abs(this.input.lookX) > 0.001 || Math.abs(this.input.lookY) > 0.001) {
+      // Smoothly damped angular velocity for human turning feel
+      const targetYawRate = Math.abs(this.input.lookX) > 0.001 ? this.input.lookX : 0;
+      this.anglerYawVel = THREE.MathUtils.damp(this.anglerYawVel, targetYawRate, 11, dt);
+      if (Math.abs(this.anglerYawVel) > 0.001 || Math.abs(this.input.lookY) > 0.001) {
         const nextOrient = stepCharacterOrientation(
           this.anglerYaw,
           this.anglerPitch,
-          this.input.lookX,
+          this.anglerYawVel,
           this.input.lookY,
           dt,
         );
@@ -2021,31 +2160,51 @@ export class FishingWorld3D {
       }
       this.lookYawOffset = THREE.MathUtils.damp(this.lookYawOffset, 0, 8, dt);
 
-      // Left-hand movement cross walks cleanly forward/back/strafe relative to character facing
-      const moveSpeed = 3.9;
+      // Smooth human walking inertia (natural start acceleration & gentle foot-plant deceleration)
+      const moveSpeed = 3.75;
       const prevX = this.anglerPos.x;
       const prevZ = this.anglerPos.z;
-      let targetX = prevX;
-      let targetZ = prevZ;
-
       const fX = Math.sin(this.anglerYaw);
       const fZ = Math.cos(this.anglerYaw);
       const rX = -fZ;
       const rZ = fX;
 
+      let desiredVelX = 0;
+      let desiredVelZ = 0;
       if (Math.abs(this.input.moveX) > 0.05 || Math.abs(this.input.moveY) > 0.05) {
         const mag = Math.hypot(this.input.moveX, this.input.moveY);
         const mx = mag > 1 ? this.input.moveX / mag : this.input.moveX;
         const my = mag > 1 ? this.input.moveY / mag : this.input.moveY;
-        targetX += (rX * mx + fX * my) * moveSpeed * dt;
-        targetZ += (rZ * mx + fZ * my) * moveSpeed * dt;
+        // Real people walk slightly slower when side-stepping or backing up
+        const speedMod = my < -0.1 ? 0.72 : Math.abs(mx) > 0.5 && Math.abs(my) < 0.2 ? 0.82 : 1.0;
+        desiredVelX = (rX * mx + fX * my) * moveSpeed * speedMod;
+        desiredVelZ = (rZ * mx + fZ * my) * moveSpeed * speedMod;
       }
 
+      const accelK = desiredVelX === 0 && desiredVelZ === 0 ? 9.2 : 6.8;
+      this.anglerVelX = THREE.MathUtils.damp(this.anglerVelX, desiredVelX, accelK, dt);
+      this.anglerVelZ = THREE.MathUtils.damp(this.anglerVelZ, desiredVelZ, accelK, dt);
+      if (Math.hypot(this.anglerVelX, this.anglerVelZ) < 0.025 && desiredVelX === 0 && desiredVelZ === 0) {
+        this.anglerVelX = 0;
+        this.anglerVelZ = 0;
+      }
+
+      const targetX = prevX + this.anglerVelX * dt;
+      const targetZ = prevZ + this.anglerVelZ * dt;
       const resolved = resolveAnglerMovement(prevX, prevZ, targetX, targetZ, this.fishingObstacles);
       this.anglerPos.set(resolved.x, resolved.y, resolved.z);
 
-      walkSpeed = Math.hypot(this.anglerPos.x - prevX, this.anglerPos.z - prevZ) / Math.max(0.001, dt);
+      const actualDx = this.anglerPos.x - prevX;
+      const actualDz = this.anglerPos.z - prevZ;
+      walkSpeed = Math.hypot(actualDx, actualDz) / Math.max(0.001, dt);
+      strafeSpeed = (actualDx * rX + actualDz * rZ) / Math.max(0.001, dt);
+      if (walkSpeed > 0.12) {
+        this.walkBobPhase += dt * (2.6 + THREE.MathUtils.clamp(walkSpeed / moveSpeed, 0, 1) * 5.8);
+      }
     } else {
+      this.anglerVelX = 0;
+      this.anglerVelZ = 0;
+      this.anglerYawVel = 0;
       // While line is cast, the right joystick still rotates the player's view in 3D space!
       if (Math.abs(this.input.lookX) > 0.001 || Math.abs(this.input.lookY) > 0.001) {
         const nextOrient = stepCharacterOrientation(
@@ -2055,7 +2214,6 @@ export class FishingWorld3D {
           this.input.lookY,
           dt,
         );
-        // Keep offset continuous around 0
         let deltaYaw = nextOrient.yaw - this.lookYawOffset;
         if (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
         if (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
@@ -2063,6 +2221,16 @@ export class FishingWorld3D {
         this.anglerPitch = nextOrient.pitch;
       }
     }
+
+    if (this.landingNetAnim > 0) {
+      this.landingNetAnim = Math.max(0, this.landingNetAnim - dt * 1.45);
+    }
+
+    // Compute smooth turn rate for human head/torso anticipation
+    let rawYawDiff = this.anglerYaw - prevYaw;
+    if (rawYawDiff > Math.PI) rawYawDiff -= Math.PI * 2;
+    if (rawYawDiff < -Math.PI) rawYawDiff += Math.PI * 2;
+    const turnRate = THREE.MathUtils.clamp(rawYawDiff / Math.max(0.001, dt), -3.5, 3.5);
 
     // Mirror orientation & position to non-visual container data attributes for deterministic verification
     this.container.dataset.yaw = this.anglerYaw.toFixed(3);
@@ -2081,6 +2249,9 @@ export class FishingWorld3D {
       sync.castPower,
       this.input.reeling,
       fightTensionNorm,
+      turnRate,
+      strafeSpeed,
+      this.landingNetAnim,
     );
 
     if (this.elapsed - this.lastDepthEmitTime > 0.45) {
@@ -2254,14 +2425,27 @@ export class FishingWorld3D {
 
       if (sync.phase === 'fighting' && sync.fight && !sync.fight.artifactId) {
         this.angler.fishMesh.visible = true;
-        const jumpY = sync.fight.fishRunning ? Math.max(0, Math.sin(this.elapsed * 9) * 0.45) : -0.04;
+        let jumpY = -0.04;
+        let jumpPitch = 0;
+        if (sync.fight.isJumping) {
+          // Authentic predator leap («свечка»): jumps high out of the water!
+          const jumpWave = Math.max(0, Math.sin(this.elapsed * 10.2));
+          jumpY = -0.04 + jumpWave * 0.88;
+          jumpPitch = -Math.cos(this.elapsed * 10.2) * 0.55;
+        } else if (sync.fight.behaviorStyle === 'bottom_tank') {
+          jumpY = -0.18 + Math.sin(this.elapsed * 4.5) * 0.04;
+        } else if (sync.fight.fishRunning) {
+          jumpY = Math.max(0, Math.sin(this.elapsed * 9) * 0.42);
+        }
         this.angler.fishMesh.position.set(this.lurePos.x, 0.06 + jumpY, this.lurePos.z);
+        this.angler.fishMesh.rotation.x = jumpPitch;
         this.angler.fishMesh.rotation.y =
           this.anglerYaw + sync.fight.fishDirection * 1.1 + Math.sin(this.elapsed * 12) * 0.25;
-        this.angler.fishTail.rotation.y = Math.sin(this.elapsed * 24) * 0.55;
-        if (sync.fight.fishRunning && this.elapsed - this.lastFightSplashSec > 0.65) {
+        this.angler.fishTail.rotation.y = Math.sin(this.elapsed * (sync.fight.isJumping ? 34 : 24)) * 0.58;
+        const splashInterval = sync.fight.isJumping ? 0.35 : 0.65;
+        if ((sync.fight.fishRunning || sync.fight.isJumping) && this.elapsed - this.lastFightSplashSec > splashInterval) {
           this.lastFightSplashSec = this.elapsed;
-          this.spawnSplashBurst(this.lurePos.x, 0.14, this.lurePos.z, 1.1);
+          this.spawnSplashBurst(this.lurePos.x, 0.14, this.lurePos.z, sync.fight.isJumping ? 1.45 : 1.05);
         }
       } else {
         this.angler.fishMesh.visible = false;
@@ -2307,7 +2491,16 @@ export class FishingWorld3D {
     const dampK = 10.5;
     if (this.cameraMode === 'first_person') {
       const lookDir = computeLookForward(viewYaw, this.anglerPitch);
-      _v2.set(this.anglerPos.x, this.anglerPos.y + 1.66, this.anglerPos.z);
+      const speedFrac = THREE.MathUtils.clamp(walkSpeed / 3.75, 0, 1);
+      const headBobY = Math.sin(this.walkBobPhase * 2) * 0.024 * speedFrac;
+      const headSway = Math.sin(this.walkBobPhase) * 0.012 * speedFrac;
+      const rightX = -Math.cos(viewYaw);
+      const rightZ = Math.sin(viewYaw);
+      _v2.set(
+        this.anglerPos.x + rightX * headSway,
+        this.anglerPos.y + 1.66 + headBobY,
+        this.anglerPos.z + rightZ * headSway,
+      );
       _v3.set(
         _v2.x + lookDir.x * 16,
         _v2.y + lookDir.y * 16 + (showRigInWater ? -0.45 : 0),
@@ -2598,6 +2791,7 @@ export class FishingWorld3D {
           this.updateFishingScene(fixedDt);
           this.updateAmbientWildlife(fixedDt);
           this.updateSplashParticles(fixedDt);
+          this.updateAmbientRings(fixedDt);
         } else {
           this.updateDrivingScene(fixedDt);
         }
@@ -2635,6 +2829,10 @@ export class FishingWorld3D {
     this.bushGeo.dispose();
     this.grassTuftGeo.dispose();
     this.boulderGeo.dispose();
+    this.ambientRingGeo.dispose();
+    for (const slot of this.ambientRings) {
+      (slot.mesh.material as THREE.Material).dispose();
+    }
     this.splashPoints.geometry.dispose();
     (this.splashPoints.material as THREE.Material).dispose();
     this.envMapTex?.dispose();

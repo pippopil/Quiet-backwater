@@ -23,6 +23,8 @@ import {
   BAITS,
   BAIT_BY_ID,
   GROUNDBAIT_INGREDIENTS,
+  KEEPNETS,
+  LANDING_NETS,
   LINES,
   REELS,
   RODS,
@@ -41,6 +43,7 @@ import {
   canVehicleAccessWater,
   checkWaterUnlockStatus,
   evaluateGroundbaitCraft,
+  evaluateKeepnetCapacity,
 } from '../game/fishingEngine';
 import type {
   DrivingDestination,
@@ -62,6 +65,10 @@ interface WorldHubModalProps {
   onBuyReel: (reelId: string) => void;
   onBuyLine: (lineId: string) => void;
   onBuyBait: (baitId: string) => void;
+  onBuyKeepnet: (keepnetId: string) => void;
+  onEquipKeepnet: (keepnetId: string) => void;
+  onBuyLandingNet: (landingNetId: string) => void;
+  onEquipLandingNet: (landingNetId: string) => void;
   onBuyIngredient: (ingId: string) => void;
   onBuyVehicle: (vehicleId: VehicleClass) => void;
   onSelectVehicle: (vehicleId: VehicleClass) => void;
@@ -80,6 +87,7 @@ const SHOP_CATEGORIES = [
   { id: 'reels', label: 'Катушки' },
   { id: 'lines', label: 'Лески' },
   { id: 'baits', label: 'Наживки' },
+  { id: 'nets', label: 'Садки и подсаки' },
   { id: 'vehicles', label: 'Техника' },
 ] as const;
 
@@ -105,6 +113,10 @@ export function WorldHubModal({
   onBuyReel,
   onBuyLine,
   onBuyBait,
+  onBuyKeepnet,
+  onEquipKeepnet,
+  onBuyLandingNet,
+  onEquipLandingNet,
   onBuyIngredient,
   onBuyVehicle,
   onSelectVehicle,
@@ -136,6 +148,7 @@ export function WorldHubModal({
 
   const levelInfo = calculateLevelFromXp(save.xp);
   const craftPreview = evaluateGroundbaitCraft(baseId, aromaId, additiveId);
+  const keepnetCap = evaluateKeepnetCapacity(save);
   const keepnetTotal = save.keepnet.reduce((acc, f) => acc + f.marketPrice, 0);
   const artifactsTotal = save.artifacts.reduce((acc, a) => acc + a.marketPrice, 0);
   const rareSpeciesList = FISH_CATALOG.filter((sp) => sp.isRareSpecial);
@@ -573,6 +586,134 @@ export function WorldHubModal({
                 </div>
               )}
 
+              {shopCat === 'nets' && (
+                <div className="space-y-5">
+                  <div className="space-y-2.5">
+                    <div>
+                      <h4 className="font-display text-base font-bold text-[#f4f7f2]">
+                        Садки для рыбы
+                      </h4>
+                      <p className="text-xs text-[#a5b9a8]">
+                        Увеличивайте вместимость по весу и числу хвостов, чтобы забирать крупный улов и трофеи за одну вылазку.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {KEEPNETS.map((kn) => {
+                        const owned = (save.ownedKeepnetIds ?? ['keepnet_starter']).includes(kn.id);
+                        const equipped = (save.equipped.keepnetId ?? 'keepnet_starter') === kn.id;
+                        return (
+                          <div
+                            key={kn.id}
+                            className={`rounded-xl p-4 border flex flex-col justify-between gap-3 ${
+                              equipped
+                                ? 'bg-[#192e23] border-[#d4a853]/75'
+                                : 'bg-[#121f19] border-white/10'
+                            }`}
+                          >
+                            <div>
+                              <div className="text-[11px] text-[#87d1a5] font-semibold font-mono-num">
+                                До {kn.maxWeightKg} кг · До {kn.maxFishCount} рыб
+                              </div>
+                              <div className="font-display text-lg font-bold text-white mt-0.5">{kn.name}</div>
+                              <p className="text-xs text-[#adc0b0] mt-1">{kn.description}</p>
+                            </div>
+                            <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                              <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
+                                {kn.price === 0 ? 'Стартовый' : `${kn.price.toLocaleString('ru-RU')} ₽`}
+                              </span>
+                              {owned ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onEquipKeepnet(kn.id)}
+                                  className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                                    equipped
+                                      ? 'bg-[#2a6b4e] text-white'
+                                      : 'bg-white/10 hover:bg-white/20 text-white'
+                                  }`}
+                                >
+                                  {equipped ? 'Экипирован' : 'Выбрать'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={save.money < kn.price}
+                                  onClick={() => onBuyKeepnet(kn.id)}
+                                  className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                                >
+                                  Купить
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5 pt-3 border-t border-white/10">
+                    <div>
+                      <h4 className="font-display text-base font-bold text-[#f4f7f2]">
+                        Подсаки для крупной рыбы
+                      </h4>
+                      <p className="text-xs text-[#a5b9a8]">
+                        Крупная рыба (от 1.8 кг) и трофеи берутся у берега в подсак. Более длинная ручка позволяет подхватывать рыбу раньше и безопаснее.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {LANDING_NETS.map((ln) => {
+                        const owned = (save.ownedLandingNetIds ?? ['lnet_starter']).includes(ln.id);
+                        const equipped = (save.equipped.landingNetId ?? 'lnet_starter') === ln.id;
+                        return (
+                          <div
+                            key={ln.id}
+                            className={`rounded-xl p-4 border flex flex-col justify-between gap-3 ${
+                              equipped
+                                ? 'bg-[#192e23] border-[#d4a853]/75'
+                                : 'bg-[#121f19] border-white/10'
+                            }`}
+                          >
+                            <div>
+                              <div className="text-[11px] text-[#87d1a5] font-semibold font-mono-num">
+                                Охват {ln.reachM.toFixed(1)} м · Надёжен до {ln.maxSafeWeightKg} кг
+                              </div>
+                              <div className="font-display text-lg font-bold text-white mt-0.5">{ln.name}</div>
+                              <p className="text-xs text-[#adc0b0] mt-1">{ln.description}</p>
+                            </div>
+                            <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                              <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
+                                {ln.price === 0 ? 'Стартовый' : `${ln.price.toLocaleString('ru-RU')} ₽`}
+                              </span>
+                              {owned ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onEquipLandingNet(ln.id)}
+                                  className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                                    equipped
+                                      ? 'bg-[#2a6b4e] text-white'
+                                      : 'bg-white/10 hover:bg-white/20 text-white'
+                                  }`}
+                                >
+                                  {equipped ? 'Экипирован' : 'Выбрать'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={save.money < ln.price}
+                                  onClick={() => onBuyLandingNet(ln.id)}
+                                  className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                                >
+                                  Купить
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {shopCat === 'vehicles' && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                   {VEHICLES.map((veh) => {
@@ -636,21 +777,33 @@ export function WorldHubModal({
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
                 <div>
                   <h3 className="font-display text-lg font-bold text-white">
-                    Рыбный рынок — Садок ({save.keepnet.length} шт.)
+                    Рыбный рынок — {keepnetCap.keepnet.name} ({keepnetCap.currentWeightKg.toFixed(1)}/{keepnetCap.maxWeightKg} кг · {keepnetCap.currentCount}/{keepnetCap.maxFishCount} шт.)
                   </h3>
                   <p className="text-xs text-[#a5b9a8]">
                     Сдавайте свежий улов скупщику. Крупные и трофейные экземпляры оцениваются с повышенным коэффициентом.
                   </p>
                 </div>
-                {save.keepnet.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={onSellAllFish}
-                    className="px-5 py-2.5 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-sm cursor-pointer font-mono-num"
+                    onClick={() => {
+                      setTab('shop');
+                      setShopCat('nets');
+                    }}
+                    className="px-3.5 py-2.5 rounded-xl bg-[#1a2d24] hover:bg-[#233d31] border border-white/15 text-[#d7e6da] font-semibold text-xs cursor-pointer"
                   >
-                    Продать всю рыбу (+{keepnetTotal.toLocaleString('ru-RU')} ₽)
+                    Улучшить садок
                   </button>
-                )}
+                  {save.keepnet.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={onSellAllFish}
+                      className="px-5 py-2.5 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-sm cursor-pointer font-mono-num"
+                    >
+                      Продать всю рыбу (+{keepnetTotal.toLocaleString('ru-RU')} ₽)
+                    </button>
+                  )}
+                </div>
               </div>
 
               {save.keepnet.length === 0 ? (

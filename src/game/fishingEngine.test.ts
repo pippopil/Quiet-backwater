@@ -6,6 +6,7 @@ import { WATER_BODIES, WATER_BY_ID } from './data/waters';
 import {
   applyGroundbaitBatchInSave,
   applyHardcoreRewardMultiplier,
+  attemptLandingNetCapture,
   calculateBiteScore,
   calculateFishMarketPrice,
   calculateLevelFromXp,
@@ -19,7 +20,9 @@ import {
   createArtifactFight,
   evaluateBiteForecast,
   evaluateGroundbaitCraft,
+  evaluateKeepnetCapacity,
   generateWeather,
+  getFishBehaviorStyle,
   recordArtifactInSave,
   recordCatchInSave,
   rollArtifactCatch,
@@ -508,4 +511,78 @@ test('groundbait batches can be applied, switched mid-session, depleted cleanly,
   const depleted = applyGroundbaitBatchInSave(singlePortionSave, 'gb_single');
   assert.equal(depleted.groundbaitBatches.length, 0);
   assert.equal(depleted.activeGroundbait?.name, firstBatch.name);
+});
+
+test('fish species exhibit distinct fight habits and large fish require landing net near shore', () => {
+  assert.equal(getFishBehaviorStyle(FISH_BY_ID['pike']), 'acrobat_jumper');
+  assert.equal(getFishBehaviorStyle(FISH_BY_ID['catfish']), 'bottom_tank');
+  assert.equal(getFishBehaviorStyle(FISH_BY_ID['perch']), 'jerky_striker');
+  assert.equal(getFishBehaviorStyle(FISH_BY_ID['crucian']), 'cautious_nibbler');
+
+  const pike = FISH_BY_ID['pike'];
+  const strongSetup: EquippedSetup = {
+    rodId: 'rod_spin_taiga',
+    reelId: 'reel_taiga5000',
+    lineId: 'line_braid_28',
+    baitId: 'wobbler',
+    keepnetId: 'keepnet_starter',
+    landingNetId: 'lnet_starter',
+  };
+
+  let fight = createActiveFight(pike, 4.2, 84, 'large', 12);
+  assert.equal(fight.requiresLandingNet, true);
+
+  // Reel big fish close to shore -> it pauses in landing net range rather than auto-landing
+  for (let i = 0; i < 200 && fight.status === 'active' && !fight.needsLandingNetNow; i++) {
+    fight = stepFightPhysics(fight, strongSetup, true, false, 0.05, () => 0.9);
+  }
+  assert.equal(fight.status, 'active');
+  assert.equal(fight.needsLandingNetNow, true, 'Big fish near bank must prompt for landing net');
+  assert.ok(fight.distanceM <= 3.8);
+
+  // Scooping with landing net completes the catch cleanly
+  const landed = attemptLandingNetCapture(fight, strongSetup);
+  assert.equal(landed.status, 'landed');
+  assert.equal(landed.distanceM, 0);
+});
+
+test('keepnet capacity enforces weight and fish-count limits and expands with upgraded keepnets', () => {
+  let save = createInitialSaveState();
+  const starterCap = evaluateKeepnetCapacity(save, 1.5);
+  assert.equal(starterCap.maxWeightKg, 8);
+  assert.equal(starterCap.maxFishCount, 6);
+  assert.equal(starterCap.canFitIncoming, true);
+
+  // Fill starter keepnet with 7.2 kg -> an incoming 1.5 kg fish overflows it
+  save = recordCatchInSave(
+    save,
+    {
+      uid: 'k1',
+      speciesId: 'pike',
+      speciesName: 'Щука',
+      weightKg: 7.2,
+      lengthCm: 98,
+      waterId: 'zarechye_pond',
+      waterName: 'Пруд',
+      caughtAt: 'День 1',
+      trophyRank: 'trophy',
+      marketPrice: 2800,
+      xpEarned: 200,
+      isNewRecord: true,
+    },
+    true,
+  );
+  const overflowCheck = evaluateKeepnetCapacity(save, 1.5);
+  assert.equal(overflowCheck.canFitIncoming, false);
+  assert.ok(overflowCheck.overflowReason && overflowCheck.overflowReason.length > 5);
+
+  // Upgrading keepnet to keepnet_river (25 kg / 14 fish) allows fitting the incoming fish
+  save = {
+    ...save,
+    ownedKeepnetIds: ['keepnet_starter', 'keepnet_river'],
+    equipped: { ...save.equipped, keepnetId: 'keepnet_river' },
+  };
+  const upgradedCheck = evaluateKeepnetCapacity(save, 1.5);
+  assert.equal(upgradedCheck.canFitIncoming, true);
+  assert.equal(upgradedCheck.maxWeightKg, 25);
 });

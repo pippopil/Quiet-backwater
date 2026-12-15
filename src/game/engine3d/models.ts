@@ -23,6 +23,7 @@ export interface AnglerRig {
   feederMesh: THREE.Group;
   fishMesh: THREE.Group;
   fishTail: THREE.Object3D;
+  landingNetGroup: THREE.Group;
   setRigVisual: (rigType: RigType) => void;
   setRodBend: (bendAmount: number, sidePull: number) => void;
   setFishColors: (backHex: string, flankHex: string, finHex: string, scale: number) => void;
@@ -34,6 +35,9 @@ export interface AnglerRig {
     castPower: number,
     reeling: boolean,
     fightTension: number,
+    turnRate?: number,
+    strafeSpeed?: number,
+    landingNetDip?: number,
   ) => void;
 }
 
@@ -143,8 +147,8 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     metalness: 0.02,
   });
 
-  // 1. Articulated Legs (Hip -> Thigh -> Knee -> Calf -> Waterproof Wading Boot)
-  const buildLeg = (side: -1 | 1): THREE.Group => {
+  // 1. Articulated Legs (Hip -> Thigh -> Knee Pivot -> Calf -> Waterproof Wading Boot)
+  const buildLeg = (side: -1 | 1): { root: THREE.Group; kneePivot: THREE.Group } => {
     const legRoot = new THREE.Group();
     legRoot.position.set(side * 0.135, 0.88, 0);
 
@@ -153,41 +157,50 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     thigh.position.set(0, -0.2, 0);
     legRoot.add(thigh);
 
+    // Articulated Knee Pivot (natural human flexion on swing phase!)
+    const kneePivot = new THREE.Group();
+    kneePivot.position.set(0, -0.41, 0.005);
+    legRoot.add(kneePivot);
+
     // Knee cap & pant fold
     const knee = new THREE.Mesh(new THREE.SphereGeometry(0.079, 10, 8), pantsMat);
-    knee.position.set(0, -0.41, 0.01);
-    legRoot.add(knee);
+    knee.position.set(0, 0, 0.005);
+    kneePivot.add(knee);
 
     // Calf / rubber boot shaft
     const calf = new THREE.Mesh(new THREE.CylinderGeometry(0.076, 0.064, 0.34, 12), bootMat);
-    calf.position.set(0, -0.58, -0.01);
-    legRoot.add(calf);
+    calf.position.set(0, -0.17, -0.015);
+    kneePivot.add(calf);
 
     // Boot cuff trim
     const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.012, 6, 14), leatherMat);
     cuff.rotation.x = Math.PI / 2;
-    cuff.position.set(0, -0.43, -0.005);
-    legRoot.add(cuff);
+    cuff.position.set(0, -0.02, -0.01);
+    kneePivot.add(cuff);
 
     // Sculpted boot foot & toe box
     const foot = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.14, 6, 10), bootMat);
     foot.rotation.x = Math.PI / 2;
     foot.scale.set(1.05, 1.0, 0.78);
-    foot.position.set(0, -0.81, 0.055);
-    legRoot.add(foot);
+    foot.position.set(0, -0.4, 0.05);
+    kneePivot.add(foot);
 
     // Rounded tread sole
     const sole = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.145, 4, 8), soleMat);
     sole.rotation.x = Math.PI / 2;
     sole.scale.set(1.06, 1.0, 0.28);
-    sole.position.set(0, -0.862, 0.055);
-    legRoot.add(sole);
+    sole.position.set(0, -0.452, 0.05);
+    kneePivot.add(sole);
 
-    return legRoot;
+    return { root: legRoot, kneePivot };
   };
 
-  const leftLeg = buildLeg(-1);
-  const rightLeg = buildLeg(1);
+  const leftLegBuild = buildLeg(-1);
+  const rightLegBuild = buildLeg(1);
+  const leftLeg = leftLegBuild.root;
+  const rightLeg = rightLegBuild.root;
+  const leftKnee = leftLegBuild.kneePivot;
+  const rightKnee = rightLegBuild.kneePivot;
   bodyGroup.add(leftLeg, rightLeg);
 
   // 2. Pelvis / Hips & Sculpted Anatomical Torso (LatheGeometry + Utility Fishing Vest)
@@ -713,6 +726,37 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   fishMesh.add(fishTail);
   fishMesh.visible = false;
 
+  // 3D Telescopic Landing Net («Подсак») swept into the water when landing a large fish
+  const landingNetGroup = new THREE.Group();
+  landingNetGroup.position.set(-0.32, 1.12, 0.22);
+  const lNetPole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.016, 0.02, 2.05, 8),
+    new THREE.MeshStandardMaterial({ color: 0x3b483d, roughness: 0.55, metalness: 0.35 }),
+  );
+  lNetPole.rotation.x = Math.PI / 2;
+  lNetPole.position.set(0, 0, 1.02);
+  const lNetHoop = new THREE.Mesh(
+    new THREE.TorusGeometry(0.32, 0.015, 8, 22),
+    steelMat,
+  );
+  lNetHoop.rotation.x = Math.PI / 2;
+  lNetHoop.scale.set(0.9, 1.15, 1.0);
+  lNetHoop.position.set(0, 0, 2.34);
+  const lNetMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(0.30, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.62),
+    new THREE.MeshStandardMaterial({
+      color: 0x203229,
+      roughness: 0.9,
+      wireframe: true,
+    }),
+  );
+  lNetMesh.rotation.x = Math.PI;
+  lNetMesh.scale.set(0.88, 1.25, 1.1);
+  lNetMesh.position.set(0, -0.02, 2.34);
+  landingNetGroup.add(lNetPole, lNetHoop, lNetMesh);
+  landingNetGroup.visible = false;
+  root.add(landingNetGroup);
+
   enableShadows(bodyGroup, true, true);
   shadowDisc.castShadow = false;
   shadowDisc.receiveShadow = false;
@@ -743,6 +787,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   };
 
   let walkCycle = 0;
+  let gaitBlend = 0;
 
   const updateHumanPose = (
     dt: number,
@@ -752,50 +797,98 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     castPower: number,
     reeling: boolean,
     fightTension: number,
+    turnRate = 0,
+    strafeSpeed = 0,
+    landingNetDip = 0,
   ) => {
-    // Natural walking stride when moving on pier or shore
-    const isWalking = walkSpeed > 0.12 && phase === 'idle';
-    if (isWalking) {
-      walkCycle += dt * 7.8;
-    }
-    const stride = isWalking ? Math.sin(walkCycle) * 0.42 : 0;
-    leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, stride, 10, dt);
-    rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, -stride, 10, dt);
+    // Smooth biomechanical gait blend (no abrupt start/stop snaps)
+    const speedNorm = phase === 'idle' ? THREE.MathUtils.clamp(walkSpeed / 3.9, 0, 1) : 0;
+    gaitBlend = THREE.MathUtils.damp(gaitBlend, speedNorm, 7.5, dt);
 
-    // Subtle human breathing + torso lean during casting & fighting big fish
-    const breath = Math.sin(elapsed * 2.1) * 0.014;
-    let targetTorsoPitch = 0.04 + breath;
-    let targetTorsoYaw = 0;
-    let targetRightArmX = -0.18;
-    let targetLeftArmX = -0.15;
+    if (gaitBlend > 0.02) {
+      walkCycle += dt * (2.6 + gaitBlend * 6.0);
+    }
+
+    const s = Math.sin(walkCycle);
+    const c = Math.cos(walkCycle);
+
+    // Articulated hip swing + natural knee flexion during leg lift/follow-through
+    const leftHipTarget = s * 0.44 * gaitBlend;
+    const rightHipTarget = -s * 0.44 * gaitBlend;
+    const leftKneeTarget = Math.max(0, -c * 0.52 + 0.16) * gaitBlend + (phase === 'fighting' ? 0.12 : 0.03);
+    const rightKneeTarget = Math.max(0, c * 0.52 + 0.16) * gaitBlend + (phase === 'fighting' ? 0.14 : 0.03);
+
+    leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, leftHipTarget, 11, dt);
+    rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, rightHipTarget, 11, dt);
+    leftKnee.rotation.x = THREE.MathUtils.damp(leftKnee.rotation.x, leftKneeTarget, 13, dt);
+    rightKnee.rotation.x = THREE.MathUtils.damp(rightKnee.rotation.x, rightKneeTarget, 13, dt);
+
+    // Natural pelvis weight-shift, idle breathing, shoulder counter-rotation & turn banking
+    const breath = Math.sin(elapsed * 1.95) * 0.013;
+    const idleShiftX = Math.sin(elapsed * 0.68) * 0.014 * (1 - gaitBlend);
+    const walkSwayX = s * 0.028 * gaitBlend;
+    const walkBobY = Math.abs(c) * 0.032 * gaitBlend;
+
+    let targetTorsoPitch = 0.04 + breath + gaitBlend * 0.07;
+    let targetTorsoYaw = -s * 0.085 * gaitBlend;
+    let targetTorsoRoll =
+      THREE.MathUtils.clamp(-turnRate * 0.055 - strafeSpeed * 0.024, -0.14, 0.14) -
+      s * 0.035 * gaitBlend;
+    let targetRightArmX = -0.18 - s * 0.18 * gaitBlend;
+    let targetLeftArmX = -0.15 + s * 0.34 * gaitBlend;
 
     if (phase === 'charging') {
-      targetTorsoPitch = -0.12 - castPower * 0.18;
-      targetTorsoYaw = -0.15 - castPower * 0.22;
-      targetRightArmX = -0.75 - castPower * 0.65;
+      targetTorsoPitch = -0.13 - castPower * 0.2;
+      targetTorsoYaw = -0.16 - castPower * 0.24;
+      targetTorsoRoll = -0.06 * castPower;
+      targetRightArmX = -0.78 - castPower * 0.65;
       targetLeftArmX = -0.35;
     } else if (phase === 'casting') {
-      targetTorsoPitch = 0.18;
-      targetTorsoYaw = 0.16;
-      targetRightArmX = 0.35;
+      targetTorsoPitch = 0.2;
+      targetTorsoYaw = 0.18;
+      targetRightArmX = 0.38;
       targetLeftArmX = -0.12;
     } else if (phase === 'fighting') {
-      targetTorsoPitch = -0.16 - fightTension * 0.2;
-      targetRightArmX = -0.52 - fightTension * 0.25;
-      targetLeftArmX = reeling ? -0.3 + Math.sin(elapsed * 14) * 0.14 : -0.25;
+      targetTorsoPitch = -0.16 - fightTension * 0.22;
+      targetTorsoYaw = Math.sin(elapsed * 2.4) * 0.05 * fightTension;
+      targetRightArmX = -0.52 - fightTension * 0.26;
+      targetLeftArmX = reeling ? -0.3 + Math.sin(elapsed * 14) * 0.15 : -0.25;
     } else if (phase === 'waiting' && reeling) {
       targetLeftArmX = -0.26 + Math.sin(elapsed * 11) * 0.12;
     }
 
-    torsoGroup.position.y = 0.88 + (isWalking ? Math.abs(Math.sin(walkCycle)) * 0.035 : breath * 0.4);
-    torsoGroup.rotation.x = THREE.MathUtils.damp(torsoGroup.rotation.x, targetTorsoPitch, 8, dt);
-    torsoGroup.rotation.y = THREE.MathUtils.damp(torsoGroup.rotation.y, targetTorsoYaw, 8, dt);
+    // Animated 3D Landing Net scoop extension
+    if (landingNetDip > 0.01) {
+      landingNetGroup.visible = true;
+      const scoopArc = Math.sin(landingNetDip * Math.PI);
+      landingNetGroup.rotation.x = 0.18 + scoopArc * 0.52;
+      landingNetGroup.rotation.y = 0.28 - scoopArc * 0.32;
+      landingNetGroup.position.set(-0.36 + scoopArc * 0.14, 1.06 - scoopArc * 0.28, 0.25 + scoopArc * 0.55);
+      targetLeftArmX = -0.58 - scoopArc * 0.35;
+      targetTorsoPitch = 0.14 + scoopArc * 0.16;
+    } else {
+      landingNetGroup.visible = false;
+    }
+
+    torsoGroup.position.x = THREE.MathUtils.damp(torsoGroup.position.x, walkSwayX + idleShiftX, 9, dt);
+    torsoGroup.position.y = THREE.MathUtils.damp(
+      torsoGroup.position.y,
+      0.88 + walkBobY + breath * 0.38 - (phase === 'fighting' ? 0.035 : 0),
+      11,
+      dt,
+    );
+    torsoGroup.rotation.x = THREE.MathUtils.damp(torsoGroup.rotation.x, targetTorsoPitch, 7.5, dt);
+    torsoGroup.rotation.y = THREE.MathUtils.damp(torsoGroup.rotation.y, targetTorsoYaw, 8.5, dt);
+    torsoGroup.rotation.z = THREE.MathUtils.damp(torsoGroup.rotation.z, targetTorsoRoll, 8, dt);
     rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, targetRightArmX, 10, dt);
     leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, targetLeftArmX, 10, dt);
 
-    // Subtle natural head scanning / watching water
-    headGroup.rotation.y = Math.sin(elapsed * 0.65) * 0.09;
-    headGroup.rotation.x = phase === 'idle' ? 0.06 : 0.14;
+    // Organic head anticipation: looks smoothly into turns & gently scans the water
+    const targetHeadYaw =
+      THREE.MathUtils.clamp(-turnRate * 0.16, -0.32, 0.32) + Math.sin(elapsed * 0.62) * 0.08;
+    const targetHeadPitch = phase === 'idle' ? 0.05 + breath * 0.6 : 0.14;
+    headGroup.rotation.y = THREE.MathUtils.damp(headGroup.rotation.y, targetHeadYaw, 7, dt);
+    headGroup.rotation.x = THREE.MathUtils.damp(headGroup.rotation.x, targetHeadPitch, 7, dt);
   };
 
   setRigVisual('float');
@@ -819,6 +912,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     feederMesh,
     fishMesh,
     fishTail,
+    landingNetGroup,
     setRigVisual,
     setRodBend,
     setFishColors,

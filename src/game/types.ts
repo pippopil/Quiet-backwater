@@ -26,6 +26,12 @@ export type FishBodyShape =
   | 'catfish'     // сом, налим
   | 'sturgeon';   // осётр, белуга
 
+export type FishBehaviorStyle =
+  | 'acrobat_jumper'   // щука, форель, жерех, таймень, голец — свечки и быстрые боковые рывки
+  | 'bottom_tank'      // сом, налим, осётр, сазан — тяжёлое давление ко дну
+  | 'cautious_nibbler' // карась, лещ, линь, плотва — осторожные подъёмы и уход в камыш
+  | 'jerky_striker';   // окунь, судак, голавль, язь, хариус — резкие короткие толчки и тряска головой
+
 export interface FishSpecies {
   id: string;
   name: string;
@@ -202,6 +208,24 @@ export interface BaitItem {
   description: string;
 }
 
+export interface KeepnetItem {
+  id: string;
+  name: string;
+  maxWeightKg: number;
+  maxFishCount: number;
+  price: number;
+  description: string;
+}
+
+export interface LandingNetItem {
+  id: string;
+  name: string;
+  reachM: number; // Distance from shore/pier where fish can be netted
+  maxSafeWeightKg: number; // Big fish safety bonus
+  price: number;
+  description: string;
+}
+
 export interface VehicleSpec {
   id: VehicleClass;
   name: string;
@@ -307,6 +331,12 @@ export interface ActiveFightState {
   fishDirection: number; // -1..1 lateral pull
   slackTimer: number;
   overTensionTimer: number;
+  behaviorStyle?: FishBehaviorStyle;
+  isJumping?: boolean;
+  behaviorHint?: string;
+  requiresLandingNet?: boolean;
+  needsLandingNetNow?: boolean;
+  nettingRiskTimer?: number;
   status: 'active' | 'landed' | 'snapped' | 'escaped';
 }
 
@@ -321,6 +351,8 @@ export interface EquippedSetup {
   reelId: string;
   lineId: string;
   baitId: string;
+  keepnetId?: string;
+  landingNetId?: string;
 }
 
 export interface DrivingDestination {
@@ -343,6 +375,8 @@ export interface PlayerSaveState {
   ownedRodIds: string[];
   ownedReelIds: string[];
   ownedLineIds: string[];
+  ownedKeepnetIds?: string[];
+  ownedLandingNetIds?: string[];
   ownedVehicleIds: VehicleClass[];
   selectedVehicleId: VehicleClass;
   baitInventory: Record<string, number>;

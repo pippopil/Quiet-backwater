@@ -1,10 +1,12 @@
-import { Award, Check, RefreshCw, Sparkles } from 'lucide-react';
+import { AlertTriangle, Award, Check, RefreshCw, Sparkles } from 'lucide-react';
 import { FISH_BY_ID } from '../game/data/fishCatalog';
+import type { evaluateKeepnetCapacity } from '../game/fishingEngine';
 import type { CaughtFish } from '../game/types';
 import { FishIllustration } from './FishIllustration';
 
 interface CatchModalProps {
   caught: CaughtFish;
+  keepnetStatus: ReturnType<typeof evaluateKeepnetCapacity>;
   onKeep: () => void;
   onRelease: () => void;
 }
@@ -16,10 +18,12 @@ const TROPHY_LABELS: Record<CaughtFish['trophyRank'], { text: string; color: str
   legendary: { text: 'РЕКОРД ВОДОЁМА!', color: 'text-[#ff8a54]' },
 };
 
-export function CatchModal({ caught, onKeep, onRelease }: CatchModalProps) {
+export function CatchModal({ caught, keepnetStatus, onKeep, onRelease }: CatchModalProps) {
   const species = FISH_BY_ID[caught.speciesId];
   const rank = TROPHY_LABELS[caught.trophyRank];
   const isRare = Boolean(species?.isRareSpecial);
+  const canKeep = keepnetStatus.canFitIncoming;
+  const fillPct = Math.round(Math.max(keepnetStatus.weightRatio, keepnetStatus.countRatio) * 100);
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/65">
@@ -62,7 +66,7 @@ export function CatchModal({ caught, onKeep, onRelease }: CatchModalProps) {
         )}
 
         {/* Quantitative Metrics (tabular-nums) */}
-        <div className="grid grid-cols-3 gap-2.5 my-4 font-mono-num">
+        <div className="grid grid-cols-3 gap-2.5 my-3.5 font-mono-num">
           <div className="bg-[#111c17] rounded-xl p-2.5 border border-white/10 text-center">
             <div className="text-[11px] text-[#9eb4a2]">Вес</div>
             <div className="text-lg font-bold text-[#f7faf7]">{caught.weightKg.toFixed(2)} кг</div>
@@ -77,19 +81,57 @@ export function CatchModal({ caught, onKeep, onRelease }: CatchModalProps) {
           </div>
         </div>
 
+        {/* Keepnet Fill Summary */}
+        <div
+          data-testid="catch-keepnet-bar"
+          className="bg-[#101a15] rounded-xl px-3 py-2 border border-white/10 text-xs font-mono-num"
+        >
+          <div className="flex items-center justify-between text-[#b8cbbd] mb-1">
+            <span>{keepnetStatus.keepnet.name}</span>
+            <span>
+              {keepnetStatus.currentWeightKg.toFixed(1)}/{keepnetStatus.maxWeightKg} кг ·{' '}
+              {keepnetStatus.currentCount}/{keepnetStatus.maxFishCount} рыб
+            </span>
+          </div>
+          <div className="h-1.5 bg-black/50 rounded-full overflow-hidden">
+            <div
+              className="h-full"
+              style={{
+                width: `${Math.min(100, fillPct)}%`,
+                backgroundColor: !canKeep ? '#e6492d' : fillPct >= 80 ? '#d9a43b' : '#4fb87a',
+              }}
+            />
+          </div>
+        </div>
+
+        {!canKeep && keepnetStatus.overflowReason && (
+          <div
+            data-testid="catch-keepnet-overflow"
+            className="mt-2.5 px-3 py-2 rounded-xl bg-[#3a1812] border border-[#e66948]/55 text-[#ffcab8] text-xs flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 text-[#f27c54] shrink-0 mt-0.5" />
+            <span>{keepnetStatus.overflowReason}</span>
+          </div>
+        )}
+
         <div className="flex gap-2.5 mt-4">
           <button
             type="button"
+            disabled={!canKeep}
             onClick={onKeep}
-            className="flex-1 py-3 px-4 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+            className="flex-1 py-3 px-4 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 disabled:cursor-not-allowed text-[#111914] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
           >
             <Check className="w-4 h-4" />
-            <span>В садок (+{caught.xpEarned} XP)</span>
+            <span>{canKeep ? `В садок (+${caught.xpEarned} XP)` : 'Садок полон'}</span>
           </button>
           <button
             type="button"
             onClick={onRelease}
-            className="py-3 px-4 rounded-xl bg-[#1a2b23] hover:bg-[#243b30] border border-white/15 text-[#d5e3d7] font-semibold text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+            className={`py-3 px-4 rounded-xl border text-sm flex items-center justify-center gap-1.5 cursor-pointer ${
+              canKeep
+                ? 'bg-[#1a2b23] hover:bg-[#243b30] border-white/15 text-[#d5e3d7] font-semibold'
+                : 'flex-1 bg-[#256647] hover:bg-[#2f7d58] border-[#7fd19f]/50 text-white font-bold'
+            }`}
           >
             <RefreshCw className="w-4 h-4" />
             <span>Отпустить (+{Math.round(caught.xpEarned * 1.35)} XP)</span>

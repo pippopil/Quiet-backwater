@@ -13,6 +13,8 @@ export function createInitialSaveState(): PlayerSaveState {
     ownedRodIds: ['rod_float_bamboo'],
     ownedReelIds: ['reel_classic'],
     ownedLineIds: ['line_mono_4'],
+    ownedKeepnetIds: ['keepnet_starter'],
+    ownedLandingNetIds: ['lnet_starter'],
     ownedVehicleIds: ['sedan'],
     selectedVehicleId: 'sedan',
     baitInventory: {
@@ -55,6 +57,8 @@ export function createInitialSaveState(): PlayerSaveState {
       reelId: 'reel_classic',
       lineId: 'line_mono_4',
       baitId: 'worm',
+      keepnetId: 'keepnet_starter',
+      landingNetId: 'lnet_starter',
     },
     keepnet: [],
     artifacts: [],
@@ -105,6 +109,14 @@ export function loadSaveState(): PlayerSaveState {
         Array.isArray(parsed.ownedLineIds) && parsed.ownedLineIds.length > 0
           ? parsed.ownedLineIds
           : initial.ownedLineIds,
+      ownedKeepnetIds:
+        Array.isArray(parsed.ownedKeepnetIds) && parsed.ownedKeepnetIds.length > 0
+          ? parsed.ownedKeepnetIds
+          : initial.ownedKeepnetIds,
+      ownedLandingNetIds:
+        Array.isArray(parsed.ownedLandingNetIds) && parsed.ownedLandingNetIds.length > 0
+          ? parsed.ownedLandingNetIds
+          : initial.ownedLandingNetIds,
       ownedVehicleIds:
         Array.isArray(parsed.ownedVehicleIds) && parsed.ownedVehicleIds.length > 0
           ? parsed.ownedVehicleIds

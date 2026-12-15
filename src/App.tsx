@@ -11,6 +11,8 @@ import { ARTIFACT_BY_ID } from './game/data/artifacts';
 import {
   BAIT_BY_ID,
   INGREDIENT_BY_ID,
+  KEEPNET_BY_ID,
+  LANDING_NET_BY_ID,
   LINE_BY_ID,
   REEL_BY_ID,
   ROD_BY_ID,
@@ -27,6 +29,7 @@ import {
   advanceTimeOfDay,
   applyGroundbaitBatchInSave,
   applyHardcoreRewardMultiplier,
+  attemptLandingNetCapture,
   calculateFishMarketPrice,
   calculateLevelFromXp,
   canTriggerBiteNow,
@@ -37,6 +40,7 @@ import {
   createArtifactFight,
   createGroundbaitBatch,
   evaluateBiteForecast,
+  evaluateKeepnetCapacity,
   generateWeather,
   recordArtifactInSave,
   recordCatchInSave,
@@ -44,6 +48,14 @@ import {
   selectHookedFish,
   stepFightPhysics,
 } from './game/fishingEngine';
+import {
+  createLakeMigrationState,
+  evaluateCastSpotActivity,
+  registerCatchPressure,
+  stepLakeMigration,
+  type LakeMigrationState,
+  type SpotActivityEvaluation,
+} from './game/fishMigration';
 import { haptics } from './game/haptics';
 import { soundEngine } from './game/soundEngine';
 import {
@@ -93,6 +105,12 @@ export default function App() {
   const [pendingCatch, setPendingCatch] = useState<CaughtFish | null>(null);
   const [pendingArtifact, setPendingArtifact] = useState<CaughtArtifact | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [spotActivity, setSpotActivity] = useState<SpotActivityEvaluation>({
+    multiplier: 1.0,
+    status: 'normal',
+    label: 'Рыба перемещается по водоёму',
+    nearestSchoolDistM: 12,
+  });
 
   // Driving state
   const [drivingDest, setDrivingDest] = useState<DrivingDestination | null>(null);
@@ -120,6 +138,14 @@ export default function App() {
   const pendingArtifactRef = useRef<CaughtArtifact | null>(null);
   const pendingArtifactPriceRef = useRef<number>(0);
   const drivingDestRef = useRef<DrivingDestination | null>(null);
+  const spotActivityRef = useRef<SpotActivityEvaluation>(spotActivity);
+  const migrationRef = useRef<LakeMigrationState>(
+    createLakeMigrationState(WATER_BY_ID[save.currentWaterId] ?? WATER_BY_ID['zarechye_pond']),
+  );
+  const activeGroundbaitPosRef = useRef<{ x: number; z: number } | null>(null);
+  const lastSpotEvalMsRef = useRef(0);
+  const nettingInProgressRef = useRef(false);
+  const nettingTimerRef = useRef<number | null>(null);
 
   // Input flags
   const primaryHeldRef = useRef(false);
@@ -143,6 +169,7 @@ export default function App() {
   pendingCatchRef.current = pendingCatch;
   pendingArtifactRef.current = pendingArtifact;
   drivingDestRef.current = drivingDest;
+  spotActivityRef.current = spotActivity;
 
   const currentWater = WATER_BY_ID[save.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
 
@@ -168,6 +195,14 @@ export default function App() {
   // Sync water, weather, vehicle, and camera mode to 3D world
   useEffect(() => {
     worldRef.current?.setWaterBody(currentWater);
+    migrationRef.current = createLakeMigrationState(currentWater);
+    activeGroundbaitPosRef.current = null;
+    setSpotActivity({
+      multiplier: 1.0,
+      status: 'normal',
+      label: 'Рыба перемещается по водоёму',
+      nearestSchoolDistM: 12,
+    });
   }, [currentWater]);
 
   useEffect(() => {
@@ -285,6 +320,7 @@ export default function App() {
     worldRef.current = world;
 
     return () => {
+      if (nettingTimerRef.current) window.clearTimeout(nettingTimerRef.current);
       soundEngine.stopEngine();
       world.dispose();
       worldRef.current = null;
@@ -393,14 +429,25 @@ export default function App() {
       const pan = worldRef.current?.getLureStereoPan() ?? 0;
       soundEngine.playPlop(pan);
       haptics.pulseCastPlop();
+      const equippedRod = ROD_BY_ID[saveRef.current.equipped.rodId];
+      const lurePos = worldRef.current?.getLureWorldPosition() ?? { x: 0, z: -18 };
+      const spot = evaluateCastSpotActivity(
+        migrationRef.current,
+        lurePos.x,
+        lurePos.z,
+        equippedRod?.rigType === 'spinning',
+      );
+      spotActivityRef.current = spot;
+      setSpotActivity(spot);
       const forecast = evaluateBiteForecast(
         water,
         saveRef.current.weather,
         saveRef.current.equipped,
         saveRef.current.activeGroundbait,
         castDepthRef.current,
+        spot.multiplier,
+        spot.label,
       );
-      const equippedRod = ROD_BY_ID[saveRef.current.equipped.rodId];
       const timing = computeBiteTiming(forecast.percent, equippedRod?.sensitivity ?? 1.0);
       biteCountdownRef.current = timing.waitSec;
       setPhase('waiting');
@@ -497,7 +544,129 @@ export default function App() {
     }
   }, [attemptHookSet, showToast]);
 
+  // Shared completion helper for both standard landing and big-fish landing net capture
+  const finalizeLandedFight = useCallback((landedFight: ActiveFightState) => {
+    primaryHeldRef.current = false;
+    nettingInProgressRef.current = false;
+    worldRef.current?.setInputState({ reeling: false });
+    const water = WATER_BY_ID[saveRef.current.currentWaterId];
+
+    // Record local catch pressure so repeated catches on one exact point spook nearby fish
+    const lurePos = worldRef.current?.getLureWorldPosition() ?? { x: 0, z: -18 };
+    migrationRef.current = registerCatchPressure(
+      migrationRef.current,
+      lurePos.x,
+      lurePos.z,
+      landedFight.weightKg,
+    );
+
+    // Sunken artifact retrieved!
+    if (landedFight.artifactId) {
+      const spec = ARTIFACT_BY_ID[landedFight.artifactId];
+      if (spec) {
+        const marketPrice = pendingArtifactPriceRef.current || spec.baseValue;
+        const isFirstDiscovery = !saveRef.current.foundArtifactIds.includes(spec.id);
+        const caughtArt: CaughtArtifact = {
+          uid: `art_${Date.now()}_${Math.floor(Math.random() * 9999)}`,
+          artifactId: spec.id,
+          name: spec.name,
+          era: spec.era,
+          rarity: spec.rarity,
+          weightKg: spec.weightKg,
+          marketPrice,
+          xpEarned: spec.xpReward,
+          waterId: water.id,
+          waterName: water.name,
+          foundAt: `День ${saveRef.current.weather.dayNumber}`,
+          isFirstDiscovery,
+        };
+        const isSpecialArt = spec.rarity === 'rare' || spec.rarity === 'relic';
+        soundEngine.playCatchFanfare(isSpecialArt);
+        haptics.pulseCatch(isSpecialArt);
+        setFight(null);
+        setPhase('idle');
+        setPendingArtifact(caughtArt);
+        return;
+      }
+    }
+
+    const prevRec = saveRef.current.diary[landedFight.speciesId];
+    const isNewRecord = !prevRec || landedFight.weightKg > prevRec.maxWeightKg;
+
+    import('./game/data/fishCatalog').then(({ FISH_BY_ID }) => {
+      const sp = FISH_BY_ID[landedFight.speciesId];
+      if (!sp) return;
+      const basePrice = calculateFishMarketPrice(sp, landedFight.weightKg);
+      const xpMult =
+        landedFight.trophyRank === 'legendary'
+          ? 2.6
+          : landedFight.trophyRank === 'trophy'
+            ? 1.9
+            : landedFight.trophyRank === 'large'
+              ? 1.35
+              : 1.0;
+      const baseXp = Math.round(sp.baseXp * xpMult);
+      const { marketPrice, xpEarned } = applyHardcoreRewardMultiplier(
+        basePrice,
+        baseXp,
+        Boolean(saveRef.current.hardcoreMode),
+      );
+      const caught: CaughtFish = {
+        uid: `fish_${Date.now()}_${Math.floor(Math.random() * 9999)}`,
+        speciesId: sp.id,
+        speciesName: sp.name,
+        weightKg: landedFight.weightKg,
+        lengthCm: landedFight.lengthCm,
+        waterId: water.id,
+        waterName: water.name,
+        caughtAt: `День ${saveRef.current.weather.dayNumber}`,
+        trophyRank: landedFight.trophyRank,
+        marketPrice,
+        xpEarned,
+        isNewRecord,
+      };
+      const isSpecialCatch =
+        Boolean(sp.isRareSpecial) ||
+        caught.trophyRank === 'trophy' ||
+        caught.trophyRank === 'legendary';
+      soundEngine.playCatchFanfare(isSpecialCatch);
+      haptics.pulseCatch(isSpecialCatch);
+      setFight(null);
+      setPhase('idle');
+      setPendingCatch(caught);
+    });
+  }, []);
+
+  const handleUseLandingNet = useCallback(() => {
+    if (shellStateRef.current !== 'playing' || sceneModeRef.current !== 'fishing') return;
+    if (phaseRef.current !== 'fighting' || !fightRef.current || nettingInProgressRef.current) return;
+    if (!fightRef.current.needsLandingNetNow) return;
+
+    const captured = attemptLandingNetCapture(fightRef.current, saveRef.current.equipped);
+    if (captured.status !== 'landed') return;
+
+    nettingInProgressRef.current = true;
+    primaryHeldRef.current = false;
+    worldRef.current?.setInputState({ reeling: false });
+    worldRef.current?.triggerLandingNetScoop();
+    const pan = worldRef.current?.getLureStereoPan() ?? 0;
+    soundEngine.playSplash(pan);
+    haptics.pulseHookSet();
+    showToast('Подводим крупную рыбу в подсак!', 1400);
+
+    if (nettingTimerRef.current) window.clearTimeout(nettingTimerRef.current);
+    nettingTimerRef.current = window.setTimeout(() => {
+      nettingTimerRef.current = null;
+      finalizeLandedFight(captured);
+    }, 360);
+  }, [finalizeLandedFight, showToast]);
+
   const handleRetrieveLine = useCallback(() => {
+    if (nettingTimerRef.current) {
+      window.clearTimeout(nettingTimerRef.current);
+      nettingTimerRef.current = null;
+    }
+    nettingInProgressRef.current = false;
     primaryHeldRef.current = false;
     worldRef.current?.setInputState({ reeling: false });
     setFight(null);
@@ -552,6 +721,45 @@ export default function App() {
         return;
       }
 
+      // Advance migrating fish schools, emit ambient surface rings & predator hunting splashes
+      const migStep = stepLakeMigration(
+        migrationRef.current,
+        dt,
+        activeGroundbaitPosRef.current,
+      );
+      migrationRef.current = migStep.nextState;
+      for (const ev of migStep.events) {
+        worldRef.current?.spawnSurfaceActivity(ev.kind, ev.x, ev.z, ev.intensity);
+        if (ev.kind === 'predator_splash') {
+          const evPan = worldRef.current?.getPanForWorldPoint(ev.x, ev.z) ?? 0;
+          soundEngine.playPlop(evPan);
+        }
+      }
+
+      // Periodically evaluate local spot richness / depletion for HUD & bite probability
+      if (now - lastSpotEvalMsRef.current >= 550) {
+        lastSpotEvalMsRef.current = now;
+        const eqRod = ROD_BY_ID[saveRef.current.equipped.rodId];
+        const spotPos =
+          phaseRef.current === 'waiting' || phaseRef.current === 'biting' || phaseRef.current === 'fighting'
+            ? (worldRef.current?.getLureWorldPosition() ?? { x: 0, z: -18 })
+            : (worldRef.current?.getAimedCastPosition(14) ?? { x: 0, z: -18 });
+        const nextSpot = evaluateCastSpotActivity(
+          migrationRef.current,
+          spotPos.x,
+          spotPos.z,
+          eqRod?.rigType === 'spinning',
+        );
+        const prevSpot = spotActivityRef.current;
+        if (
+          prevSpot.status !== nextSpot.status ||
+          Math.abs(prevSpot.multiplier - nextSpot.multiplier) >= 0.05
+        ) {
+          spotActivityRef.current = nextSpot;
+          setSpotActivity(nextSpot);
+        }
+      }
+
       const p = phaseRef.current;
       if (p === 'charging' && primaryHeldRef.current) {
         setCastPower((prev) => {
@@ -580,6 +788,8 @@ export default function App() {
               saveRef.current.equipped,
               saveRef.current.activeGroundbait,
               castDepthRef.current,
+              spotActivityRef.current.multiplier,
+              spotActivityRef.current.label,
             );
             const timing = computeBiteTiming(curForecast.percent, rod?.sensitivity ?? 1.0);
             biteWindowRef.current = timing.hookWindowSec + (isHardcore ? 0.35 : 0);
@@ -624,6 +834,8 @@ export default function App() {
             saveRef.current.equipped,
             saveRef.current.activeGroundbait,
             castDepthRef.current,
+            spotActivityRef.current.multiplier,
+            spotActivityRef.current.label,
           );
           biteCountdownRef.current = computeBiteTiming(curForecast.percent, rod?.sensitivity ?? 1.0).retryWaitSec;
           showToast(
@@ -633,11 +845,12 @@ export default function App() {
             2000,
           );
         }
-      } else if (p === 'fighting' && fightRef.current) {
+      } else if (p === 'fighting' && fightRef.current && !nettingInProgressRef.current) {
         const reeling = primaryHeldRef.current;
         if (reeling) {
           soundEngine.playReelTick(fightRef.current.lineTension);
         }
+        const prevNeededNet = Boolean(fightRef.current.needsLandingNetNow);
         const nextFight = stepFightPhysics(
           fightRef.current,
           saveRef.current.equipped,
@@ -648,85 +861,7 @@ export default function App() {
         haptics.pulseHighTension(nextFight.lineTension);
 
         if (nextFight.status === 'landed') {
-          primaryHeldRef.current = false;
-          worldRef.current?.setInputState({ reeling: false });
-          const water = WATER_BY_ID[saveRef.current.currentWaterId];
-
-          // Sunken artifact retrieved!
-          if (nextFight.artifactId) {
-            const spec = ARTIFACT_BY_ID[nextFight.artifactId];
-            if (spec) {
-              const marketPrice = pendingArtifactPriceRef.current || spec.baseValue;
-              const isFirstDiscovery = !saveRef.current.foundArtifactIds.includes(spec.id);
-              const caughtArt: CaughtArtifact = {
-                uid: `art_${Date.now()}_${Math.floor(Math.random() * 9999)}`,
-                artifactId: spec.id,
-                name: spec.name,
-                era: spec.era,
-                rarity: spec.rarity,
-                weightKg: spec.weightKg,
-                marketPrice,
-                xpEarned: spec.xpReward,
-                waterId: water.id,
-                waterName: water.name,
-                foundAt: `День ${saveRef.current.weather.dayNumber}`,
-                isFirstDiscovery,
-              };
-              const isSpecialArt = spec.rarity === 'rare' || spec.rarity === 'relic';
-              soundEngine.playCatchFanfare(isSpecialArt);
-              haptics.pulseCatch(isSpecialArt);
-              setFight(null);
-              setPhase('idle');
-              setPendingArtifact(caughtArt);
-              return;
-            }
-          }
-
-          const prevRec = saveRef.current.diary[nextFight.speciesId];
-          const isNewRecord = !prevRec || nextFight.weightKg > prevRec.maxWeightKg;
-
-          import('./game/data/fishCatalog').then(({ FISH_BY_ID }) => {
-            const sp = FISH_BY_ID[nextFight.speciesId];
-            if (!sp) return;
-            const basePrice = calculateFishMarketPrice(sp, nextFight.weightKg);
-            const xpMult =
-              nextFight.trophyRank === 'legendary'
-                ? 2.6
-                : nextFight.trophyRank === 'trophy'
-                  ? 1.9
-                  : nextFight.trophyRank === 'large'
-                    ? 1.35
-                    : 1.0;
-            const baseXp = Math.round(sp.baseXp * xpMult);
-            const { marketPrice, xpEarned } = applyHardcoreRewardMultiplier(
-              basePrice,
-              baseXp,
-              Boolean(saveRef.current.hardcoreMode),
-            );
-            const caught: CaughtFish = {
-              uid: `fish_${Date.now()}_${Math.floor(Math.random() * 9999)}`,
-              speciesId: sp.id,
-              speciesName: sp.name,
-              weightKg: nextFight.weightKg,
-              lengthCm: nextFight.lengthCm,
-              waterId: water.id,
-              waterName: water.name,
-              caughtAt: `День ${saveRef.current.weather.dayNumber}`,
-              trophyRank: nextFight.trophyRank,
-              marketPrice,
-              xpEarned,
-              isNewRecord,
-            };
-            const isSpecialCatch =
-              Boolean(sp.isRareSpecial) ||
-              caught.trophyRank === 'trophy' ||
-              caught.trophyRank === 'legendary';
-            soundEngine.playCatchFanfare(isSpecialCatch);
-            haptics.pulseCatch(isSpecialCatch);
-            setFight(null);
-            setPhase('idle');
-            setPendingCatch(caught);
-          });
+          finalizeLandedFight(nextFight);
         } else if (nextFight.status === 'snapped') {
           primaryHeldRef.current = false;
           worldRef.current?.setInputState({ reeling: false });
@@ -741,7 +876,12 @@ export default function App() {
           worldRef.current?.setInputState({ reeling: false });
           setFight(null);
           setPhase('idle');
-          showToast('Слабина лески — рыба сошла с крючка!', 2800);
+          showToast(
+            prevNeededNet
+              ? 'Рыба сорвалась у берега! Крупный улов нужно брать кнопкой «Взять в подсак» (клавиша G).'
+              : 'Слабина лески — рыба сошла с крючка!',
+            3200,
+          );
         } else {
           setFight(nextFight);
         }
@@ -749,7 +889,7 @@ export default function App() {
     }, 50);
 
     return () => window.clearInterval(timer);
-  }, [showToast]);
+  }, [finalizeLandedFight, showToast]);
 
   // Unified Window Keyboard Listeners (WASD/Arrows, Space, V, M, J, Escape/P) + blur safety
   useEffect(() => {
@@ -818,6 +958,10 @@ export default function App() {
         setHubTab((prev) => (prev === 'diary' ? null : 'diary'));
         return;
       }
+      if (e.code === 'KeyG' && !e.repeat && sceneModeRef.current === 'fishing') {
+        handleUseLandingNet();
+        return;
+      }
       if (e.code === 'Space' && !e.repeat && sceneModeRef.current === 'fishing') {
         e.preventDefault();
         handlePrimaryActionDown();
@@ -859,11 +1003,18 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [startGame, handleToggleCamera, handlePrimaryActionDown, handlePrimaryActionUp]);
+  }, [startGame, handleToggleCamera, handlePrimaryActionDown, handlePrimaryActionUp, handleUseLandingNet]);
 
-  // Catch handling (Keep vs Release)
+  // Catch handling (Keep vs Release, with keepnet capacity check)
   const handleFinalizeCatch = (keep: boolean) => {
     if (!pendingCatch) return;
+    if (keep) {
+      const cap = evaluateKeepnetCapacity(save, pendingCatch.weightKg);
+      if (!cap.canFitIncoming) {
+        showToast(cap.overflowReason ?? 'Садок переполнен! Продайте рыбу или купите садок больше.', 3400);
+        return;
+      }
+    }
     setSave((prev) => recordCatchInSave(prev, pendingCatch, keep));
     showToast(
       keep
@@ -912,6 +1063,7 @@ export default function App() {
     const pan = worldRef.current?.getLureStereoPan() ?? 0;
     soundEngine.playPlop(pan);
     worldRef.current?.triggerWaterSplash(0.8);
+    activeGroundbaitPosRef.current = worldRef.current?.getAimedCastPosition(13) ?? { x: 0, z: -18 };
     setSave((prev) => applyGroundbaitBatchInSave(prev, batchId));
     showToast(
       wasActive
@@ -922,6 +1074,7 @@ export default function App() {
 
   const handleClearGroundbait = () => {
     if (!save.activeGroundbait) return;
+    activeGroundbaitPosRef.current = null;
     setSave((prev) => clearGroundbaitInSave(prev));
     showToast('Прикормка убрана с точки.', 1600);
   };
@@ -1007,6 +1160,54 @@ export default function App() {
         [baitId]: (prev.baitInventory[baitId] ?? 0) + bait.packSize,
       },
     }));
+  };
+
+  const handleBuyKeepnet = (keepnetId: string) => {
+    const kn = KEEPNET_BY_ID[keepnetId];
+    const owned = save.ownedKeepnetIds ?? ['keepnet_starter'];
+    if (!kn || save.money < kn.price || owned.includes(keepnetId)) return;
+    soundEngine.playCoin();
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money - kn.price,
+      ownedKeepnetIds: [...(prev.ownedKeepnetIds ?? ['keepnet_starter']), keepnetId],
+      equipped: { ...prev.equipped, keepnetId },
+    }));
+    showToast(`Куплен и экипирован: ${kn.name} (до ${kn.maxWeightKg} кг)!`);
+  };
+
+  const handleEquipKeepnet = (keepnetId: string) => {
+    const kn = KEEPNET_BY_ID[keepnetId];
+    if (!kn) return;
+    setSave((prev) => ({
+      ...prev,
+      equipped: { ...prev.equipped, keepnetId },
+    }));
+    showToast(`Экипирован садок: ${kn.name}.`, 1600);
+  };
+
+  const handleBuyLandingNet = (landingNetId: string) => {
+    const ln = LANDING_NET_BY_ID[landingNetId];
+    const owned = save.ownedLandingNetIds ?? ['lnet_starter'];
+    if (!ln || save.money < ln.price || owned.includes(landingNetId)) return;
+    soundEngine.playCoin();
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money - ln.price,
+      ownedLandingNetIds: [...(prev.ownedLandingNetIds ?? ['lnet_starter']), landingNetId],
+      equipped: { ...prev.equipped, landingNetId },
+    }));
+    showToast(`Куплен и экипирован: ${ln.name} (охват ${ln.reachM.toFixed(1)} м)!`);
+  };
+
+  const handleEquipLandingNet = (landingNetId: string) => {
+    const ln = LANDING_NET_BY_ID[landingNetId];
+    if (!ln) return;
+    setSave((prev) => ({
+      ...prev,
+      equipped: { ...prev.equipped, landingNetId },
+    }));
+    showToast(`Экипирован подсак: ${ln.name}.`, 1600);
   };
 
   const handleBuyIngredient = (ingId: string) => {
@@ -1220,6 +1421,7 @@ export default function App() {
           castPower={castPower}
           castDepthM={castDepthM}
           fight={fight}
+          spotActivity={spotActivity}
           statusMessage={statusMessage}
           cameraMode={save.cameraMode}
           muted={muted}
@@ -1233,6 +1435,7 @@ export default function App() {
           onPrimaryActionDown={handlePrimaryActionDown}
           onPrimaryActionUp={handlePrimaryActionUp}
           onHookSet={handleHookSet}
+          onUseLandingNet={handleUseLandingNet}
           onRetrieveLine={handleRetrieveLine}
           onChangeDrag={(drag) => setFight((prev) => (prev ? { ...prev, dragSetting: drag } : null))}
           onEquipTackle={handleEquipTackle}
@@ -1294,6 +1497,7 @@ export default function App() {
       {pendingCatch && (
         <CatchModal
           caught={pendingCatch}
+          keepnetStatus={evaluateKeepnetCapacity(save, pendingCatch.weightKg)}
           onKeep={() => handleFinalizeCatch(true)}
           onRelease={() => handleFinalizeCatch(false)}
         />
@@ -1320,6 +1524,10 @@ export default function App() {
           onBuyReel={handleBuyReel}
           onBuyLine={handleBuyLine}
           onBuyBait={handleBuyBait}
+          onBuyKeepnet={handleBuyKeepnet}
+          onEquipKeepnet={handleEquipKeepnet}
+          onBuyLandingNet={handleBuyLandingNet}
+          onEquipLandingNet={handleEquipLandingNet}
           onBuyIngredient={handleBuyIngredient}
           onBuyVehicle={handleBuyVehicle}
           onSelectVehicle={(vehicleId) => setSave((prev) => ({ ...prev, selectedVehicleId: vehicleId }))}

@@ -5,6 +5,7 @@ import {
   Camera,
   CloudRain,
   Eye,
+  Fish,
   Flame,
   Gauge,
   Map,
@@ -25,8 +26,10 @@ import {
   TIME_LABELS,
   WEATHER_LABELS,
   evaluateBiteForecast,
+  evaluateKeepnetCapacity,
   formatTimeHours,
 } from '../game/fishingEngine';
+import type { SpotActivityEvaluation } from '../game/fishMigration';
 import type {
   ActiveFightState,
   CameraMode,
@@ -42,6 +45,7 @@ interface FishingHudProps {
   castPower: number;
   castDepthM: number;
   fight: ActiveFightState | null;
+  spotActivity: SpotActivityEvaluation;
   statusMessage: string | null;
   cameraMode: CameraMode;
   muted: boolean;
@@ -55,6 +59,7 @@ interface FishingHudProps {
   onPrimaryActionDown: () => void;
   onPrimaryActionUp: () => void;
   onHookSet: () => void;
+  onUseLandingNet: () => void;
   onRetrieveLine: () => void;
   onChangeDrag: (drag: number) => void;
   onEquipTackle: (field: 'rodId' | 'reelId' | 'lineId' | 'baitId', id: string) => void;
@@ -71,6 +76,7 @@ export function FishingHud({
   castPower,
   castDepthM,
   fight,
+  spotActivity,
   statusMessage,
   cameraMode,
   muted,
@@ -84,6 +90,7 @@ export function FishingHud({
   onPrimaryActionDown,
   onPrimaryActionUp,
   onHookSet,
+  onUseLandingNet,
   onRetrieveLine,
   onChangeDrag,
   onEquipTackle,
@@ -112,6 +119,7 @@ export function FishingHud({
   const line = LINE_BY_ID[save.equipped.lineId];
   const bait = BAIT_BY_ID[save.equipped.baitId];
   const baitCount = bait?.isLure ? '∞' : String(save.baitInventory[save.equipped.baitId] ?? 0);
+  const keepnetCap = evaluateKeepnetCapacity(save);
 
   const forecast = evaluateBiteForecast(
     water,
@@ -119,6 +127,8 @@ export function FishingHud({
     save.equipped,
     save.activeGroundbait,
     castDepthM,
+    spotActivity.multiplier,
+    spotActivity.label,
   );
 
   const compatibleBaits = Object.entries(save.baitInventory)
@@ -221,12 +231,39 @@ export function FishingHud({
               {save.weather.windSpeedMs} м/с
             </span>
           </div>
-          <div className="flex items-center gap-2.5 sm:gap-3 mt-1 sm:mt-1.5 pt-1 sm:pt-1.5 border-t border-white/10 text-[11px] sm:text-xs font-mono-num">
-            <span className="text-[#e6b95c] font-bold">{save.money.toLocaleString('ru-RU')} ₽</span>
-            <span className="text-[#a8c4b0]">Ур. {save.level}</span>
-            <span className="text-[#8fb5a1]">Садок: {save.keepnet.length}</span>
-            <span className="hidden sm:inline text-[#8fb5a1]">Глубина: {castDepthM.toFixed(1)}м</span>
-            <span className="text-[#c9dbc9] ml-auto">Клёв: {forecast.percent}%</span>
+          <div className="flex items-center gap-2 sm:gap-3 mt-1 sm:mt-1.5 pt-1 sm:pt-1.5 border-t border-white/10 text-[11px] sm:text-xs font-mono-num">
+            <span className="text-[#e6b95c] font-bold whitespace-nowrap">{save.money.toLocaleString('ru-RU')} ₽</span>
+            <span className="text-[#a8c4b0] whitespace-nowrap">Ур. {save.level}</span>
+            <span
+              data-testid="hud-keepnet-status"
+              title={`${keepnetCap.keepnet.name}: ${keepnetCap.currentCount}/${keepnetCap.maxFishCount} рыб`}
+              className={`whitespace-nowrap ${
+                keepnetCap.isFull
+                  ? 'text-[#f26649] font-bold'
+                  : keepnetCap.weightRatio >= 0.78 || keepnetCap.countRatio >= 0.8
+                    ? 'text-[#e8b654] font-semibold'
+                    : 'text-[#8fb5a1]'
+              }`}
+            >
+              Садок: {keepnetCap.currentWeightKg.toFixed(1)}/{keepnetCap.maxWeightKg} кг
+            </span>
+            <span className="hidden sm:inline text-[#8fb5a1] whitespace-nowrap">Глубина: {castDepthM.toFixed(1)}м</span>
+            <span
+              className="text-[#c9dbc9] ml-auto flex items-center gap-1.5 whitespace-nowrap"
+              title={spotActivity.label}
+            >
+              <span>Клёв: {forecast.percent}%</span>
+              {spotActivity.status === 'hotspot' && (
+                <span className="text-[10px] font-bold text-[#7fd19f] uppercase tracking-wide">
+                  Стая
+                </span>
+              )}
+              {spotActivity.status === 'depleted' && (
+                <span className="text-[10px] font-bold text-[#f08b65] uppercase tracking-wide">
+                  Выбито
+                </span>
+              )}
+            </span>
           </div>
         </div>
 
@@ -335,12 +372,26 @@ export function FishingHud({
 
         {phase === 'fighting' && fight && (
           <div className="hud-panel-warm rounded-xl px-4 py-3 w-[min(360px,90vw)] pointer-events-auto mt-auto">
-            <div className="flex items-center justify-between text-xs sm:text-sm font-semibold mb-1.5">
+            <div className="flex items-center justify-between text-xs sm:text-sm font-semibold mb-1">
               <span className="text-[#f5d58e]">Вываживание</span>
               <span className="font-mono-num text-[#d5e3d7]">
                 Дистанция: {fight.distanceM.toFixed(1)} м
               </span>
             </div>
+            {fight.behaviorHint && (
+              <div
+                data-testid="fight-behavior-hint"
+                className={`text-[11px] sm:text-xs font-semibold mb-2 ${
+                  fight.needsLandingNetNow
+                    ? 'text-[#7ff0ad]'
+                    : fight.isJumping
+                      ? 'text-[#ffbe6b]'
+                      : 'text-[#bdd0c0]'
+                }`}
+              >
+                {fight.behaviorHint}
+              </div>
+            )}
 
             {/* Line Tension Bar */}
             <div className="mb-2">
@@ -711,6 +762,22 @@ export function FishingHud({
                 >
                   <Zap className="w-4 h-4 sm:w-5 sm:h-5" />
                   <span>{phase === 'biting' ? 'ПОДСЕЧЬ!' : 'Подсечь'}</span>
+                </button>
+              )}
+
+              {/* Big-Fish Landing Net Scoop Button («Взять в подсак») */}
+              {phase === 'fighting' && fight?.needsLandingNetNow && (
+                <button
+                  type="button"
+                  data-testid="fishing-landing-net-btn"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    onUseLandingNet();
+                  }}
+                  className="touch-none select-none min-w-[156px] sm:min-w-[186px] h-11 sm:h-15 px-4 sm:px-5 rounded-2xl font-display text-sm sm:text-lg font-bold tracking-wide flex items-center justify-center gap-1.5 cursor-pointer transition-transform active:scale-95 bg-[#1f8a58] hover:bg-[#28a66b] text-white border-2 border-[#b8ffd7] shadow-2xl"
+                >
+                  <Fish className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
+                  <span>Взять в подсак</span>
                 </button>
               )}
 

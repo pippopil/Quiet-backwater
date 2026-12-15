@@ -2,6 +2,8 @@ import type {
   BaitItem,
   GroundbaitIngredient,
   JobSpec,
+  KeepnetItem,
+  LandingNetItem,
   LineItem,
   ReelItem,
   RodItem,
@@ -446,11 +448,75 @@ export const WORK_JOBS: JobSpec[] = [
   },
 ];
 
+export const KEEPNETS: KeepnetItem[] = [
+  {
+    id: 'keepnet_starter',
+    name: 'Садок «Дачный»',
+    maxWeightKg: 8,
+    maxFishCount: 6,
+    price: 0,
+    description: 'Компактный стартовый садок на первые выезды (до 8 кг или 6 рыб).',
+  },
+  {
+    id: 'keepnet_river',
+    name: 'Спортивный садок «Волга 2.5м»',
+    maxWeightKg: 25,
+    maxFishCount: 14,
+    price: 1800,
+    description: 'Просторный сетчатый садок для длинной утренней рыбалки (до 25 кг / 14 рыб).',
+  },
+  {
+    id: 'keepnet_carp',
+    name: 'Карповый прорезиненный садок',
+    maxWeightKg: 65,
+    maxFishCount: 28,
+    price: 5600,
+    description: 'Усиленные обручи и прорезиненная сетка для сазана, щуки и леща (до 65 кг / 28 рыб).',
+  },
+  {
+    id: 'keepnet_pro',
+    name: 'Экспедиционный садок-резервуар',
+    maxWeightKg: 180,
+    maxFishCount: 55,
+    price: 16500,
+    description: 'Профессиональный садок огромной вместимости под трофейных сомов и осетров (до 180 кг / 55 рыб).',
+  },
+];
+
+export const LANDING_NETS: LandingNetItem[] = [
+  {
+    id: 'lnet_starter',
+    name: 'Подсак складной «Старт»',
+    reachM: 3.8,
+    maxSafeWeightKg: 8,
+    price: 0,
+    description: 'Базовый подсак с деревянной рукоятью — необходим для выведения рыбы от 1.8 кг.',
+  },
+  {
+    id: 'lnet_carp',
+    name: 'Подсак карповый «Широкий 2.4м»',
+    reachM: 4.8,
+    maxSafeWeightKg: 25,
+    price: 2200,
+    description: 'Длинная телескопическая ручка и широкая голова позволяют брать крупную рыбу дальше от берега.',
+  },
+  {
+    id: 'lnet_trophy',
+    name: 'Трофейный подсак «Тайга-Про»',
+    reachM: 6.0,
+    maxSafeWeightKg: 95,
+    price: 7800,
+    description: 'Усиленный карбоновый обруч и глубокая мотня для трофейных щук, тайменей и сомов.',
+  },
+];
+
 export const ROD_BY_ID = Object.fromEntries(RODS.map((r) => [r.id, r]));
 export const REEL_BY_ID = Object.fromEntries(REELS.map((r) => [r.id, r]));
 export const LINE_BY_ID = Object.fromEntries(LINES.map((l) => [l.id, l]));
 export const BAIT_BY_ID = Object.fromEntries(BAITS.map((b) => [b.id, b]));
 export const VEHICLE_BY_ID = Object.fromEntries(VEHICLES.map((v) => [v.id, v]));
+export const KEEPNET_BY_ID = Object.fromEntries(KEEPNETS.map((k) => [k.id, k]));
+export const LANDING_NET_BY_ID = Object.fromEntries(LANDING_NETS.map((n) => [n.id, n]));
 export const INGREDIENT_BY_ID = Object.fromEntries(
   GROUNDBAIT_INGREDIENTS.map((i) => [i.id, i]),
 );

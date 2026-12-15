@@ -2,6 +2,10 @@ import { ARTIFACT_BY_ID, ARTIFACT_CATALOG } from './data/artifacts';
 import {
   BAIT_BY_ID,
   INGREDIENT_BY_ID,
+  KEEPNETS,
+  KEEPNET_BY_ID,
+  LANDING_NETS,
+  LANDING_NET_BY_ID,
   LINE_BY_ID,
   REEL_BY_ID,
   ROD_BY_ID,
@@ -16,8 +20,11 @@ import type {
   CaughtArtifact,
   CaughtFish,
   EquippedSetup,
+  FishBehaviorStyle,
   FishSpecies,
   GroundbaitBatch,
+  KeepnetItem,
+  LandingNetItem,
   PlayerSaveState,
   RigType,
   Season,
@@ -381,6 +388,8 @@ export function evaluateBiteForecast(
   setup: EquippedSetup,
   activeGroundbait: ActiveGroundbaitEffect | null,
   castDepthM: number,
+  spotMultiplier = 1.0,
+  spotNote?: string,
 ): { percent: number; label: string; tip: string } {
   const rod = ROD_BY_ID[setup.rodId];
   const bait = BAIT_BY_ID[setup.baitId];
@@ -407,9 +416,9 @@ export function evaluateBiteForecast(
     }
   }
 
-  // Smooth saturating probability curve (8..96%): starter rigs sit around 45-65%,
-  // while handbook mastery (weather, temp, fluorocarbon, groundbait) lifts it toward 80-95%.
-  const effectiveSignal = bestScore * 0.72 + totalScore * 0.12;
+  // Smooth saturating probability curve (8..96%) scaled by live fish migration & spot freshness
+  const clampedSpot = Math.max(0.28, Math.min(1.65, spotMultiplier));
+  const effectiveSignal = (bestScore * 0.72 + totalScore * 0.12) * clampedSpot;
   const rawPercent = 10 + 86 * (effectiveSignal / (effectiveSignal + 5.8));
   const normalized = Math.min(96, Math.max(8, Math.round(rawPercent)));
 
@@ -419,7 +428,11 @@ export function evaluateBiteForecast(
   else if (normalized < 38) label = 'Осторожный клёв';
 
   let tip = water.featureTitle;
-  if (activeGroundbait && activeGroundbait.remainingCasts > 0) {
+  if (spotNote && clampedSpot < 0.68) {
+    tip = spotNote;
+  } else if (spotNote && clampedSpot >= 1.2) {
+    tip = spotNote;
+  } else if (activeGroundbait && activeGroundbait.remainingCasts > 0) {
     tip = `Прикормка «${activeGroundbait.name}» удерживает стаю (${activeGroundbait.remainingCasts} забр.).`;
   } else if (topSpecies && weather.waterTempC < topSpecies.optimalWaterTempMin - 2) {
     tip = `Вода прохладная (${weather.waterTempC}°C) — лучше клюёт холодолюбивая рыба и хищник.`;
@@ -624,6 +637,103 @@ export function createArtifactFight(
   };
 }
 
+/**
+ * Classifies authentic fighting & biting habits per fish species.
+ */
+export function getFishBehaviorStyle(species: FishSpecies): FishBehaviorStyle {
+  if (
+    species.bodyShape === 'catfish' ||
+    species.bodyShape === 'sturgeon' ||
+    species.id === 'carp' ||
+    species.id === 'rare_giant_sazan'
+  ) {
+    return 'bottom_tank';
+  }
+  if (
+    species.id === 'pike' ||
+    species.id === 'trout' ||
+    species.id === 'asp' ||
+    species.id === 'taimen' ||
+    species.id === 'char' ||
+    (species.predator && species.bodyShape === 'elongated' && species.feedingLayer !== 'bottom')
+  ) {
+    return 'acrobat_jumper';
+  }
+  if (
+    species.bodyShape === 'perch' ||
+    species.id === 'zander' ||
+    species.id === 'chub' ||
+    species.id === 'grayling' ||
+    species.id === 'ide' ||
+    species.predator
+  ) {
+    return 'jerky_striker';
+  }
+  return 'cautious_nibbler';
+}
+
+export function shouldRequireLandingNet(
+  weightKg: number,
+  trophyRank: 'common' | 'large' | 'trophy' | 'legendary',
+): boolean {
+  return weightKg >= 1.8 || trophyRank === 'trophy' || trophyRank === 'legendary';
+}
+
+export function getEquippedKeepnet(save: PlayerSaveState): KeepnetItem {
+  return KEEPNET_BY_ID[save.equipped.keepnetId ?? 'keepnet_starter'] ?? KEEPNETS[0];
+}
+
+export function getEquippedLandingNet(setup: EquippedSetup): LandingNetItem {
+  return LANDING_NET_BY_ID[setup.landingNetId ?? 'lnet_starter'] ?? LANDING_NETS[0];
+}
+
+export function evaluateKeepnetCapacity(
+  save: PlayerSaveState,
+  incomingFishWeightKg = 0,
+): {
+  keepnet: KeepnetItem;
+  currentWeightKg: number;
+  currentCount: number;
+  maxWeightKg: number;
+  maxFishCount: number;
+  weightRatio: number;
+  countRatio: number;
+  isFull: boolean;
+  canFitIncoming: boolean;
+  overflowReason?: string;
+} {
+  const keepnet = getEquippedKeepnet(save);
+  const currentWeightKg =
+    Math.round(save.keepnet.reduce((sum, f) => sum + f.weightKg, 0) * 100) / 100;
+  const currentCount = save.keepnet.length;
+  const weightRatio = Math.min(1, currentWeightKg / Math.max(0.1, keepnet.maxWeightKg));
+  const countRatio = Math.min(1, currentCount / Math.max(1, keepnet.maxFishCount));
+  const isFull = currentWeightKg >= keepnet.maxWeightKg || currentCount >= keepnet.maxFishCount;
+
+  const nextWeight = Math.round((currentWeightKg + incomingFishWeightKg) * 100) / 100;
+  const nextCount = currentCount + (incomingFishWeightKg > 0 ? 1 : 0);
+
+  let overflowReason: string | undefined;
+  if (incomingFishWeightKg > 0 && nextCount > keepnet.maxFishCount) {
+    overflowReason = `Садок переполнен по количеству (${currentCount}/${keepnet.maxFishCount} рыб) — продайте улов или купите садок больше!`;
+  } else if (incomingFishWeightKg > 0 && nextWeight > keepnet.maxWeightKg) {
+    overflowReason = `Не хватает места в садке (${currentWeightKg.toFixed(1)} + ${incomingFishWeightKg.toFixed(2)} > ${keepnet.maxWeightKg} кг) — улучшите садок в магазине!`;
+  }
+
+  return {
+    keepnet,
+    currentWeightKg,
+    currentCount,
+    maxWeightKg: keepnet.maxWeightKg,
+    maxFishCount: keepnet.maxFishCount,
+    weightRatio,
+    countRatio,
+    isFull,
+    canFitIncoming: !overflowReason,
+    overflowReason,
+  };
+}
+
 export function createActiveFight(
   species: FishSpecies,
   weightKg: number,
@@ -633,6 +743,8 @@ export function createActiveFight(
 ): ActiveFightState {
   const sizeRatio = weightKg / Math.max(0.2, species.avgWeightKg);
   const maxStamina = Math.round(species.staminaBase * (0.7 + Math.min(2.2, sizeRatio) * 0.45));
+  const behaviorStyle = getFishBehaviorStyle(species);
+  const requiresLandingNet = shouldRequireLandingNet(weightKg, trophyRank);
   return {
     speciesId: species.id,
     speciesName: species.name,
@@ -645,17 +757,52 @@ export function createActiveFight(
     maxStamina,
     lineTension: 28,
     dragSetting: 0.65,
-    fishRunTimer: 1.4,
+    fishRunTimer: behaviorStyle === 'jerky_striker' ? 0.85 : 1.4,
     fishRunning: false,
     fishDirection: 0,
     slackTimer: 0,
     overTensionTimer: 0,
+    behaviorStyle,
+    isJumping: false,
+    behaviorHint:
+      behaviorStyle === 'acrobat_jumper'
+        ? 'Резвый хищник — готовьтесь к свечкам!'
+        : behaviorStyle === 'bottom_tank'
+          ? 'Тяжёлая рыба — давит ко дну!'
+          : behaviorStyle === 'jerky_striker'
+            ? 'Дергает в стороны!'
+            : 'Осторожно выводите из травы',
+    requiresLandingNet,
+    needsLandingNetNow: false,
+    nettingRiskTimer: 0,
     status: 'active',
   };
 }
 
 /**
- * Pure step function for realistic fish fighting (and sunken artifact snag retrieval) physics.
+ * Pure helper to scoop a big fish near the bank using the equipped landing net («подсак»).
+ */
+export function attemptLandingNetCapture(
+  fight: ActiveFightState,
+  setup: EquippedSetup,
+): ActiveFightState {
+  if (fight.status !== 'active') return fight;
+  const landingNet = getEquippedLandingNet(setup);
+  if (!fight.needsLandingNetNow && fight.distanceM > landingNet.reachM + 0.35) {
+    return fight;
+  }
+  return {
+    ...fight,
+    distanceM: 0,
+    needsLandingNetNow: false,
+    isJumping: false,
+    status: 'landed',
+  };
+}
+
+/**
+ * Pure step function for realistic fish fighting (with species-specific behavior,
+ * big-fish landing net staging, and sunken artifact snag retrieval) physics.
  */
 export function stepFightPhysics(
   fight: ActiveFightState,
@@ -675,7 +822,7 @@ export function stepFightPhysics(
 
   // Heavy sunken artifact retrieval: steady dead-weight resistance, no fish bursts or escapes
   if (fight.artifactId && ARTIFACT_BY_ID[fight.artifactId]) {
-    const next = { ...fight, fishRunning: false, fishDirection: 0 };
+    const next = { ...fight, fishRunning: false, fishDirection: 0, isJumping: false };
     const effectiveCapacityKg = Math.min(rod.maxLoadKg, line.strengthKg);
     const deadDragKg = Math.min(effectiveCapacityKg * 0.48, next.weightKg * 0.55 + 0.7);
     const targetTension = reeling
@@ -698,21 +845,59 @@ export function stepFightPhysics(
   if (!species) return fight;
 
   const next = { ...fight };
+  const style = next.behaviorStyle ?? getFishBehaviorStyle(species);
+  next.behaviorStyle = style;
   const effectiveCapacityKg = Math.min(rod.maxLoadKg, line.strengthKg);
   const dragForceKg = reel.dragPowerKg * next.dragSetting;
 
-  // Update fish burst/run behavior
+  // Species-specific burst / jump / deep-dive behavior
   next.fishRunTimer -= clampedDt;
   if (next.fishRunTimer <= 0) {
     const staminaFrac = next.fishStamina / Math.max(1, next.maxStamina);
-    next.fishRunning = staminaFrac > 0.14 && rng() < 0.35 + staminaFrac * 0.42;
-    next.fishRunTimer = next.fishRunning ? 0.9 + rng() * 1.4 : 1.1 + rng() * 1.7;
-    next.fishDirection = (rng() * 2 - 1) * (next.fishRunning ? 1 : 0.45);
+    if (style === 'acrobat_jumper') {
+      next.fishRunning = staminaFrac > 0.1 && rng() < 0.45 + staminaFrac * 0.4;
+      next.isJumping = next.fishRunning && next.distanceM > 3.2 && rng() < 0.55;
+      next.fishRunTimer = next.fishRunning ? 0.75 + rng() * 1.05 : 0.85 + rng() * 1.1;
+      next.fishDirection = (rng() * 2 - 1) * (next.fishRunning ? 1.0 : 0.55);
+      next.behaviorHint = next.isJumping
+        ? 'Свечка над водой! Держите натяжение!'
+        : next.fishRunning
+          ? 'Мощный боковой бросок!'
+          : 'Передышка — подматывайте!';
+    } else if (style === 'bottom_tank') {
+      next.fishRunning = staminaFrac > 0.14 && rng() < 0.42 + staminaFrac * 0.35;
+      next.isJumping = false;
+      next.fishRunTimer = next.fishRunning ? 1.45 + rng() * 1.65 : 1.15 + rng() * 1.5;
+      next.fishDirection = (rng() * 2 - 1) * 0.42;
+      next.behaviorHint = next.fishRunning
+        ? 'Давит ко дну — не перетяните леску!'
+        : 'Упёрлась у дна — выкачивайте!';
+    } else if (style === 'jerky_striker') {
+      next.fishRunning = staminaFrac > 0.12 && rng() < 0.48 + staminaFrac * 0.35;
+      next.isJumping = false;
+      next.fishRunTimer = 0.55 + rng() * 0.75;
+      next.fishDirection = (rng() * 2 - 1) * (next.fishRunning ? 0.92 : 0.45);
+      next.behaviorHint = next.fishRunning ? 'Резкие рывки и тряска головой!' : 'Подтягивайте плавно';
+    } else {
+      next.fishRunning = staminaFrac > 0.14 && rng() < 0.32 + staminaFrac * 0.38;
+      next.isJumping = false;
+      next.fishRunTimer = next.fishRunning ? 1.0 + rng() * 1.35 : 1.2 + rng() * 1.6;
+      next.fishDirection = (rng() * 2 - 1) * (next.fishRunning ? 0.85 : 0.35);
+      next.behaviorHint = next.fishRunning ? 'Уходит в сторону камышей!' : 'Идёт к берегу';
+    }
   }
 
-  // Fish pull force in kg
+  // Fish pull force in kg tailored by species archetype
   const staminaFactor = 0.35 + 0.65 * (next.fishStamina / Math.max(1, next.maxStamina));
-  const burstMultiplier = next.fishRunning ? 1.85 : 0.72;
+  const burstMultiplier = next.fishRunning
+    ? style === 'bottom_tank'
+      ? 1.98
+      : style === 'acrobat_jumper'
+        ? 1.88
+        : 1.75
+    : style === 'bottom_tank'
+      ? 0.88
+      : 0.7;
   const fishPullKg =
     next.weightKg * species.fightPower * staminaFactor * burstMultiplier * 0.72;
 
@@ -744,7 +929,6 @@ export function stepFightPhysics(
       const pullSpeed = Math.max(1.2, (1.8 + netPull * 0.45) * reel.retrieveSpeed);
       next.distanceM = Math.max(0, next.distanceM - pullSpeed * clampedDt);
     } else {
-      // Strong fish strips line against drag
       const stripSpeed = Math.min(4.2, Math.abs(netPull) * 0.45);
       next.distanceM = Math.min(next.initialDistanceM + 22, next.distanceM + stripSpeed * clampedDt);
     }
@@ -752,8 +936,29 @@ export function stepFightPhysics(
     next.distanceM = Math.min(next.initialDistanceM + 22, next.distanceM + 2.4 * clampedDt);
   }
 
-  // Check win/loss conditions
-  if (next.distanceM <= 1.2) {
+  // Landing Net staging for large fish (>= 1.8 kg or trophy/legendary)
+  const landingNet = getEquippedLandingNet(setup);
+  if (next.requiresLandingNet) {
+    if (next.distanceM <= landingNet.reachM) {
+      next.needsLandingNetNow = true;
+      next.distanceM = Math.max(1.85, next.distanceM);
+      next.behaviorHint = 'Крупная рыба у берега — берите в подсак!';
+      // Over-yanking a heavy fish at the bank without using the landing net risks hook pull
+      if (reeling && next.lineTension > 76) {
+        next.nettingRiskTimer = (next.nettingRiskTimer ?? 0) + clampedDt;
+        const safetyMargin = next.weightKg <= landingNet.maxSafeWeightKg ? 4.8 : 3.2;
+        if (next.nettingRiskTimer >= safetyMargin) {
+          next.status = 'escaped';
+          return next;
+        }
+      } else {
+        next.nettingRiskTimer = Math.max(0, (next.nettingRiskTimer ?? 0) - clampedDt * 1.2);
+      }
+    } else {
+      next.needsLandingNetNow = false;
+    }
+  } else if (next.distanceM <= 1.2) {
+    // Small/medium fish can be lifted onto the pier directly without landing net
     next.distanceM = 0;
     next.status = 'landed';
     return next;
@@ -769,9 +974,10 @@ export function stepFightPhysics(
     next.overTensionTimer = Math.max(0, next.overTensionTimer - clampedDt * 1.4);
   }
 
+  const slackLimit = style === 'acrobat_jumper' && next.isJumping ? 2.4 : 3.8;
   if (next.lineTension <= 7 && !reeling) {
     next.slackTimer += clampedDt;
-    if (next.slackTimer >= 3.8) {
+    if (next.slackTimer >= slackLimit) {
       next.status = 'escaped';
       return next;
     }
