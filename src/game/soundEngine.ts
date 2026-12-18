@@ -6,6 +6,7 @@ class ProceduralSoundEngine {
   private engineOsc: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
   private lastReelClickMs = 0;
+  private reelClickBuffer: AudioBuffer | null = null;
 
   private ensureContext(): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
@@ -114,25 +115,69 @@ class ProceduralSoundEngine {
     });
   }
 
-  public playReelTick(tension: number): void {
+  private getReelClickBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.reelClickBuffer && this.reelClickBuffer.sampleRate === ctx.sampleRate) {
+      return this.reelClickBuffer;
+    }
+    const len = Math.max(64, Math.floor(ctx.sampleRate * 0.016));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.pow(1 - i / len, 2.6);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    this.reelClickBuffer = buf;
+    return buf;
+  }
+
+  public playReelTick(tension: number, isFighting = false): void {
+    const clampedT = Math.max(0, Math.min(100, tension));
     const perfNow = performance.now();
-    const interval = Math.max(45, 130 - tension * 0.8);
+    // Gentle spacing: unhurried greased bearing turn when retrieving, crisper clutch pawl ticks under fish load
+    const interval = isFighting
+      ? Math.max(85, 195 - clampedT * 0.95)
+      : Math.max(135, 175 - clampedT * 0.5);
     if (perfNow - this.lastReelClickMs < interval) return;
     this.lastReelClickMs = perfNow;
 
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+
+    // 1. Soft dampened mechanical gear/pawl transient (zero harsh square-wave buzz)
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.getReelClickBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(
+      isFighting ? 1150 + clampedT * 6.5 : 880 + (Math.random() - 0.5) * 90,
+      now,
+    );
+    bp.Q.value = isFighting ? 3.2 : 2.2;
+    const nGain = ctx.createGain();
+    const clickVol = isFighting ? 0.018 + clampedT * 0.00018 : 0.014;
+    nGain.gain.setValueAtTime(clickVol, now);
+    nGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.015);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+
+    // 2. Warm low-mid rotor thump / soft clutch ping (sine/triangle, low volume)
     const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'square';
-    osc.frequency.setValueAtTime(750 + tension * 8 + (Math.random() - 0.5) * 90, now);
-    gain.gain.setValueAtTime(0.045, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+    const oGain = ctx.createGain();
+    osc.type = isFighting && clampedT >= 52 ? 'triangle' : 'sine';
+    const baseHz = isFighting
+      ? 290 + clampedT * 2.2 + (Math.random() - 0.5) * 28
+      : 195 + (Math.random() - 0.5) * 18;
+    osc.frequency.setValueAtTime(baseHz, now);
+    osc.frequency.exponentialRampToValueAtTime(baseHz * 0.68, now + 0.022);
+    oGain.gain.setValueAtTime(isFighting ? 0.024 : 0.015, now);
+    oGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.024);
+    osc.connect(oGain);
+    oGain.connect(ctx.destination);
     osc.start(now);
-    osc.stop(now + 0.03);
+    osc.stop(now + 0.026);
   }
 
   public playSplash(pan = 0): void {
@@ -160,6 +205,45 @@ class ProceduralSoundEngine {
     noise.connect(filter);
     filter.connect(gain);
     this.connectToOutput(ctx, gain, pan);
+    noise.start(now);
+  }
+
+  public playImpact(strength = 0.6): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const s = Math.max(0.25, Math.min(1.0, strength));
+
+    const osc = ctx.createOscillator();
+    const oGain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(115 + s * 35, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.22);
+    oGain.gain.setValueAtTime(0.18 * s, now);
+    oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(oGain);
+    oGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.25);
+
+    const len = Math.floor(ctx.sampleRate * 0.16);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 1.8);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(420, now);
+    bp.Q.value = 1.2;
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime(0.2 * s, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(ctx.destination);
     noise.start(now);
   }
 

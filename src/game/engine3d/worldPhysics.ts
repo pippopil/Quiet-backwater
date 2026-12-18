@@ -12,6 +12,7 @@ export interface CircleObstacle {
   x: number;
   z: number;
   radius: number;
+  obstacleKind?: 'tree' | 'rock' | 'log' | 'barrier';
 }
 
 export interface OrientedBoxObstacle {

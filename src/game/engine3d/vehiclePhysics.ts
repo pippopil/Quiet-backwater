@@ -1,4 +1,4 @@
-import type { TerrainType, VehicleClass, VehicleSpec } from '../types';
+import type { TerrainType, VehicleClass, VehicleDamageState, VehicleSpec } from '../types';
 import { OPEN_WORLD_BOUNDS, sampleOpenWorldSurface } from './openWorldMap';
 import type { CircleObstacle } from './worldPhysics';
 
@@ -36,6 +36,8 @@ export interface VehiclePhysicsState {
   activeHazardLabel: string | null;
   inPuddle: boolean;
   offRoad: boolean;
+  lastImpactStrength: number; // 0..1 impact severity on this step
+  lastImpactKind: 'tree' | 'rock' | 'log' | 'barrier' | 'ditch' | null;
 }
 
 export interface VehicleCapabilities {
@@ -276,6 +278,52 @@ export function driveTerrainHeightAt(
   return baseSurfaceY - hazardDrop;
 }
 
+export function createHealthyVehicleDamage(): VehicleDamageState {
+  return {
+    bodyIntegrity: 100,
+    flatTires: [false, false, false, false],
+    detachedBumper: false,
+    detachedMirror: false,
+    hoodDented: false,
+  };
+}
+
+export function calculateVehicleRepairCost(
+  damage: VehicleDamageState | undefined,
+  vehicleId: VehicleClass,
+): number {
+  if (!damage) return 0;
+  const missingIntegrity = Math.max(0, 100 - clamp(damage.bodyIntegrity ?? 100, 0, 100));
+  const flatCount = (damage.flatTires ?? [false, false, false, false]).filter(Boolean).length;
+  const raw =
+    missingIntegrity * 8 +
+    flatCount * 110 +
+    (damage.detachedBumper ? 160 : 0) +
+    (damage.detachedMirror ? 90 : 0) +
+    (damage.hoodDented ? 140 : 0);
+  if (raw <= 0) return 0;
+  const tierMult: Record<VehicleClass, number> = {
+    sedan: 1.0,
+    offroad: 1.45,
+    swamp_buggy: 2.1,
+    hovercraft: 2.6,
+  };
+  return Math.max(30, Math.round((raw * (tierMult[vehicleId] ?? 1.0)) / 10) * 10);
+}
+
+export function getVehicleDamageSummary(damage: VehicleDamageState | undefined): string[] {
+  if (!damage) return [];
+  const items: string[] = [];
+  const flatCount = (damage.flatTires ?? [false, false, false, false]).filter(Boolean).length;
+  if (flatCount > 0) {
+    items.push(flatCount === 1 ? 'Спущено 1 колесо' : `Спущено колёс: ${flatCount}`);
+  }
+  if (damage.hoodDented) items.push('Помяты капот / крылья');
+  if (damage.detachedBumper) items.push('Оторван / погнут бампер');
+  if (damage.detachedMirror) items.push('Сбито зеркало');
+  return items;
+}
+
 export function createInitialVehicleState(): VehiclePhysicsState {
   return {
     x: 0,
@@ -297,6 +345,8 @@ export function createInitialVehicleState(): VehiclePhysicsState {
     activeHazardLabel: null,
     inPuddle: false,
     offRoad: false,
+    lastImpactStrength: 0,
+    lastImpactKind: null,
   };
 }
 
@@ -304,7 +354,7 @@ export function createInitialVehicleState(): VehiclePhysicsState {
  * Pure 4-wheel suspension + open-world off-road driving & mud-bogging physics step.
  * - Full 360° steering & open-world off-road exploration (can drive around puddles/ditches!)
  * - Real 4-wheel terrain contact sampling -> natural pitch, roll, and spring heave
- * - Authentic getting-stuck physics when driving an under-capable vehicle into deep mud, ruts, ditches, or swamp!
+ * - Authentic getting-stuck physics + manual reverse/rocking recovery + impact damage penalties!
  */
 export function stepVehiclePhysics(
   state: VehiclePhysicsState,
@@ -315,10 +365,15 @@ export function stepVehiclePhysics(
   treeObstacles: readonly CircleObstacle[],
   dt: number,
   openWorld = false,
+  damage?: VehicleDamageState,
 ): VehiclePhysicsState {
   const clampedDt = Math.min(0.05, Math.max(0.001, dt));
   const caps = VEHICLE_CAPABILITIES[spec.id];
-  const next = { ...state };
+  const next: VehiclePhysicsState = {
+    ...state,
+    lastImpactStrength: 0,
+    lastImpactKind: null,
+  };
 
   // Inspect active road hazard under vehicle center
   let maxDepth = 0;
@@ -374,12 +429,22 @@ export function stepVehiclePhysics(
   const accelInput = input.throttle - input.brake;
   const tryingToMove = Math.abs(accelInput) > 0.08;
 
-  if (overmatched) {
-    // Low-clearance / 2WD vehicle sinks rapidly into deep mud, ruts, ditches, or swamp!
+  // Rocking out: ALL vehicles can work themselves free by reversing or rocking wheels left-right!
+  const rockingOut =
+    next.isStuck && (input.brake > 0.2 || (Math.abs(input.steer) > 0.25 && tryingToMove));
+  const backingOut = !next.isStuck && input.brake > 0.2 && next.speedMs <= 0.4;
+  if (overmatched && !rockingOut) {
+    // Low-clearance / 2WD vehicle sinks rapidly into deep mud, ruts, ditches, or swamp
+    // (reversing out sinks far slower so the driver can escape the hazard once unstuck)
     const sinkRate =
       (0.32 + clearanceDeficit * 2.4 + Math.max(0, totalSoftness - caps.mudGrip) * 0.95) *
-      (tryingToMove ? 1.35 : 0.65);
+      (tryingToMove ? 1.35 : 0.65) *
+      (backingOut ? 0.22 : 1.0);
     next.bogLevel = clamp(next.bogLevel + sinkRate * clampedDt, 0, 1);
+  } else if (rockingOut) {
+    // Reversing or sawing the wheel side-to-side breaks suction and lets tires bite out of mud!
+    const recoverRate = input.brake > 0.2 ? (Math.abs(input.steer) > 0.2 ? 0.85 : 0.65) : 0.46;
+    next.bogLevel = clamp(next.bogLevel - recoverRate * clampedDt, 0, 1);
   } else if (totalSoftness > caps.mudGrip * 0.85 && Math.abs(next.speedMs) < 2.2) {
     // Even capable vehicles slow down & bog slightly if crawling slowly in deep pits
     next.bogLevel = clamp(next.bogLevel + 0.12 * clampedDt, 0, 0.55);
@@ -389,38 +454,36 @@ export function stepVehiclePhysics(
     next.bogLevel = clamp(next.bogLevel - clearRate * clampedDt, 0, 1);
   }
 
-  // Allowing rocking free only if NOT deeply overmatched
+  // Always allow manual self-recovery (reversing / rocking) before calling the tow truck
   if (next.bogLevel >= 0.86) {
     next.isStuck = true;
-    next.canRockFree = !overmatched && terrainMatchesVehicle;
+    next.canRockFree = true;
     if (activeTerrain === 'swamp' && spec.id !== 'swamp_buggy' && spec.id !== 'hovercraft') {
-      next.stuckReason = `${spec.name} увяз в таёжной топи! Для болота нужен болотоход «Шерп» или СВП.`;
+      next.stuckReason = `${spec.name} увяз в таёжной топи! Жмите «ТОРМ.» (S) и крутите руль для раскачки или смените машину на болотоход.`;
     } else if (activeTerrain === 'ice_water' && !caps.isAmphibious) {
-      next.stuckReason = `${spec.name} провалился в полынью! Здесь пройдёт только катер на воздушной подушке.`;
+      next.stuckReason = `${spec.name} провалился в полынью! Сдавайте назад (S) с раскачкой рулём, иначе здесь пройдёт только СВП.`;
     } else if (activeKind === 'ditch') {
-      next.stuckReason = `${spec.name} сел на днище в глубоком рву! Нужен транспорт с высоким клиренсом (4×4 или болотоход).`;
+      next.stuckReason = `${spec.name} сел на днище в глубоком рву! Сдавайте назад (S) и крутите руль (A/D), чтобы выбраться.`;
     } else if (activeKind === 'puddle') {
-      next.stuckReason = `${spec.name} застрял в глубокой лесной луже! Вернитесь домой и пересядьте на внедорожник.`;
+      next.stuckReason = `${spec.name} увяз в глубокой лесной луже! Включите задний ход (S) в раскачку или вызовите эвакуатор.`;
     } else {
-      next.stuckReason = `${spec.name} увяз в разбитой грязевой колее и не смог доехать до водоёма!`;
+      next.stuckReason = `${spec.name} застрял в глубокой колее! Попробуйте выбраться задним ходом (S) в раскачку рулём.`;
     }
-  } else if (next.bogLevel < 0.42) {
+  } else if (next.isStuck && next.bogLevel < 0.55) {
+    next.isStuck = false;
+    next.bogLevel = 0.15;
+    next.stuckReason = null;
+    if (input.brake > 0.2) {
+      next.speedMs = Math.min(next.speedMs, -2.4);
+    }
+  } else if (next.bogLevel < 0.55) {
     next.isStuck = false;
     next.stuckReason = null;
   }
 
-  // Rocking out: if stuck but recoverable (capable vehicle), reversing slowly reduces bogLevel
-  if (next.isStuck && next.canRockFree && input.brake > 0.2) {
-    next.bogLevel = clamp(next.bogLevel - 0.55 * clampedDt, 0, 1);
-    if (next.bogLevel < 0.55) {
-      next.isStuck = false;
-      next.stuckReason = null;
-    }
-  }
-
   // Live hazard label for HUD feedback
   if (next.isStuck) {
-    next.activeHazardLabel = 'ЗАСТРЯЛ!';
+    next.activeHazardLabel = 'УВЯЗ! (S — назад)';
   } else if (activeKind === 'puddle') {
     next.activeHazardLabel = 'Глубокая лужа';
   } else if (activeKind === 'ditch') {
@@ -435,11 +498,19 @@ export function stepVehiclePhysics(
     next.activeHazardLabel = null;
   }
 
+  // Vehicle damage penalties (flat tires & body damage slow acceleration/top speed and pull steering)
+  const flatTires = damage?.flatTires ?? [false, false, false, false];
+  const flatCount = flatTires.filter(Boolean).length;
+  const flatLeft = (flatTires[0] ? 1 : 0) + (flatTires[2] ? 1 : 0);
+  const flatRight = (flatTires[1] ? 1 : 0) + (flatTires[3] ? 1 : 0);
+  const integrityFrac = clamp((damage?.bodyIntegrity ?? 100) / 100, 0, 1);
+  const damageSpeedMult = clamp(0.45 + 0.55 * integrityFrac - flatCount * 0.11, 0.35, 1.0);
+
   // Traction & natural acceleration / rolling resistance
-  const maxSpeedMs = spec.maxSpeedKmh / 3.6;
+  const maxSpeedMs = (spec.maxSpeedKmh / 3.6) * damageSpeedMult;
   const surfaceTraction = clamp(
     1.0 - Math.max(0, totalSoftness - caps.mudGrip * 0.55) * 0.95 - clearanceDeficit * 1.45,
-    0.12,
+    backingOut ? 0.32 : 0.12,
     1.0,
   );
   const bogBrake = 1 - next.bogLevel * 0.94;
@@ -448,20 +519,33 @@ export function stepVehiclePhysics(
   // Slope resistance from terrain pitch (climbing hills slows down, descending accelerates naturally)
   const slopeForce = -Math.sin(next.pitch) * 6.4;
 
+  // Hard bottoming-out impact in a deep ditch/rut at high speed damages suspension/hood/wheels
+  if (clearanceDeficit > 0.22 && Math.abs(next.speedMs) > 6.8 && !caps.isAmphibious) {
+    next.lastImpactStrength = clamp((Math.abs(next.speedMs) - 6.0) / 12 + clearanceDeficit * 0.5, 0.22, 0.75);
+    next.lastImpactKind = 'ditch';
+    next.speedMs *= 0.72;
+  }
+
   if (next.isStuck) {
-    next.speedMs *= Math.exp(-9.0 * clampedDt);
-    if (Math.abs(next.speedMs) < 0.05) next.speedMs = 0;
+    // Allow subtle rocking impulse while struggling to escape mud
+    if (rockingOut) {
+      const rockImpulse = input.brake > 0.2 ? -1.45 : Math.sin(next.bogLevel * 24) * 1.15;
+      next.speedMs = clamp(next.speedMs * 0.75 + rockImpulse * clampedDt * 6, -2.1, 1.4);
+    } else {
+      next.speedMs *= Math.exp(-9.0 * clampedDt);
+      if (Math.abs(next.speedMs) < 0.05) next.speedMs = 0;
+    }
     next.wheelSpin = tryingToMove ? clamp(next.wheelSpin + 3.2 * clampedDt, 0, 1) : next.wheelSpin * Math.exp(-5 * clampedDt);
   } else {
-    const driveAccel = accelInput * (spec.acceleration * 0.82) * effectiveGrip;
+    const driveAccel = accelInput * (spec.acceleration * 0.82) * effectiveGrip * damageSpeedMult;
     const mudDrag = (0.45 + totalSoftness * 1.35 + next.bogLevel * 3.8 + (isOffRoad ? 0.45 : 0)) *
-      (caps.isAmphibious ? 0.38 : 1.0);
+      (caps.isAmphibious ? 0.38 : backingOut ? 0.55 : 1.0);
     const aeroDrag = 0.018 * Math.abs(next.speedMs);
     const totalDrag = next.speedMs * (mudDrag + aeroDrag);
 
     next.speedMs += (driveAccel + slopeForce - totalDrag) * clampedDt;
     const maxAllowedSpeed = maxSpeedMs * clamp(effectiveGrip * 1.15, 0.14, 1.0);
-    next.speedMs = clamp(next.speedMs, -maxSpeedMs * 0.34 * effectiveGrip, maxAllowedSpeed);
+    next.speedMs = clamp(next.speedMs, -maxSpeedMs * 0.36 * effectiveGrip, maxAllowedSpeed);
 
     if (Math.abs(accelInput) < 0.05 && Math.abs(next.speedMs) < 0.25 && Math.abs(slopeForce) < 0.6) {
       next.speedMs = 0;
@@ -478,16 +562,17 @@ export function stepVehiclePhysics(
   const targetSteer = -input.steer * maxSteerRad;
   next.steerAngle += (targetSteer - next.steerAngle) * Math.min(1, clampedDt * 7.2);
 
-  if (Math.abs(next.speedMs) > 0.12 && !next.isStuck) {
+  if (Math.abs(next.speedMs) > 0.12 && (!next.isStuck || rockingOut)) {
     const wheelbase = spec.id === 'swamp_buggy' ? 2.65 : 2.95;
     const rawAngularVel = (next.speedMs / wheelbase) * Math.tan(next.steerAngle) * (0.62 + spec.handling * 0.24);
     const angularVel = clamp(rawAngularVel, -1.55, 1.55);
-    // Deep muddy ruts gently tug the steering wheel
+    // Deep muddy ruts & flat tires gently tug the steering wheel
     const rutPull =
       activeKind === 'rut' && !caps.isAmphibious
         ? Math.sin(next.z * 0.6) * 0.24 * (1 - caps.mudGrip)
         : 0;
-    next.heading += (angularVel + rutPull) * clampedDt;
+    const flatPull = !caps.isAmphibious ? (flatLeft - flatRight) * 0.16 * clamp(Math.abs(next.speedMs) / 8, 0, 1) : 0;
+    next.heading += (angularVel + rutPull + flatPull) * clampedDt;
   }
 
   const fwdX = -Math.sin(next.heading);
@@ -517,7 +602,7 @@ export function stepVehiclePhysics(
     candZ = Math.min(28, candZ);
   }
 
-  // Natural tree & boulder collisions in the open forest
+  // Natural tree, boulder, fallen log & barrier collisions in the open forest
   const vehRadius = spec.id === 'swamp_buggy' ? 1.55 : 1.3;
   for (let i = 0; i < treeObstacles.length; i++) {
     const obs = treeObstacles[i];
@@ -527,12 +612,26 @@ export function stepVehiclePhysics(
     const minDist = vehRadius + obs.radius;
     const distSq = dx * dx + dz * dz;
     if (distSq < minDist * minDist && distSq > 0.0001) {
+      const impactSpeed = Math.abs(next.speedMs);
+      if (impactSpeed > 3.2) {
+        const obsSeverity =
+          obs.obstacleKind === 'rock' || obs.obstacleKind === 'barrier'
+            ? 1.0
+            : obs.obstacleKind === 'log'
+              ? 0.85
+              : 0.72;
+        const strength = clamp((impactSpeed / 14) * obsSeverity, 0.22, 1.0);
+        if (strength > next.lastImpactStrength) {
+          next.lastImpactStrength = strength;
+          next.lastImpactKind = obs.obstacleKind ?? 'tree';
+        }
+      }
       const dist = Math.sqrt(distSq);
       const nx = dx / dist;
       const nz = dz / dist;
       candX = obs.x + nx * minDist;
       candZ = obs.z + nz * minDist;
-      next.speedMs *= 0.45;
+      next.speedMs *= -0.18;
     }
   }
 

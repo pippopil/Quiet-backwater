@@ -3,6 +3,27 @@ export type WeatherCondition = 'clear' | 'partly_cloudy' | 'overcast' | 'rain' |
 export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
 
 export type RigType = 'float' | 'feeder' | 'spinning';
+export type SpinningRetrieveStyle = 'steady' | 'jig' | 'twitch';
+export type FishTraitTag =
+  | 'peaceful'
+  | 'predator'
+  | 'bottom'
+  | 'surface_mid'
+  | 'fast_current'
+  | 'wary'
+  | 'trophy_heavy';
+
+export interface ItemFishSpecialization {
+  tags: FishTraitTag[];
+  targetSummary: string;
+  preferredSpeciesIds?: string[];
+  preferredLayers?: Array<'surface' | 'mid' | 'bottom'>;
+  preferredCurrents?: Array<'still' | 'moderate' | 'fast'>;
+  predatorAffinity?: 'predator' | 'peaceful';
+  stealthBonus?: number; // 0..0.35 reduction to effective line visibility
+  heavyFishBonus?: number; // 0..0.28 shock/overload damping for big fish
+}
+
 export type VehicleClass = 'sedan' | 'offroad' | 'swamp_buggy' | 'hovercraft';
 export type TerrainType = 'asphalt' | 'dirt' | 'mud' | 'swamp' | 'ice_water';
 
@@ -178,6 +199,7 @@ export interface RodItem {
   sensitivity: number; // 0.5 - 1.5
   price: number;
   description: string;
+  specialization?: ItemFishSpecialization;
 }
 
 export interface ReelItem {
@@ -187,6 +209,7 @@ export interface ReelItem {
   retrieveSpeed: number; // 0.8 - 2.2
   price: number;
   description: string;
+  specialization?: ItemFishSpecialization;
 }
 
 export interface LineItem {
@@ -196,6 +219,7 @@ export interface LineItem {
   visibility: number; // 0.1 (stealth fluorocarbon) - 0.5 (thick braid)
   price: number;
   description: string;
+  specialization?: ItemFishSpecialization;
 }
 
 export interface BaitItem {
@@ -206,6 +230,7 @@ export interface BaitItem {
   price: number;
   packSize: number;
   description: string;
+  specialization?: ItemFishSpecialization;
 }
 
 export interface KeepnetItem {
@@ -337,6 +362,9 @@ export interface ActiveFightState {
   requiresLandingNet?: boolean;
   needsLandingNetNow?: boolean;
   nettingRiskTimer?: number;
+  overloadWarning?: 'near_limit' | 'overloaded';
+  weakestGearLabel?: string;
+  overloadRatio?: number;
   status: 'active' | 'landed' | 'snapped' | 'escaped';
 }
 
@@ -366,6 +394,14 @@ export interface DrivingDestination {
   jobId?: string;
 }
 
+export interface VehicleDamageState {
+  bodyIntegrity: number; // 0..100
+  flatTires: [boolean, boolean, boolean, boolean]; // [FL, FR, RL, RR]
+  detachedBumper: boolean;
+  detachedMirror: boolean;
+  hoodDented: boolean;
+}
+
 export interface PlayerSaveState {
   money: number;
   xp: number;
@@ -379,6 +415,7 @@ export interface PlayerSaveState {
   ownedLandingNetIds?: string[];
   ownedVehicleIds: VehicleClass[];
   selectedVehicleId: VehicleClass;
+  vehicleDamage?: Partial<Record<VehicleClass, VehicleDamageState>>;
   baitInventory: Record<string, number>;
   ingredientInventory: Record<string, number>;
   groundbaitBatches: GroundbaitBatch[];
@@ -394,4 +431,5 @@ export interface PlayerSaveState {
   shiftsCompleted: number;
   cameraMode: CameraMode;
   hardcoreMode: boolean;
+  touchSensitivity: number;
 }

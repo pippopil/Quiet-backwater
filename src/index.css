@@ -115,6 +115,14 @@
   .hud-compact-navstrip {
     padding: 3px 6px !important;
   }
+  .hud-compact-rig-strip {
+    padding: 4px 8px !important;
+    gap: 4px !important;
+  }
+  .hud-compact-depth-window {
+    width: 136px !important;
+    padding: 5px 8px !important;
+  }
 }
 
 @media (max-height: 410px) {

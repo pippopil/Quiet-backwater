@@ -17,6 +17,7 @@ export function createInitialSaveState(): PlayerSaveState {
     ownedLandingNetIds: ['lnet_starter'],
     ownedVehicleIds: ['sedan'],
     selectedVehicleId: 'sedan',
+    vehicleDamage: {},
     baitInventory: {
       bread: 25,
       worm: 18,
@@ -70,6 +71,7 @@ export function createInitialSaveState(): PlayerSaveState {
     shiftsCompleted: 0,
     cameraMode: 'first_person',
     hardcoreMode: false,
+    touchSensitivity: 0.65,
   };
 }
 
@@ -84,6 +86,10 @@ export function loadSaveState(): PlayerSaveState {
       ...initial,
       ...parsed,
       hardcoreMode: Boolean(parsed.hardcoreMode),
+      touchSensitivity:
+        typeof parsed.touchSensitivity === 'number' && Number.isFinite(parsed.touchSensitivity)
+          ? Math.min(1.6, Math.max(0.25, parsed.touchSensitivity))
+          : initial.touchSensitivity,
       baitInventory: { ...initial.baitInventory, ...(parsed.baitInventory ?? {}) },
       ingredientInventory: { ...initial.ingredientInventory, ...(parsed.ingredientInventory ?? {}) },
       equipped: { ...initial.equipped, ...(parsed.equipped ?? {}) },
@@ -127,6 +133,7 @@ export function loadSaveState(): PlayerSaveState {
         Array.isArray(parsed.ownedVehicleIds) && parsed.ownedVehicleIds.length > 0
           ? parsed.ownedVehicleIds
           : initial.ownedVehicleIds,
+      vehicleDamage: parsed.vehicleDamage && typeof parsed.vehicleDamage === 'object' ? parsed.vehicleDamage : {},
     };
   } catch {
     return initial;

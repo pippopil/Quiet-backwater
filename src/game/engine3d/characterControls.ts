@@ -1,7 +1,7 @@
 export const MIN_LOOK_PITCH = -0.55; // ~ -31.5 deg (looking down toward pier/water)
 export const MAX_LOOK_PITCH = 0.65; // ~ +37.2 deg (looking up at trees/mountains/sky)
-export const YAW_TURN_SPEED = 2.15; // rad/s at full joystick deflection
-export const PITCH_TURN_SPEED = 1.45; // rad/s at full joystick deflection
+export const YAW_TURN_SPEED = 1.55; // rad/s at full joystick deflection
+export const PITCH_TURN_SPEED = 1.05; // rad/s at full joystick deflection
 
 export interface JoystickOutput {
   x: number; // -1..1 (right positive)
@@ -40,7 +40,7 @@ export function computeJoystickVector(
   dx: number,
   dy: number,
   maxRadius: number,
-  deadzone = 0.08,
+  deadzone = 0.12,
 ): JoystickOutput {
   if (maxRadius <= 0) {
     return { x: 0, y: 0, knobX: 0, knobY: 0, active: false };
@@ -62,9 +62,9 @@ export function computeJoystickVector(
     return { x: 0, y: 0, knobX, knobY, active: false };
   }
 
-  // Smooth rescaled nonlinear curve: precise micro-aiming near center, crisp 360° turn at edge
+  // Smooth rescaled nonlinear curve: very gentle micro-aiming near center, steady turn at rim
   const rescaled = (rawNorm - deadzone) / (1 - deadzone);
-  const curved = Math.pow(rescaled, 1.3);
+  const curved = Math.pow(rescaled, 1.75);
 
   return {
     x: clamp(ux * curved, -1, 1),
@@ -109,11 +109,13 @@ export function stepCharacterOrientation(
   lookX: number,
   lookY: number,
   dt: number,
+  sensitivity = 1.0,
 ): CharacterOrientation {
   const safeDt = Math.max(0, Math.min(0.05, dt));
-  const nextYaw = wrapAngleTwoPi(yaw - lookX * YAW_TURN_SPEED * safeDt);
+  const safeSens = clamp(sensitivity, 0.2, 2.0);
+  const nextYaw = wrapAngleTwoPi(yaw - lookX * YAW_TURN_SPEED * safeSens * safeDt);
   const nextPitch = clamp(
-    pitch + lookY * PITCH_TURN_SPEED * safeDt,
+    pitch + lookY * PITCH_TURN_SPEED * safeSens * safeDt,
     MIN_LOOK_PITCH,
     MAX_LOOK_PITCH,
   );

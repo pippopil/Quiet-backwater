@@ -22,6 +22,7 @@ import {
   evaluateKeepnetCapacity,
   formatTimeHours,
 } from '../game/fishingEngine';
+import { calculateVehicleRepairCost } from '../game/engine3d/vehiclePhysics';
 import type { CameraMode, PlayerSaveState, WaterBody } from '../game/types';
 import { QuickTackleDrawer, type TackleConfirmPayload } from './FishingHud';
 import { LookJoystick, MovementDpad } from './TouchControls';
@@ -41,6 +42,7 @@ interface HomeHudProps {
   onDriveToCurrentWater: () => void;
   onConfirmTackle: (payload: TackleConfirmPayload) => void;
   onToggleHardcore: () => void;
+  onChangeTouchSensitivity?: (val: number) => void;
   onAdvanceTime: () => void;
   onMoveInput: (x: number, y: number) => void;
   onLookInput: (lookX: number, lookY: number) => void;
@@ -61,6 +63,7 @@ export function HomeHud({
   onDriveToCurrentWater,
   onConfirmTackle,
   onToggleHardcore,
+  onChangeTouchSensitivity,
   onAdvanceTime,
   onMoveInput,
   onLookInput,
@@ -72,6 +75,8 @@ export function HomeHud({
   const bait = BAIT_BY_ID[save.equipped.baitId];
   const keepnetCap = evaluateKeepnetCapacity(save);
   const vehicleFitsWater = canVehicleAccessWater(save.selectedVehicleId, currentWater);
+  const activeDamage = save.vehicleDamage?.[save.selectedVehicleId];
+  const repairCost = calculateVehicleRepairCost(activeDamage, save.selectedVehicleId);
 
   return (
     <div
@@ -118,6 +123,16 @@ export function HomeHud({
               <span className="text-[#87d1a5] font-mono-num">
                 · В садке {keepnetCap.currentCount} шт.
               </span>
+            )}
+            {repairCost > 0 && (
+              <button
+                type="button"
+                data-testid="home-repair-alert"
+                onClick={() => onOpenHub('shop')}
+                className="text-[#ff9c7a] hover:text-[#ffd2bd] font-mono-num font-semibold cursor-pointer"
+              >
+                · Ремонт авто: {repairCost.toLocaleString('ru-RU')} ₽
+              </button>
             )}
           </div>
         </div>
@@ -192,6 +207,7 @@ export function HomeHud({
               onClose={() => setTackleOpen(false)}
               onOpenCraft={() => onOpenHub('craft')}
               onToggleHardcore={onToggleHardcore}
+              onChangeTouchSensitivity={onChangeTouchSensitivity}
             />
           )}
 

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { VEHICLE_BY_ID } from '../data/catalog';
-import type { VehicleClass } from '../types';
+import type { VehicleClass, VehicleDamageState } from '../types';
 import type { TextureBundle } from './textures';
 
 export interface VehicleRig {
@@ -9,12 +9,18 @@ export interface VehicleRig {
   wheels: THREE.Object3D[];
   wheelKnuckles: THREE.Object3D[];
   wheelRestY: number[];
+  wheelFlatDrop: number[];
+  damageTilt: { dropY: number; pitch: number; roll: number };
   rudders: THREE.Object3D[];
   propeller: THREE.Object3D | null;
   steeringWheel: THREE.Object3D;
   cockpitCameraPos: THREE.Vector3;
   setNightLights: (nightFactor: number) => void;
   setBraking?: (braking: boolean) => void;
+  setDriverSeated: (seated: boolean) => void;
+  setFirstPersonDriverHidden: (hidden: boolean) => void;
+  setDriverSteer: (steerNorm: number) => void;
+  applyDamageVisuals: (damage: VehicleDamageState) => void;
 }
 
 type VehicleTexSubset = Pick<
@@ -299,6 +305,12 @@ function addFramedGreenhouse(
  * full dashboard with glovebox, air vents, radio/HVAC dials, illuminated gauge binnacle,
  * column stalks, steering wheel, sun visors, contoured bucket seats & rear bench!
  */
+interface CockpitDriverController {
+  setDriverSeated: (seated: boolean) => void;
+  setFirstPersonDriverHidden: (hidden: boolean) => void;
+  setDriverSteer: (steerNorm: number) => void;
+}
+
 function addDetailedCockpit(
   parent: THREE.Object3D,
   opts: {
@@ -319,7 +331,7 @@ function addDetailedCockpit(
     chromeMat: THREE.Material;
     steeringWheel: THREE.Object3D;
   },
-): void {
+): CockpitDriverController {
   const {
     floorY,
     seatZ,
@@ -541,6 +553,114 @@ function addDetailedCockpit(
     visor.rotation.x = 0.05;
     parent.add(visor);
   });
+
+  // 10. Seated 3D Driver Character (visible in 3rd-person, arms & gloves visible on steering wheel in 1st-person)
+  const driverGroup = new THREE.Group();
+  const driverLegsGroup = new THREE.Group();
+  const driverTorsoGroup = new THREE.Group();
+  const driverArmsGroup = new THREE.Group();
+  const driverHeadGroup = new THREE.Group();
+
+  const jacketMat = new THREE.MeshStandardMaterial({ color: 0x3b5239, roughness: 0.86, metalness: 0.04 });
+  const vestMat = new THREE.MeshStandardMaterial({ color: 0x5c472f, roughness: 0.88 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x262e36, roughness: 0.9 });
+  const bootMat = new THREE.MeshStandardMaterial({ color: 0x181a1b, roughness: 0.72 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a886, roughness: 0.65 });
+  const gloveMat = new THREE.MeshStandardMaterial({ color: 0x241d18, roughness: 0.82 });
+  const capMat = new THREE.MeshStandardMaterial({ color: 0x2f4332, roughness: 0.88 });
+
+  const driverX = seatSpreadX;
+  // Thighs seated on cushion + calves angled toward pedal box
+  [-0.095, 0.095].forEach((lx) => {
+    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.24, 4, 8), pantsMat);
+    thigh.rotation.x = Math.PI / 2 - 0.14;
+    thigh.position.set(driverX + lx, floorY + 0.15, seatZ + 0.16);
+    const calf = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.25, 4, 8), pantsMat);
+    calf.rotation.x = 0.28;
+    calf.position.set(driverX + lx, floorY + 0.13, dashZ - 0.2);
+    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.06, 0.16), bootMat);
+    boot.position.set(driverX + lx, floorY + 0.045, dashZ - 0.12);
+    driverLegsGroup.add(thigh, calf, boot);
+  });
+
+  // Jacket torso + fishing vest leaning softly against seat backrest
+  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.11, 0.21), pantsMat);
+  pelvis.position.set(driverX, floorY + 0.15, seatZ - 0.04);
+  const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.145, 0.25, 5, 10), jacketMat);
+  chest.scale.set(1.16, 1.0, 0.72);
+  chest.rotation.x = -0.16;
+  chest.position.set(driverX, floorY + 0.38, seatZ - 0.11);
+  const vest = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.28, 0.19), vestMat);
+  vest.rotation.x = -0.16;
+  vest.position.set(driverX, floorY + 0.38, seatZ - 0.105);
+  driverTorsoGroup.add(pelvis, chest, vest);
+
+  // Arms reaching forward to grip steering wheel rim at (driverX, dashY + 0.075, dashZ - 0.27)
+  const wheelY = dashY + 0.075;
+  const wheelZ = dashZ - 0.27;
+  const shoulderY = floorY + 0.51;
+  const shoulderZ = seatZ - 0.12;
+  driverArmsGroup.position.set(driverX, wheelY, wheelZ);
+
+  [-1, 1].forEach((side) => {
+    const shPos = new THREE.Vector3(side * 0.175, shoulderY - wheelY, shoulderZ - wheelZ);
+    const elbowPos = new THREE.Vector3(side * 0.2, -0.12, -0.18);
+    const handPos = new THREE.Vector3(side * 0.135, 0.015, -0.02);
+
+    const upperArm = createStrutBetween(
+      [shPos.x, shPos.y, shPos.z],
+      [elbowPos.x, elbowPos.y, elbowPos.z],
+      0.075,
+      0.075,
+      jacketMat,
+    );
+    const forearm = createStrutBetween(
+      [elbowPos.x, elbowPos.y, elbowPos.z],
+      [handPos.x, handPos.y, handPos.z],
+      0.062,
+      0.062,
+      jacketMat,
+    );
+    const glove = new THREE.Mesh(new THREE.SphereGeometry(0.038, 8, 8), gloveMat);
+    glove.scale.set(0.95, 0.85, 1.15);
+    glove.position.copy(handPos);
+    driverArmsGroup.add(upperArm, forearm, glove);
+  });
+
+  // Neck, face/head & peaked cap seated slightly behind camera Z so cockpit camera stays crystal-clear
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.055, 0.09, 8), skinMat);
+  neck.position.set(driverX, floorY + 0.58, seatZ - 0.14);
+  const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.105, 12, 10), skinMat);
+  cranium.scale.set(0.92, 1.08, 1.0);
+  cranium.position.set(driverX, floorY + 0.69, seatZ - 0.13);
+  const capCrown = new THREE.Mesh(new THREE.SphereGeometry(0.112, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56), capMat);
+  capCrown.position.set(driverX, floorY + 0.705, seatZ - 0.135);
+  const capBrim = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.016, 0.11), capMat);
+  capBrim.position.set(driverX, floorY + 0.72, seatZ - 0.035);
+  capBrim.rotation.x = 0.15;
+  driverHeadGroup.add(neck, cranium, capCrown, capBrim);
+
+  driverGroup.add(driverLegsGroup, driverTorsoGroup, driverArmsGroup, driverHeadGroup);
+  driverGroup.visible = false;
+  parent.add(driverGroup);
+
+  return {
+    setDriverSeated: (seated: boolean) => {
+      driverGroup.visible = seated;
+    },
+    setFirstPersonDriverHidden: (hidden: boolean) => {
+      driverHeadGroup.visible = !hidden;
+      driverTorsoGroup.visible = !hidden;
+      driverLegsGroup.visible = !hidden;
+      // Keep gloved hands gripping the steering wheel visible even in 1st-person cockpit!
+      driverArmsGroup.visible = true;
+    },
+    setDriverSteer: (steerNorm: number) => {
+      const s = THREE.MathUtils.clamp(steerNorm, -1, 1);
+      driverArmsGroup.rotation.z = s * 0.24;
+      driverArmsGroup.rotation.y = s * 0.08;
+    },
+  };
 }
 
 /**
@@ -901,9 +1021,16 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
   const wheels: THREE.Object3D[] = [];
   const wheelKnuckles: THREE.Object3D[] = [];
   const wheelRestY: number[] = [];
+  const wheelFlatDrop: number[] = [];
+  const damageTilt = { dropY: 0, pitch: 0, roll: 0 };
   const rudders: THREE.Object3D[] = [];
   let propeller: THREE.Object3D | null = null;
   let cockpitCameraPos = new THREE.Vector3(0.36, 1.32, 0.14);
+  let hoodGroup: THREE.Group | null = null;
+  let frontBumperGroup: THREE.Group | null = null;
+  let leftMirrorGroup: THREE.Group | null = null;
+  let cockpitDriver: CockpitDriverController | null = null;
+  const baseBodyRoughness = vehicleClass === 'sedan' ? 0.2 : vehicleClass === 'hovercraft' ? 0.26 : 0.34;
 
   // Detailed 3-spoke automotive steering wheel
   const steeringWheel = new THREE.Group();
@@ -936,6 +1063,7 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
     root.add(knuckle);
     wheelKnuckles.push(knuckle);
     wheelRestY.push(y);
+    wheelFlatDrop.push(0);
     wheels.push(spin);
   };
 
@@ -997,13 +1125,19 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
     cowlShelf.position.set(0, 0.94, 0.84);
     chassis.add(cowlShelf);
 
-    // Subtle raised hood center crease + dark cowl vent grille at windshield base
-    const hoodCrease = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.03, 1.05), bodyMat);
-    hoodCrease.position.set(0, 0.935, 1.48);
+    // Subtle raised hood panel + crease pivoted at cowl so damage dents/pops the hood visibly
+    hoodGroup = new THREE.Group();
+    hoodGroup.position.set(0, 0.96, 0.92);
+    const hoodCrease = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.032, 1.05), bodyMat);
+    hoodCrease.position.set(0, -0.025, 0.56);
     hoodCrease.rotation.x = 0.11;
+    const hoodPanel = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.024, 1.12), bodyMat);
+    hoodPanel.position.set(0, -0.04, 0.58);
+    hoodPanel.rotation.x = 0.11;
+    hoodGroup.add(hoodCrease, hoodPanel);
     const cowlVent = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.025, 0.14), darkTrimMat);
     cowlVent.position.set(0, 0.975, 0.96);
-    chassis.add(hoodCrease, cowlVent);
+    chassis.add(hoodGroup, cowlVent);
 
     // Underbody chassis floor, front/rear axle beams & muffler canister
     const underPan = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.16, 4.05), darkTrimMat);
@@ -1059,14 +1193,20 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
         chassis.add(handle);
       });
 
-      // Side mirror with reflective glass
+      // Side mirror with reflective glass (left mirror group can snap off on heavy impacts)
       const arm = createStrutBetween([side * 0.82, 0.97, 0.72], [side * 0.98, 1.03, 0.68], 0.024, 0.03, darkTrimMat);
       const mHousing = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 0.08), darkTrimMat);
       mHousing.position.set(side * 1.02, 1.04, 0.66);
       const mGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.13, 0.078), chromeMat);
       mGlass.rotation.y = Math.PI;
       mGlass.position.set(side * 1.02, 1.04, 0.618);
-      chassis.add(arm, mHousing, mGlass);
+      if (side === -1) {
+        leftMirrorGroup = new THREE.Group();
+        leftMirrorGroup.add(arm, mHousing, mGlass);
+        chassis.add(leftMirrorGroup);
+      } else {
+        chassis.add(arm, mHousing, mGlass);
+      }
 
       addWheelArchAndLiner(chassis, side as -1 | 1, 0.88, 0.37, 1.36, 0.405, 0.036, darkTrimMat, darkTrimMat);
       addWheelArchAndLiner(chassis, side as -1 | 1, 0.88, 0.37, -1.36, 0.405, 0.036, darkTrimMat, darkTrimMat);
@@ -1086,26 +1226,29 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
     emblem.position.set(0, 0.68, 2.29);
     chassis.add(grilleHousing, grilleFace, emblem);
 
-    // Contoured front & rear steel/rubber impact bumpers with black rubber end-caps
+    // Contoured front & rear steel/rubber impact bumpers (front bumper bends/detaches on crashes)
+    frontBumperGroup = new THREE.Group();
     const fBumper = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.12, 0.12), darkTrimMat);
     fBumper.position.set(0, 0.42, 2.27);
     const fBumperChrome = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.035, 0.13), chromeMat);
     fBumperChrome.position.set(0, 0.42, 2.275);
+    const fPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.105), plateMat);
+    fPlate.position.set(0, 0.42, 2.345);
+    frontBumperGroup.add(fBumper, fBumperChrome, fPlate);
+
     const rBumper = fBumper.clone();
     rBumper.position.set(0, 0.42, -2.28);
     const rBumperChrome = fBumperChrome.clone();
     rBumperChrome.position.set(0, 0.42, -2.285);
-    chassis.add(fBumper, fBumperChrome, rBumper, rBumperChrome);
+    chassis.add(frontBumperGroup, rBumper, rBumperChrome);
 
-    // Crisp Russian license plates front & rear
-    const fPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.105), plateMat);
-    fPlate.position.set(0, 0.42, 2.345);
+    // Crisp Russian license plate rear
     const rPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.105), plateMat);
     rPlate.rotation.y = Math.PI;
     rPlate.position.set(0, 0.64, -2.295);
     const rearTrunkTrim = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.04, 0.03), chromeMat);
     rearTrunkTrim.position.set(0, 0.82, -2.285);
-    chassis.add(fPlate, rPlate, rearTrunkTrim);
+    chassis.add(rPlate, rearTrunkTrim);
 
     [-0.66, 0.66].forEach((hx) => {
       // Rectangular chrome-framed fluted headlamp + amber corner turn signal
@@ -1137,7 +1280,7 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
     rightBeam.position.set(0.66, 0.66, 7.2);
 
     // 4. Detailed Hollow Cockpit Interior with Floor Mats, Pedals, Door Cards, Gauges, Shifter, Handbrake & Rear Bench
-    addDetailedCockpit(chassis, {
+    cockpitDriver = addDetailedCockpit(chassis, {
       floorY: 0.48,
       seatZ: -0.08,
       seatSpreadX: 0.36,
@@ -1224,9 +1367,15 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
     rearAxle.position.set(0, 0.48, -1.36);
     const diffBall = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), darkTrimMat);
     diffBall.position.set(0.12, 0.48, -1.36);
+    hoodGroup = new THREE.Group();
+    hoodGroup.position.set(0, 1.28, 0.92);
     const hoodIntake = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.04, 0.36), darkTrimMat);
-    hoodIntake.position.set(0, 1.29, 1.28);
-    chassis.add(chassisFrame, skidPlate, rearAxle, diffBall, hoodIntake);
+    hoodIntake.position.set(0, 0.01, 0.36);
+    const suvHoodPlate = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.024, 1.05), bodyMat);
+    suvHoodPlate.position.set(0, -0.02, 0.56);
+    suvHoodPlate.rotation.x = 0.09;
+    hoodGroup.add(hoodIntake, suvHoodPlate);
+    chassis.add(chassisFrame, skidPlate, rearAxle, diffBall, hoodGroup);
 
     // 2. Framed Expedition Greenhouse Cabin (sloped windshield, B/C/D pillars, flush steel roof, wipers)
     addFramedGreenhouse(chassis, {
@@ -1263,10 +1412,17 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
       mBody.position.set(side * 1.09, 1.4, 0.63);
       const mudflap = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.03), darkTrimMat);
       mudflap.position.set(side * 0.94, 0.34, -1.86);
-      chassis.add(step, handle, arm, mBody, mudflap);
+      if (side === -1) {
+        leftMirrorGroup = new THREE.Group();
+        leftMirrorGroup.add(arm, mBody);
+        chassis.add(step, handle, leftMirrorGroup, mudflap);
+      } else {
+        chassis.add(step, handle, arm, mBody, mudflap);
+      }
     });
 
     // 3. Heavy Steel Winch Bumper, Bullbar, Recovery Shackles, Slatted Grille, Round Lamps & Eyebrow Blinkers
+    frontBumperGroup = new THREE.Group();
     const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.16, 0.18), darkTrimMat);
     frontBumper.position.set(0, 0.62, 2.21);
     const bullBar = createTubeFromPoints(
@@ -1285,20 +1441,22 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
     const winchDrum = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.38, 12), chromeMat);
     winchDrum.rotation.z = Math.PI / 2;
     winchDrum.position.set(0, 0.74, 2.24);
+    const fPlate4x4 = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.105), plateMat);
+    fPlate4x4.position.set(0, 0.62, 2.305);
+    frontBumperGroup.add(frontBumper, bullBar, winchDrum, fPlate4x4);
+
     const grilleFrame = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.32, 0.05), darkTrimMat);
     grilleFrame.position.set(0, 0.98, 2.18);
     const grilleFace = new THREE.Mesh(new THREE.PlaneGeometry(0.96, 0.28), grilleMat);
     grilleFace.position.set(0, 0.98, 2.21);
-    chassis.add(frontBumper, bullBar, winchDrum, grilleFrame, grilleFace);
+    chassis.add(frontBumperGroup, grilleFrame, grilleFace);
 
-    const fPlate4x4 = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.105), plateMat);
-    fPlate4x4.position.set(0, 0.62, 2.305);
     const rBumper4x4 = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.16, 0.16), darkTrimMat);
     rBumper4x4.position.set(0, 0.64, -2.21);
     const rPlate4x4 = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.105), plateMat);
     rPlate4x4.rotation.y = Math.PI;
     rPlate4x4.position.set(-0.56, 0.92, -2.2);
-    chassis.add(fPlate4x4, rBumper4x4, rPlate4x4);
+    chassis.add(rBumper4x4, rPlate4x4);
 
     [-0.68, 0.68].forEach((hx) => {
       // Iconic round headlamps + fender-top amber eyebrow pods
@@ -1387,7 +1545,7 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
     leftBeam.position.set(-0.68, 0.96, 7.2);
     rightBeam.position.set(0.68, 0.96, 7.2);
 
-    addDetailedCockpit(chassis, {
+    cockpitDriver = addDetailedCockpit(chassis, {
       floorY: 0.72,
       seatZ: -0.1,
       seatSpreadX: 0.42,
@@ -1589,7 +1747,7 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
     leftBeam.position.set(-0.65, 2.15, 6.8);
     rightBeam.position.set(0.65, 2.15, 6.8);
 
-    addDetailedCockpit(chassis, {
+    cockpitDriver = addDetailedCockpit(chassis, {
       floorY: 1.32,
       seatZ: 0.64,
       seatSpreadX: 0.44,
@@ -1812,7 +1970,7 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
     leftBeam.position.set(-0.68, 0.98, 7.2);
     rightBeam.position.set(0.68, 0.98, 7.2);
 
-    addDetailedCockpit(chassis, {
+    cockpitDriver = addDetailedCockpit(chassis, {
       floorY: 0.76,
       seatZ: 0.55,
       seatSpreadX: 0.42,
@@ -1856,6 +2014,71 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
       applyLightState();
     }
   };
+  const setDriverSeated = (seated: boolean) => {
+    cockpitDriver?.setDriverSeated(seated);
+  };
+  const setFirstPersonDriverHidden = (hidden: boolean) => {
+    cockpitDriver?.setFirstPersonDriverHidden(hidden);
+  };
+  const setDriverSteer = (steerNorm: number) => {
+    cockpitDriver?.setDriverSteer(steerNorm);
+  };
+  const applyDamageVisuals = (damage: VehicleDamageState) => {
+    const integrity = THREE.MathUtils.clamp(damage.bodyIntegrity ?? 100, 0, 100);
+    bodyMat.roughness = THREE.MathUtils.clamp(baseBodyRoughness + ((100 - integrity) / 100) * 0.42, 0.2, 0.78);
+
+    const flats = damage.flatTires ?? [false, false, false, false];
+    let flatCount = 0;
+    let leftFlats = 0;
+    let rightFlats = 0;
+    let frontFlats = 0;
+    let rearFlats = 0;
+    for (let i = 0; i < wheels.length; i++) {
+      const isFlat = Boolean(flats[i]);
+      if (isFlat) {
+        flatCount++;
+        if (i === 0 || i === 2) leftFlats++;
+        if (i === 1 || i === 3) rightFlats++;
+        if (i < 2) frontFlats++;
+        else rearFlats++;
+        wheels[i].scale.set(1.06, 0.72, 1.06);
+        wheelFlatDrop[i] = 0.09;
+      } else {
+        wheels[i].scale.set(1, 1, 1);
+        wheelFlatDrop[i] = 0;
+      }
+    }
+    damageTilt.dropY = -flatCount * 0.026 - ((100 - integrity) / 100) * 0.02;
+    damageTilt.roll = (leftFlats - rightFlats) * 0.048 + (damage.hoodDented ? 0.015 : 0);
+    damageTilt.pitch = (rearFlats - frontFlats) * 0.032;
+
+    if (hoodGroup) {
+      if (damage.hoodDented) {
+        hoodGroup.rotation.x = -0.14;
+        hoodGroup.rotation.z = 0.03;
+        hoodGroup.position.y = (vehicleClass === 'offroad' ? 1.28 : 0.96) + 0.035;
+      } else {
+        hoodGroup.rotation.set(0, 0, 0);
+        hoodGroup.position.y = vehicleClass === 'offroad' ? 1.28 : 0.96;
+      }
+    }
+    if (frontBumperGroup) {
+      if (damage.detachedBumper) {
+        frontBumperGroup.visible = integrity > 55;
+        frontBumperGroup.rotation.z = 0.22;
+        frontBumperGroup.rotation.x = 0.16;
+        frontBumperGroup.position.y = -0.12;
+      } else {
+        frontBumperGroup.visible = true;
+        frontBumperGroup.rotation.set(0, 0, 0);
+        frontBumperGroup.position.y = 0;
+      }
+    }
+    if (leftMirrorGroup) {
+      leftMirrorGroup.visible = !damage.detachedMirror;
+    }
+  };
+
   setNightLights(0);
 
   return {
@@ -1864,11 +2087,17 @@ export function createVehicleRig(vehicleClass: VehicleClass, tex: VehicleTexSubs
     wheels,
     wheelKnuckles,
     wheelRestY,
+    wheelFlatDrop,
+    damageTilt,
     rudders,
     propeller,
     steeringWheel,
     cockpitCameraPos,
     setNightLights,
     setBraking,
+    setDriverSeated,
+    setFirstPersonDriverHidden,
+    setDriverSteer,
+    applyDamageVisuals,
   };
 }

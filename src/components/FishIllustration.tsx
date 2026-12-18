@@ -1,9 +1,33 @@
 import { useEffect, useRef, useState } from 'react';
+import fishPhotoArcticChar from '../assets/fish/arctic_char.jpg';
+import fishPhotoAsp from '../assets/fish/asp.jpg';
+import fishPhotoBream from '../assets/fish/bream.jpg';
+import fishPhotoBurbot from '../assets/fish/burbot.jpg';
+import fishPhotoCarp from '../assets/fish/carp.jpg';
+import fishPhotoChub from '../assets/fish/chub.jpg';
+import fishPhotoDace from '../assets/fish/dace.jpg';
+import fishPhotoGrayling from '../assets/fish/grayling.jpg';
+import fishPhotoIde from '../assets/fish/ide.jpg';
+import fishPhotoRareBeluga from '../assets/fish/rare_beluga.jpg';
+import fishPhotoRareBersh from '../assets/fish/rare_bersh_ghost.jpg';
+import fishPhotoRareGoldenKoi from '../assets/fish/rare_golden_koi.jpg';
+import fishPhotoRareOnegaSalmon from '../assets/fish/rare_onega_salmon.jpg';
+import fishPhotoRarePeatEel from '../assets/fish/rare_peat_eel.jpg';
+import fishPhotoRarePolarSalmon from '../assets/fish/rare_polar_salmon.jpg';
+import fishPhotoRareSterlet from '../assets/fish/rare_sterlet.jpg';
+import fishPhotoRoach from '../assets/fish/roach.jpg';
+import fishPhotoSleeper from '../assets/fish/sleeper.jpg';
+import fishPhotoTench from '../assets/fish/tench.jpg';
+import fishPhotoZander from '../assets/fish/zander.jpg';
+import fishPhotoAlbinoCatfish from '../assets/images/fish_photo_albino_catfish_1797597332565.jpg';
+import fishPhotoBlackPike from '../assets/images/fish_photo_black_pike_1797597332187.jpg';
 import fishPhotoCatfish from '../assets/images/fish_photo_catfish_1797593435236.jpg';
 import fishPhotoCrucian from '../assets/images/fish_photo_crucian_1797593438353.jpg';
+import fishPhotoNelma from '../assets/images/fish_photo_nelma_1797597332422.jpg';
 import fishPhotoPerch from '../assets/images/fish_photo_perch_1797593434802.jpg';
 import fishPhotoPike from '../assets/images/fish_photo_pike_1797593443432.jpg';
 import fishPhotoSturgeon from '../assets/images/fish_photo_sturgeon_1797593433574.jpg';
+import fishPhotoTaimen from '../assets/images/fish_photo_taimen_1797597335117.jpg';
 import fishPhotoTrout from '../assets/images/fish_photo_trout_1797593435517.jpg';
 import type { FishSpecies } from '../game/types';
 
@@ -14,11 +38,35 @@ interface FishIllustrationProps {
 
 const REAL_FISH_PHOTOS: Record<string, string> = {
   crucian: fishPhotoCrucian,
-  pike: fishPhotoPike,
+  sleeper: fishPhotoSleeper,
+  roach: fishPhotoRoach,
   perch: fishPhotoPerch,
-  trout: fishPhotoTrout,
+  chub: fishPhotoChub,
+  dace: fishPhotoDace,
+  tench: fishPhotoTench,
+  pike: fishPhotoPike,
+  bream: fishPhotoBream,
+  zander: fishPhotoZander,
+  carp: fishPhotoCarp,
   catfish: fishPhotoCatfish,
+  asp: fishPhotoAsp,
+  ide: fishPhotoIde,
+  burbot: fishPhotoBurbot,
+  trout: fishPhotoTrout,
+  grayling: fishPhotoGrayling,
+  taimen: fishPhotoTaimen,
   sturgeon: fishPhotoSturgeon,
+  arctic_char: fishPhotoArcticChar,
+  rare_golden_koi: fishPhotoRareGoldenKoi,
+  rare_sterlet: fishPhotoRareSterlet,
+  rare_peat_eel: fishPhotoRarePeatEel,
+  rare_bersh_ghost: fishPhotoRareBersh,
+  rare_albino_catfish: fishPhotoAlbinoCatfish,
+  rare_black_pike: fishPhotoBlackPike,
+  rare_onega_salmon: fishPhotoRareOnegaSalmon,
+  rare_nelma: fishPhotoNelma,
+  rare_beluga: fishPhotoRareBeluga,
+  rare_polar_salmon: fishPhotoRarePolarSalmon,
 };
 
 function hexToRgba(hex: string, alpha: number): string {

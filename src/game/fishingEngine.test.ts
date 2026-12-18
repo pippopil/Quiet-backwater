@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ARTIFACT_CATALOG } from './data/artifacts';
+import { BAITS, LINES, REELS, RODS } from './data/catalog';
 import { FISH_BY_ID, FISH_CATALOG } from './data/fishCatalog';
 import { WATER_BODIES, WATER_BY_ID } from './data/waters';
 import {
@@ -586,3 +587,173 @@ test('keepnet capacity enforces weight and fish-count limits and expands with up
   assert.equal(upgradedCheck.canFitIncoming, true);
   assert.equal(upgradedCheck.maxWeightKg, 25);
 });
+
+test('expanded shop catalog attaches fish-trait specializations and spinning retrieve styles influence bite scores', () => {
+  assert.ok(RODS.length >= 14, 'Expected expanded rods catalog');
+  assert.ok(REELS.length >= 8, 'Expected expanded reels catalog');
+  assert.ok(LINES.length >= 8, 'Expected expanded lines catalog');
+  assert.ok(BAITS.length >= 20, 'Expected expanded baits catalog');
+
+  for (const item of [...RODS, ...REELS, ...LINES, ...BAITS]) {
+    assert.ok(item.specialization && item.specialization.tags.length > 0, `${item.id} missing trait tags`);
+    assert.ok(item.specialization.targetSummary.length > 4, `${item.id} missing targetSummary`);
+  }
+
+  const river = WATER_BY_ID['volga_ilmen'];
+  const weather = generateWeather(4, 'autumn', 'dusk', () => 0.45);
+  const zander = FISH_BY_ID['zander'];
+  const pike = FISH_BY_ID['pike'];
+
+  const jigSetup: EquippedSetup = {
+    rodId: 'rod_spin_taiga',
+    reelId: 'reel_river3000',
+    lineId: 'line_fluoro_12',
+    baitId: 'rattlin',
+  };
+
+  const zanderJig = calculateBiteScore(zander, river, weather, jigSetup, null, 5.5, 'jig');
+  const zanderSteady = calculateBiteScore(zander, river, weather, jigSetup, null, 5.5, 'steady');
+  assert.ok(zanderJig > zanderSteady, 'Bottom zander must prefer jigging retrieve over steady');
+
+  const pikeTwitch = calculateBiteScore(pike, river, weather, jigSetup, null, 2.5, 'twitch');
+  const pikeJig = calculateBiteScore(pike, river, weather, jigSetup, null, 2.5, 'jig');
+  assert.ok(pikeTwitch > pikeJig, 'Ambush pike must respond better to twitching than deep jig');
+});
+
+test('fish near or above tackle limits escalate tension, strip line harder, and trigger overload warnings', () => {
+  const carp = FISH_BY_ID['carp'];
+  const lightSetup: EquippedSetup = {
+    rodId: 'rod_float_bamboo', // 4 kg -> weak link
+    reelId: 'reel_classic', // 4.5 kg
+    lineId: 'line_mono_4', // 4.5 kg
+    baitId: 'corn',
+  };
+  const midSetup: EquippedSetup = {
+    rodId: 'rod_feeder_start', // 9.5 kg -> weak link
+    reelId: 'reel_river3000', // 12 kg
+    lineId: 'line_fluoro_12', // 12 kg
+    baitId: 'corn',
+  };
+  const strongSetup: EquippedSetup = {
+    rodId: 'rod_feeder_titan', // 82 kg
+    reelId: 'reel_taiga_heavy', // 55 kg
+    lineId: 'line_braid_55', // 55 kg
+    baitId: 'corn',
+  };
+
+  // A 6.2 kg carp (fightPower 1.25 -> load 7.75 kg) severely overloads starter 4 kg tackle and pushes 9.5 kg mid gear near limit
+  const baseFight = createActiveFight(carp, 6.2, 68, 'large', 16);
+  baseFight.fishRunning = true;
+  baseFight.fishRunTimer = 5;
+
+  const lightStep = stepFightPhysics({ ...baseFight }, lightSetup, true, false, 0.05, () => 0.5);
+  const midStep = stepFightPhysics({ ...baseFight }, midSetup, true, false, 0.05, () => 0.5);
+  const strongStep = stepFightPhysics({ ...baseFight }, strongSetup, true, false, 0.05, () => 0.5);
+
+  assert.equal(lightStep.overloadWarning, 'overloaded');
+  assert.equal(lightStep.weakestGearLabel, 'Удилище');
+  assert.equal(midStep.overloadWarning, 'near_limit');
+  assert.equal(strongStep.overloadWarning, undefined);
+  assert.ok(lightStep.lineTension > strongStep.lineTension + 25, 'Overloaded tackle should spike tension much higher');
+  assert.ok(lightStep.fishStamina > strongStep.fishStamina, 'Fish should resist stamina drain more on overloaded tackle');
+  assert.ok(lightStep.distanceM > strongStep.distanceM, 'Fish should strip line instead of coming in easily on weak gear');
+});
+
+import { getLureDepthProfile, stepSpinningLureDepth } from './fishingEngine';
+
+test('strict ichthyology gating prevents peaceful fish like roach from biting spinning lures', () => {
+  const pond = WATER_BY_ID['zarechye_pond'];
+  const weather = generateWeather(1, 'summer', 'dawn', () => 0.45);
+  const roach = FISH_BY_ID['roach'];
+  const crucian = FISH_BY_ID['crucian'];
+  const bream = FISH_BY_ID['bream'];
+  const pike = FISH_BY_ID['pike'];
+
+  for (const lureId of ['spinner', 'wobbler', 'jig', 'spoon', 'crankbait', 'rattlin']) {
+    const spinSetup: EquippedSetup = {
+      rodId: 'rod_spin_start',
+      reelId: 'reel_classic',
+      lineId: 'line_fluoro_12',
+      baitId: lureId,
+    };
+    assert.equal(
+      calculateBiteScore(roach, pond, weather, spinSetup, null, 2.2, 'steady', 1.2),
+      0,
+      `Peaceful roach must have 0 score on ${lureId}`,
+    );
+    assert.equal(
+      calculateBiteScore(crucian, pond, weather, spinSetup, null, 2.2, 'steady', 1.2),
+      0,
+      `Peaceful crucian must have 0 score on ${lureId}`,
+    );
+    assert.equal(
+      calculateBiteScore(bream, WATER_BY_ID['volga_ilmen'], weather, spinSetup, null, 4.2, 'jig', 3.5),
+      0,
+      `Peaceful bream must have 0 score on ${lureId}`,
+    );
+  }
+
+  // Casting a spinner 100 times on zarechye_pond must NEVER select roach or crucian
+  let seed = 17;
+  const rng = () => {
+    seed = (seed * 9301 + 49297) % 233280;
+    return seed / 233280;
+  };
+  const spinSetup: EquippedSetup = {
+    rodId: 'rod_spin_start',
+    reelId: 'reel_classic',
+    lineId: 'line_mono_4',
+    baitId: 'spinner',
+  };
+  assert.ok(calculateBiteScore(pike, pond, weather, spinSetup, null, 2.0, 'steady', 1.2) > 0);
+  for (let i = 0; i < 100; i++) {
+    const hooked = selectHookedFish(pond, weather, spinSetup, null, 2.0, rng, 'steady', 1.2);
+    assert.ok(hooked);
+    assert.notEqual(hooked.species.id, 'roach');
+    assert.notEqual(hooked.species.id, 'crucian');
+  }
+});
+
+test('bait depth vs fish feedingLayer and dynamic spinning lure sink depth work physically', () => {
+  const river = WATER_BY_ID['volga_ilmen'];
+  const weather = generateWeather(2, 'summer', 'day', () => 0.45);
+  const asp = FISH_BY_ID['asp']; // surface predator
+  const zander = FISH_BY_ID['zander']; // bottom predator
+  const bream = FISH_BY_ID['bream']; // bottom peaceful
+
+  const spinSetup: EquippedSetup = {
+    rodId: 'rod_spin_taiga',
+    reelId: 'reel_river3000',
+    lineId: 'line_fluoro_12',
+    baitId: 'spinner',
+  };
+  const aspShallow = calculateBiteScore(asp, river, weather, spinSetup, null, 6.0, 'steady', 0.6);
+  const aspDeep = calculateBiteScore(asp, river, weather, spinSetup, null, 6.0, 'steady', 5.4);
+  assert.ok(aspShallow > aspDeep * 1.8, 'Surface-feeding asp should bite much better near surface than at 5.4m bottom');
+
+  const zanderBottom = calculateBiteScore(zander, river, weather, spinSetup, null, 6.0, 'jig', 5.4);
+  const zanderSurface = calculateBiteScore(zander, river, weather, spinSetup, null, 6.0, 'jig', 0.5);
+  assert.ok(zanderBottom > zanderSurface * 1.8, 'Bottom-feeding zander should strongly prefer lure near bottom');
+
+  const floatSetup: EquippedSetup = {
+    rodId: 'rod_float_match',
+    reelId: 'reel_classic',
+    lineId: 'line_mono_4',
+    baitId: 'worm',
+  };
+  const breamBottom = calculateBiteScore(bream, river, weather, floatSetup, null, 5.0, 'steady', 4.5);
+  const breamTop = calculateBiteScore(bream, river, weather, floatSetup, null, 5.0, 'steady', 0.4);
+  assert.ok(breamBottom > breamTop * 1.8, 'Bottom-feeding bream must prefer deep float presentation near bottom');
+
+  // Verify dynamic sinking/rising lure depth math
+  const jigProf = getLureDepthProfile('jig');
+  assert.ok(jigProf.sinkRateMs > getLureDepthProfile('wobbler').sinkRateMs);
+  let lureD = 0.25;
+  for (let i = 0; i < 40; i++) {
+    lureD = stepSpinningLureDepth(lureD, 5.0, 'jig', 'jig', false, 0.1);
+  }
+  assert.ok(lureD > 3.2, `Jig paused in water should sink deep (got ${lureD}m)`);
+  const afterRetrieve = stepSpinningLureDepth(lureD, 5.0, 'jig', 'jig', true, 1.0);
+  assert.ok(afterRetrieve < lureD, 'Reeling a jig should lift it off the bottom');
+});
+

@@ -53,6 +53,12 @@ export interface CabinRig {
   setNightGlow: (nightFactor: number) => void;
 }
 
+export interface NpcAnglerRig {
+  root: THREE.Group;
+  bobberWorldOffset: THREE.Vector3;
+  update: (elapsed: number, waterSurfaceY: number) => void;
+}
+
 function enableShadows(obj: THREE.Object3D, cast = true, receive = true): void {
   obj.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
@@ -1841,3 +1847,237 @@ export function createMooredRowboat(
   enableShadows(boat, true, true);
   return boat;
 }
+
+/**
+ * Shoreline NPC Fisherman holding a 3.2m rod cast out over the water with line, bobber & bucket.
+ */
+export function createNpcAnglerRig(
+  textures: TextureBundle,
+  jacketHex = 0x3b5842,
+  capHex = 0x8f552d,
+  phaseOffset = 0,
+): NpcAnglerRig {
+  const root = new THREE.Group();
+
+  const shadowDisc = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.1, 1.1),
+    new THREE.MeshBasicMaterial({
+      map: textures.contactShadowMap,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+    }),
+  );
+  shadowDisc.rotation.x = -Math.PI / 2;
+  shadowDisc.position.y = 0.02;
+  root.add(shadowDisc);
+
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xdfb292, roughness: 0.62 });
+  const jacketMat = new THREE.MeshStandardMaterial({ color: jacketHex, roughness: 0.84 });
+  const trouserMat = new THREE.MeshStandardMaterial({ color: 0x2d3830, roughness: 0.88 });
+  const bootMat = new THREE.MeshStandardMaterial({ color: 0x1a1e1a, roughness: 0.72 });
+  const capMat = new THREE.MeshStandardMaterial({ color: capHex, roughness: 0.82 });
+  const blankMat = new THREE.MeshStandardMaterial({ color: 0x2b3626, roughness: 0.4, metalness: 0.28 });
+
+  // Grounded boots + legs
+  [-0.125, 0.125].forEach((lx) => {
+    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.66, 4, 8), trouserMat);
+    leg.position.set(lx, 0.44, 0);
+    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.12, 0.26), bootMat);
+    boot.position.set(lx, 0.06, 0.05);
+    root.add(leg, boot);
+  });
+
+  const torsoGroup = new THREE.Group();
+  torsoGroup.position.set(0, 0.9, 0);
+  root.add(torsoGroup);
+
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.19, 0.34, 6, 10), jacketMat);
+  torso.position.y = 0.24;
+  torso.scale.set(1.16, 1.0, 0.78);
+  torsoGroup.add(torso);
+
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.6, 0.01);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 12, 10), skinMat);
+  head.scale.set(0.92, 1.08, 0.96);
+  const cap = new THREE.Mesh(
+    new THREE.SphereGeometry(0.134, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    capMat,
+  );
+  cap.position.y = 0.025;
+  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.14, 0.02, 10, 1, false, -0.7, 1.4), capMat);
+  brim.rotation.x = 0.12;
+  brim.position.set(0, 0.04, 0.09);
+  headGroup.add(head, cap, brim);
+  torsoGroup.add(headGroup);
+
+  // Arms holding fishing rod forward (+Z)
+  const rightArm = new THREE.Group();
+  rightArm.position.set(0.24, 0.44, 0.02);
+  const rArmMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.42, 4, 8), jacketMat);
+  rArmMesh.rotation.x = -1.08;
+  rArmMesh.position.set(-0.04, -0.1, 0.2);
+  rightArm.add(rArmMesh);
+
+  const leftArm = new THREE.Group();
+  leftArm.position.set(-0.24, 0.44, 0.02);
+  const lArmMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.42, 4, 8), jacketMat);
+  lArmMesh.rotation.x = -1.16;
+  lArmMesh.position.set(0.14, -0.12, 0.2);
+  leftArm.add(lArmMesh);
+  torsoGroup.add(rightArm, leftArm);
+
+  const rodAnchor = new THREE.Group();
+  rodAnchor.position.set(0.14, 0.28, 0.34);
+  rodAnchor.rotation.x = -0.34;
+  const rodShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.018, 3.25, 8), blankMat);
+  rodShaft.rotation.x = Math.PI / 2;
+  rodShaft.position.set(0, 0, 1.6);
+  const corkGrip = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.024, 0.024, 0.44, 8),
+    new THREE.MeshStandardMaterial({ color: 0xb9925a, roughness: 0.85 }),
+  );
+  corkGrip.rotation.x = Math.PI / 2;
+  corkGrip.position.set(0, 0, 0.14);
+  rodAnchor.add(rodShaft, corkGrip);
+  torsoGroup.add(rodAnchor);
+
+  const rodTipMarker = new THREE.Object3D();
+  rodTipMarker.position.set(0, 0, 3.22);
+  rodAnchor.add(rodTipMarker);
+
+  // Small tackle bucket next to NPC angler
+  const bucket = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.14, 0.32, 10),
+    new THREE.MeshStandardMaterial({ color: 0x3b6e57, roughness: 0.65 }),
+  );
+  bucket.position.set(-0.62, 0.16, 0.15);
+  root.add(bucket);
+
+  // Floating bobber + line out in front of the NPC (+Z local)
+  const bobberWorldOffset = new THREE.Vector3(0, 0.06, 9.5);
+  const bobber = new THREE.Group();
+  const bBody = new THREE.Mesh(
+    new THREE.SphereGeometry(0.065, 8, 8),
+    new THREE.MeshStandardMaterial({ color: 0xe33a27, roughness: 0.25 }),
+  );
+  const bTip = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.012, 0.014, 0.22, 6),
+    new THREE.MeshStandardMaterial({ color: 0xffd242, emissive: 0x4a3400, roughness: 0.28 }),
+  );
+  bTip.position.y = 0.12;
+  bobber.add(bBody, bTip);
+  bobber.position.copy(bobberWorldOffset);
+  root.add(bobber);
+
+  const linePositions = new Float32Array(2 * 3);
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
+  const line = new THREE.Line(
+    lineGeo,
+    new THREE.LineBasicMaterial({ color: 0xd9e8dc, transparent: true, opacity: 0.55 }),
+  );
+  line.frustumCulled = false;
+  root.add(line);
+
+  enableShadows(root, true, true);
+  shadowDisc.castShadow = false;
+  shadowDisc.receiveShadow = false;
+  line.castShadow = false;
+
+  const tmpTip = new THREE.Vector3();
+
+  const update = (elapsed: number, waterSurfaceY: number) => {
+    const t = elapsed + phaseOffset;
+    const nibble = Math.sin(t * 0.42) > 0.88 ? Math.sin(t * 14) * 0.055 : 0;
+    torsoGroup.rotation.x = 0.04 + Math.sin(t * 1.45) * 0.018;
+    headGroup.rotation.y = Math.sin(t * 0.55) * 0.18;
+    rodAnchor.rotation.x = -0.34 + Math.sin(t * 1.3) * 0.018 + nibble * 0.4;
+
+    const localWaterY = waterSurfaceY - root.position.y;
+    bobber.position.set(
+      Math.sin(t * 0.7) * 0.18,
+      localWaterY + Math.sin(t * 2.4) * 0.03 + nibble,
+      9.4,
+    );
+
+    // Compute tip position in root-local coordinates for clean fishing line attachment
+    root.updateMatrixWorld(true);
+    rodTipMarker.getWorldPosition(tmpTip);
+    root.worldToLocal(tmpTip);
+    linePositions[0] = tmpTip.x;
+    linePositions[1] = tmpTip.y;
+    linePositions[2] = tmpTip.z;
+    linePositions[3] = bobber.position.x;
+    linePositions[4] = bobber.position.y + 0.04;
+    linePositions[5] = bobber.position.z;
+    lineGeo.attributes.position.needsUpdate = true;
+  };
+
+  return { root, bobberWorldOffset, update };
+}
+
+/**
+ * High-contrast 3D Road Hazard Signpost & Red-White Striped Barrier Pole
+ * marking impassable mud, deep swamp, or flooded water crossings.
+ */
+export function createRoadHazardSign(kind: 'mud' | 'swamp' | 'ice_water' | 'barrier'): THREE.Group {
+  const g = new THREE.Group();
+
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x3b4045, roughness: 0.6, metalness: 0.55 });
+  const redMat = new THREE.MeshStandardMaterial({
+    color: 0xd93829,
+    emissive: 0x360804,
+    roughness: 0.42,
+  });
+  const whiteMat = new THREE.MeshStandardMaterial({
+    color: 0xf4f6f2,
+    emissive: 0x202220,
+    roughness: 0.42,
+  });
+  const warnMat = new THREE.MeshStandardMaterial({
+    color: kind === 'ice_water' ? 0x3aa3d8 : kind === 'swamp' ? 0xe0522b : 0xf0a828,
+    emissive: kind === 'ice_water' ? 0x0c2b3b : 0x3d1c08,
+    roughness: 0.38,
+  });
+
+  // Striped red/white barrier bollard
+  const bollardHeight = kind === 'barrier' ? 1.35 : 1.75;
+  for (let s = 0; s < 4; s++) {
+    const seg = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.115, bollardHeight / 4, 10),
+      s % 2 === 0 ? redMat : whiteMat,
+    );
+    seg.position.y = (s + 0.5) * (bollardHeight / 4);
+    seg.castShadow = true;
+    g.add(seg);
+  }
+
+  // Tilted Warning Diamond Signboard on top
+  if (kind !== 'barrier') {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 1.3, 8), postMat);
+    post.position.y = bollardHeight + 0.55;
+    g.add(post);
+
+    const diamond = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.82, 0.06), warnMat);
+    diamond.rotation.z = Math.PI / 4;
+    diamond.position.y = bollardHeight + 1.25;
+    diamond.castShadow = true;
+    g.add(diamond);
+
+    const innerBorder = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.66, 0.072), whiteMat);
+    innerBorder.rotation.z = Math.PI / 4;
+    innerBorder.position.y = bollardHeight + 1.25;
+    g.add(innerBorder);
+
+    const bangBar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.34, 0.085), redMat);
+    bangBar.position.y = bollardHeight + 1.31;
+    const bangDot = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.085), redMat);
+    bangDot.position.y = bollardHeight + 1.05;
+    g.add(bangBar, bangDot);
+  }
+
+  return g;
+}
+

@@ -28,6 +28,7 @@ import type {
   PlayerSaveState,
   RigType,
   Season,
+  SpinningRetrieveStyle,
   TimeOfDay,
   VehicleClass,
   WaterBody,
@@ -210,11 +211,82 @@ export function advanceTimeOfDay(weather: WeatherState, rng: () => number = Math
   };
 }
 
+export function getLureDepthProfile(baitId: string): {
+  sinkRateMs: number;
+  cruiseDepthM: number;
+  isTopwater: boolean;
+} {
+  switch (baitId) {
+    case 'frog':
+      return { sinkRateMs: 0.12, cruiseDepthM: 0.35, isTopwater: true };
+    case 'crankbait':
+      return { sinkRateMs: 0.18, cruiseDepthM: 1.0, isTopwater: false };
+    case 'wobbler':
+      return { sinkRateMs: 0.28, cruiseDepthM: 1.5, isTopwater: false };
+    case 'spinner':
+      return { sinkRateMs: 0.48, cruiseDepthM: 1.7, isTopwater: false };
+    case 'spoon':
+      return { sinkRateMs: 0.7, cruiseDepthM: 2.8, isTopwater: false };
+    case 'jig':
+      return { sinkRateMs: 0.9, cruiseDepthM: 4.5, isTopwater: false };
+    case 'rattlin':
+      return { sinkRateMs: 1.05, cruiseDepthM: 5.5, isTopwater: false };
+    default:
+      return { sinkRateMs: 0.5, cruiseDepthM: 1.8, isTopwater: false };
+  }
+}
+
+export function stepSpinningLureDepth(
+  currentDepthM: number,
+  bottomDepthM: number,
+  baitId: string,
+  spinningStyle: SpinningRetrieveStyle,
+  isReeling: boolean,
+  dt: number,
+): number {
+  const maxDepth = Math.max(0.4, bottomDepthM - 0.08);
+  const minDepth = 0.2;
+  const profile = getLureDepthProfile(baitId);
+
+  if (profile.isTopwater) {
+    const target = isReeling ? 0.2 : Math.min(maxDepth, 0.45);
+    const next = currentDepthM + (target - currentDepthM) * Math.min(1, dt * 3.0);
+    return Math.round(Math.max(minDepth, Math.min(maxDepth, next)) * 100) / 100;
+  }
+
+  let next = currentDepthM;
+  if (isReeling) {
+    if (spinningStyle === 'jig') {
+      // Jigging lifts the lure off the bottom on retrieve before dropping on pause
+      next -= 0.48 * dt;
+    } else if (spinningStyle === 'twitch') {
+      const target = Math.min(maxDepth, Math.max(0.6, profile.cruiseDepthM * 0.9));
+      next += (target - currentDepthM) * Math.min(1, dt * 1.4);
+    } else {
+      // Steady retrieve settles toward the lure's hydrodynamic diving depth
+      const target = Math.min(maxDepth, profile.cruiseDepthM);
+      next += (target - currentDepthM) * Math.min(1, dt * 1.25);
+    }
+  } else {
+    // Pause allows weighted lures to sink naturally toward the bottom (crankbait floats slowly up)
+    if (baitId === 'crankbait') {
+      next -= 0.16 * dt;
+    } else {
+      next += profile.sinkRateMs * dt;
+    }
+  }
+
+  return Math.round(Math.max(minDepth, Math.min(maxDepth, next)) * 100) / 100;
+}
+
+const PEACEFUL_PLANT_BAITS = new Set(['bread', 'dough', 'corn', 'pearl_barley', 'boilie']);
+
 /**
  * Computes realistic ichthyological bite affinity score for a given species under
  * current water temperature, current flow, wind/oxygenation, barometric pressure,
- * light/time of day, depth, feeding layer, line stealth vs species wariness, and groundbait.
- * Returns 0 if the tackle/bait is completely incompatible (e.g. bread on spinning).
+ * light/time of day, bottom depth, actual bait/lure depth vs feeding layer,
+ * line stealth vs species wariness, and groundbait.
+ * Returns 0 if the tackle/bait is biologically incompatible (e.g. roach on spinner).
  */
 export function calculateBiteScore(
   species: FishSpecies,
@@ -223,8 +295,11 @@ export function calculateBiteScore(
   setup: EquippedSetup,
   activeGroundbait: ActiveGroundbaitEffect | null,
   castDepthM: number,
+  spinningStyle: SpinningRetrieveStyle = 'steady',
+  baitDepthM?: number,
 ): number {
   const rod = ROD_BY_ID[setup.rodId];
+  const reel = REEL_BY_ID[setup.reelId];
   const line = LINE_BY_ID[setup.lineId];
   const bait = BAIT_BY_ID[setup.baitId];
   if (!rod || !line || !bait) return 0;
@@ -232,33 +307,93 @@ export function calculateBiteScore(
   // Rig and bait compatibility check
   if (!bait.rigTypes.includes(rod.rigType)) return 0;
 
+  const baitIdx = species.preferredBaits.indexOf(bait.id);
+  const explicitlyPreferred = baitIdx >= 0;
+
+  // Strict ichthyology gating:
+  // 1) Peaceful species never chase artificial spinning lures or live fish/frogs unless explicitly listed (e.g. omnivorous ide on #3 spinner).
+  if (bait.isLure && !species.predator && !explicitlyPreferred) {
+    return 0;
+  }
+  if ((bait.id === 'minnow' || bait.id === 'frog') && !species.predator && !explicitlyPreferred) {
+    return 0;
+  }
+  // 2) Strict predators never eat plant/dough baits (bread, corn, barley, dough, boilies) unless explicitly listed (e.g. chub on corn, beluga/catfish on boilie).
+  if (PEACEFUL_PLANT_BAITS.has(bait.id) && species.predator && !explicitlyPreferred) {
+    return 0;
+  }
+  // 3) Non-predator species cannot be hooked on a spinning rod unless they explicitly take that spinning lure (e.g. ide).
+  if (rod.rigType === 'spinning' && !species.preferredRigs.includes('spinning') && !species.predator) {
+    return 0;
+  }
+
   let score = 1.0;
 
   // 1. Bait preference (strongest real-world biological selector)
-  const baitIdx = species.preferredBaits.indexOf(bait.id);
   if (baitIdx === 0) score *= 2.35;
   else if (baitIdx === 1) score *= 1.9;
   else if (baitIdx >= 2) score *= 1.55;
-  else if (species.predator && bait.isLure) score *= 0.92;
-  else if (!species.predator && !bait.isLure) score *= 0.58;
-  else return 0.05; // rare accidental strike
+  else if (species.predator && bait.isLure) {
+    // Small ambush predators (sleeper/grayling) rarely hit oversized deep-water lures not in their preferred list
+    score *= species.maxWeightKg < 4.0 && (bait.id === 'rattlin' || bait.id === 'wobbler') ? 0.28 : 0.9;
+  } else if (!species.predator && !bait.isLure) {
+    score *= 0.58;
+  } else if (species.predator && !bait.isLure) {
+    // Predators only rarely take non-preferred natural baits like worms/leeches
+    score *= 0.35;
+  } else {
+    return 0;
+  }
 
-  // 2. Rig & feeding-layer presentation match + rod sensitivity
+  // 2. Rig, feeding-layer & spinning retrieve presentation match + rod sensitivity
   if (species.preferredRigs.includes(rod.rigType)) {
     score *= 1.38;
   } else {
     score *= 0.72;
   }
+  const actualBaitDepthM = Math.max(
+    0.2,
+    Math.min(Math.max(0.4, castDepthM), baitDepthM ?? castDepthM),
+  );
   if (rod.rigType === 'feeder' && species.feedingLayer === 'bottom') {
     score *= 1.18;
-  } else if (rod.rigType === 'float' && species.feedingLayer !== 'bottom' && castDepthM <= 4.8) {
+  } else if (rod.rigType === 'float' && species.feedingLayer !== 'bottom' && actualBaitDepthM <= 4.8) {
     score *= 1.14;
   } else if (rod.rigType === 'float' && castDepthM > 6.5) {
     score *= 0.78;
   } else if (rod.rigType === 'spinning' && species.predator) {
     score *= 1.12;
   }
+  if (rod.rigType === 'spinning') {
+    if (spinningStyle === 'jig') {
+      if (species.feedingLayer === 'bottom') score *= 1.22;
+      else if (species.feedingLayer === 'surface') score *= 0.76;
+    } else if (spinningStyle === 'twitch') {
+      const ambushPredators = ['pike', 'taimen', 'trout', 'rare_nelma', 'rare_onega_salmon', 'perch'];
+      if (ambushPredators.includes(species.id)) score *= 1.22;
+      else if (!species.predator) score *= 0.8;
+    } else {
+      if (species.feedingLayer === 'surface' || species.feedingLayer === 'mid') score *= 1.14;
+    }
+  }
   score *= 0.94 + (rod.sensitivity - 0.8) * 0.16;
+
+  // 2b. Equipped tackle fish-trait specialization bonuses (rod, reel, line, bait)
+  const specItems = [rod.specialization, reel?.specialization, line.specialization, bait.specialization];
+  const waterCurrentTag: 'still' | 'moderate' | 'fast' =
+    water.currentStrength <= 0.22 ? 'still' : water.currentStrength <= 0.55 ? 'moderate' : 'fast';
+  let stealthBonusTotal = 0;
+  let traitBonus = 0;
+  for (const spec of specItems) {
+    if (!spec) continue;
+    if (spec.preferredSpeciesIds?.includes(species.id)) traitBonus += 0.04;
+    if (spec.preferredLayers?.includes(species.feedingLayer)) traitBonus += 0.025;
+    if (spec.preferredCurrents?.includes(waterCurrentTag)) traitBonus += 0.025;
+    if (spec.predatorAffinity === 'predator' && species.predator) traitBonus += 0.025;
+    else if (spec.predatorAffinity === 'peaceful' && !species.predator) traitBonus += 0.025;
+    if (spec.stealthBonus) stealthBonusTotal += spec.stealthBonus;
+  }
+  score *= 1 + Math.min(0.24, traitBonus);
 
   // 3. Water temperature metabolism (key cold-blooded biological driver)
   const wt = weather.waterTempC;
@@ -322,15 +457,30 @@ export function calculateBiteScore(
     score *= isLightShy && weather.timeOfDay === 'day' && weather.condition === 'clear' ? 0.56 : 0.78;
   }
 
-  // 8. Depth & river current matching
+  // 8. Spot depth, water-column layer matching & river current
   if (castDepthM >= species.minDepthM && castDepthM <= species.maxDepthM) {
-    score *= 1.26;
+    score *= 1.22;
   } else {
     const depthDiff =
       castDepthM < species.minDepthM
         ? species.minDepthM - castDepthM
         : castDepthM - species.maxDepthM;
     score *= Math.max(0.4, 1.0 - depthDiff * 0.11);
+  }
+
+  const safeBottomM = Math.max(0.5, castDepthM);
+  const depthFraction = Math.min(1, Math.max(0, actualBaitDepthM / safeBottomM));
+  const distFromBottomM = Math.max(0, safeBottomM - actualBaitDepthM);
+  if (species.feedingLayer === 'surface') {
+    if (actualBaitDepthM <= 1.8 || depthFraction <= 0.45) score *= 1.14;
+    else if (actualBaitDepthM > 2.6 && depthFraction > 0.72) score *= 0.42;
+  } else if (species.feedingLayer === 'mid') {
+    if (depthFraction >= 0.24 && depthFraction <= 0.8) score *= 1.12;
+    else if (safeBottomM > 2.4 && (actualBaitDepthM < 0.45 || distFromBottomM < 0.15)) score *= 0.7;
+  } else {
+    // Bottom feeders strongly reward getting the bait/lure down to the bottom layer
+    if (distFromBottomM <= 0.75 || depthFraction >= 0.72) score *= 1.16;
+    else if (distFromBottomM > 1.7 && depthFraction < 0.48) score *= 0.34;
   }
 
   const curr = water.currentStrength;
@@ -348,7 +498,8 @@ export function calculateBiteScore(
         ? 0.85
         : 0.55;
   const calmGlareMult = weather.condition === 'clear' && wind < 2.0 ? 1.25 : 1.0;
-  const stealthPenalty = 1 - line.visibility * species.wariness * clearWaterFactor * calmGlareMult;
+  const effectiveVisibility = Math.max(0.03, line.visibility - Math.min(0.18, stealthBonusTotal));
+  const stealthPenalty = 1 - effectiveVisibility * species.wariness * clearWaterFactor * calmGlareMult;
   score *= Math.max(0.55, stealthPenalty);
 
   // 10. Groundbait schooling attraction (driven by species-specific groundbaitAffinity)
@@ -390,6 +541,8 @@ export function evaluateBiteForecast(
   castDepthM: number,
   spotMultiplier = 1.0,
   spotNote?: string,
+  spinningStyle: SpinningRetrieveStyle = 'steady',
+  baitDepthM?: number,
 ): { percent: number; label: string; tip: string } {
   const rod = ROD_BY_ID[setup.rodId];
   const bait = BAIT_BY_ID[setup.baitId];
@@ -408,7 +561,16 @@ export function evaluateBiteForecast(
   for (const id of water.speciesIds) {
     const sp = FISH_BY_ID[id];
     if (!sp || sp.isRareSpecial) continue;
-    const s = calculateBiteScore(sp, water, weather, setup, activeGroundbait, castDepthM);
+    const s = calculateBiteScore(
+      sp,
+      water,
+      weather,
+      setup,
+      activeGroundbait,
+      castDepthM,
+      spinningStyle,
+      baitDepthM,
+    );
     totalScore += s;
     if (s > bestScore) {
       bestScore = s;
@@ -419,7 +581,7 @@ export function evaluateBiteForecast(
   // Smooth saturating probability curve (8..96%) scaled by live fish migration & spot freshness
   const clampedSpot = Math.max(0.28, Math.min(1.65, spotMultiplier));
   const effectiveSignal = (bestScore * 0.72 + totalScore * 0.12) * clampedSpot;
-  const rawPercent = 10 + 86 * (effectiveSignal / (effectiveSignal + 5.8));
+  const rawPercent = 10 + 86 * (effectiveSignal / (effectiveSignal + 7.2));
   const normalized = Math.min(96, Math.max(8, Math.round(rawPercent)));
 
   let label = 'Умеренный клёв';
@@ -499,6 +661,8 @@ export function selectHookedFish(
   activeGroundbait: ActiveGroundbaitEffect | null,
   castDepthM: number,
   rng: () => number = Math.random,
+  spinningStyle: SpinningRetrieveStyle = 'steady',
+  baitDepthM?: number,
 ): {
   species: FishSpecies;
   weightKg: number;
@@ -511,7 +675,16 @@ export function selectHookedFish(
   for (const id of water.speciesIds) {
     const sp = FISH_BY_ID[id];
     if (!sp) continue;
-    const score = calculateBiteScore(sp, water, weather, setup, activeGroundbait, castDepthM);
+    const score = calculateBiteScore(
+      sp,
+      water,
+      weather,
+      setup,
+      activeGroundbait,
+      castDepthM,
+      spinningStyle,
+      baitDepthM,
+    );
     if (score > 0.004) {
       weighted.push({ species: sp, score });
       sum += score;
@@ -850,12 +1023,51 @@ export function stepFightPhysics(
   const effectiveCapacityKg = Math.min(rod.maxLoadKg, line.strengthKg);
   const dragForceKg = reel.dragPowerKg * next.dragSetting;
 
+  // Evaluate weak link and tackle overload ratio (near or exceeding rod/line/reel limits)
+  const reelLimitKg = reel.dragPowerKg * 1.15;
+  const weakLinkKg = Math.min(rod.maxLoadKg, line.strengthKg, reelLimitKg);
+  const weakestGearLabel =
+    rod.maxLoadKg <= line.strengthKg && rod.maxLoadKg <= reelLimitKg
+      ? 'Удилище'
+      : line.strengthKg <= reelLimitKg
+        ? 'Леска'
+        : 'Катушка';
+  const fishLoadPotentialKg = next.weightKg * Math.max(0.45, species.fightPower);
+  const overloadRatio = fishLoadPotentialKg / Math.max(0.5, weakLinkKg);
+  const heavyControl = Math.min(
+    0.28,
+    (rod.specialization?.heavyFishBonus ?? 0) +
+      (reel.specialization?.heavyFishBonus ?? 0) +
+      (line.specialization?.heavyFishBonus ?? 0),
+  );
+  next.overloadRatio = Math.round(overloadRatio * 100) / 100;
+  next.weakestGearLabel = weakestGearLabel;
+  next.overloadWarning =
+    overloadRatio > 1.05 ? 'overloaded' : overloadRatio >= 0.72 ? 'near_limit' : undefined;
+
+  const isNearLimit = overloadRatio >= 0.72;
+  const overloadIntensity = isNearLimit
+    ? Math.max(0, overloadRatio - 0.72) * (1 - heavyControl)
+    : 0;
+  const overloadForceMult = 1 + Math.min(0.85, overloadIntensity * 0.75);
+  const staminaResist = isNearLimit
+    ? Math.max(0.35, 1 - Math.min(0.58, overloadIntensity * 0.55))
+    : 1.0;
+  const stripMult = isNearLimit ? 1 + Math.min(1.1, overloadIntensity * 0.9) : 1.0;
+  const snapRate =
+    overloadRatio > 1.05
+      ? Math.min(2.3, 1.2 + (overloadRatio - 1.05) * 0.95 * (1 - heavyControl * 0.5))
+      : isNearLimit
+        ? 1.15
+        : 1.0;
+
   // Species-specific burst / jump / deep-dive behavior
   next.fishRunTimer -= clampedDt;
   if (next.fishRunTimer <= 0) {
     const staminaFrac = next.fishStamina / Math.max(1, next.maxStamina);
+    const runBoost = overloadRatio > 1.05 ? 0.14 : isNearLimit ? 0.06 : 0;
     if (style === 'acrobat_jumper') {
-      next.fishRunning = staminaFrac > 0.1 && rng() < 0.45 + staminaFrac * 0.4;
+      next.fishRunning = staminaFrac > 0.1 && rng() < 0.45 + staminaFrac * 0.4 + runBoost;
       next.isJumping = next.fishRunning && next.distanceM > 3.2 && rng() < 0.55;
       next.fishRunTimer = next.fishRunning ? 0.75 + rng() * 1.05 : 0.85 + rng() * 1.1;
       next.fishDirection = (rng() * 2 - 1) * (next.fishRunning ? 1.0 : 0.55);
@@ -865,7 +1077,7 @@ export function stepFightPhysics(
           ? 'Мощный боковой бросок!'
           : 'Передышка — подматывайте!';
     } else if (style === 'bottom_tank') {
-      next.fishRunning = staminaFrac > 0.14 && rng() < 0.42 + staminaFrac * 0.35;
+      next.fishRunning = staminaFrac > 0.14 && rng() < 0.42 + staminaFrac * 0.35 + runBoost;
       next.isJumping = false;
       next.fishRunTimer = next.fishRunning ? 1.45 + rng() * 1.65 : 1.15 + rng() * 1.5;
       next.fishDirection = (rng() * 2 - 1) * 0.42;
@@ -873,13 +1085,13 @@ export function stepFightPhysics(
         ? 'Давит ко дну — не перетяните леску!'
         : 'Упёрлась у дна — выкачивайте!';
     } else if (style === 'jerky_striker') {
-      next.fishRunning = staminaFrac > 0.12 && rng() < 0.48 + staminaFrac * 0.35;
+      next.fishRunning = staminaFrac > 0.12 && rng() < 0.48 + staminaFrac * 0.35 + runBoost;
       next.isJumping = false;
       next.fishRunTimer = 0.55 + rng() * 0.75;
       next.fishDirection = (rng() * 2 - 1) * (next.fishRunning ? 0.92 : 0.45);
       next.behaviorHint = next.fishRunning ? 'Резкие рывки и тряска головой!' : 'Подтягивайте плавно';
     } else {
-      next.fishRunning = staminaFrac > 0.14 && rng() < 0.32 + staminaFrac * 0.38;
+      next.fishRunning = staminaFrac > 0.14 && rng() < 0.32 + staminaFrac * 0.38 + runBoost;
       next.isJumping = false;
       next.fishRunTimer = next.fishRunning ? 1.0 + rng() * 1.35 : 1.2 + rng() * 1.6;
       next.fishDirection = (rng() * 2 - 1) * (next.fishRunning ? 0.85 : 0.35);
@@ -887,7 +1099,7 @@ export function stepFightPhysics(
     }
   }
 
-  // Fish pull force in kg tailored by species archetype
+  // Fish pull force in kg tailored by species archetype + overload escalation
   const staminaFactor = 0.35 + 0.65 * (next.fishStamina / Math.max(1, next.maxStamina));
   const burstMultiplier = next.fishRunning
     ? style === 'bottom_tank'
@@ -899,12 +1111,13 @@ export function stepFightPhysics(
       ? 0.88
       : 0.7;
   const fishPullKg =
-    next.weightKg * species.fightPower * staminaFactor * burstMultiplier * 0.72;
+    next.weightKg * species.fightPower * staminaFactor * burstMultiplier * 0.72 * overloadForceMult;
 
-  // Player pull force
-  const playerPullKg = (reeling ? dragForceKg : dragForceKg * 0.15) + (pullRodUp ? rod.maxLoadKg * 0.18 : 0);
+  // Player pull force (also capped subtly when rod/reel is near limit)
+  const playerPullKg =
+    (reeling ? dragForceKg : dragForceKg * 0.15) + (pullRodUp ? rod.maxLoadKg * 0.18 : 0);
 
-  // Target tension (0..100) relative to weak link (rod/line)
+  // Target tension (0..100) relative to weak link (rod/line/reel)
   const loadKg = fishPullKg + (reeling ? Math.min(dragForceKg, fishPullKg * 0.85 + 0.8) : 0);
   const rawTension = (loadKg / Math.max(1, effectiveCapacityKg)) * 92;
   const targetTension = Math.max(
@@ -916,9 +1129,14 @@ export function stepFightPhysics(
   next.lineTension = next.lineTension + (targetTension - next.lineTension) * Math.min(1, clampedDt * 6.5);
   next.lineTension = Math.max(0, Math.min(100, next.lineTension));
 
-  // Drain fish stamina when line is taut
+  // Drain fish stamina when line is taut (slower when fish overpowers tackle)
   if (next.lineTension > 15) {
-    const drain = (next.lineTension * 0.35 + (reeling ? 10 : 3)) * clampedDt;
+    const stoppingPowerRatio = Math.min(
+      1.25,
+      Math.max(0.35, (weakLinkKg * 1.1) / Math.max(0.8, fishLoadPotentialKg)),
+    );
+    const drain =
+      (next.lineTension * 0.35 + (reeling ? 10 : 3)) * staminaResist * stoppingPowerRatio * clampedDt;
     next.fishStamina = Math.max(0, next.fishStamina - drain);
   }
 
@@ -926,14 +1144,14 @@ export function stepFightPhysics(
   if (reeling) {
     const netPull = playerPullKg - fishPullKg;
     if (netPull >= 0) {
-      const pullSpeed = Math.max(1.2, (1.8 + netPull * 0.45) * reel.retrieveSpeed);
+      const pullSpeed = Math.max(1.2, (1.8 + netPull * 0.45) * reel.retrieveSpeed * (overloadRatio > 1.05 ? 0.72 : 1));
       next.distanceM = Math.max(0, next.distanceM - pullSpeed * clampedDt);
     } else {
-      const stripSpeed = Math.min(4.2, Math.abs(netPull) * 0.45);
-      next.distanceM = Math.min(next.initialDistanceM + 22, next.distanceM + stripSpeed * clampedDt);
+      const stripSpeed = Math.min(5.8, Math.abs(netPull) * 0.45 * stripMult);
+      next.distanceM = Math.min(next.initialDistanceM + 26, next.distanceM + stripSpeed * clampedDt);
     }
   } else if (next.fishRunning) {
-    next.distanceM = Math.min(next.initialDistanceM + 22, next.distanceM + 2.4 * clampedDt);
+    next.distanceM = Math.min(next.initialDistanceM + 26, next.distanceM + 2.4 * stripMult * clampedDt);
   }
 
   // Landing Net staging for large fish (>= 1.8 kg or trophy/legendary)
@@ -965,7 +1183,13 @@ export function stepFightPhysics(
   }
 
   if (next.lineTension >= 95) {
-    next.overTensionTimer += clampedDt;
+    next.overTensionTimer += clampedDt * snapRate;
+    if (next.overTensionTimer >= 1.45) {
+      next.status = 'snapped';
+      return next;
+    }
+  } else if (overloadRatio > 1.05 && next.lineTension >= 88) {
+    next.overTensionTimer += clampedDt * snapRate * 0.55;
     if (next.overTensionTimer >= 1.45) {
       next.status = 'snapped';
       return next;

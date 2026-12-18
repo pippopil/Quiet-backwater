@@ -22,8 +22,8 @@ test('computeDpadVector maps cardinal and diagonal cross presses with unit magni
 });
 
 test('computeJoystickVector enforces deadzone, circular clamp, and upward screen inversion', () => {
-  // Inside deadzone => zero output
-  const tiny = computeJoystickVector(2, 1, 44, 0.08);
+  // Inside deadzone (0.12 default) => zero output
+  const tiny = computeJoystickVector(3, 2, 44, 0.12);
   assert.equal(tiny.active, false);
   assert.equal(tiny.x, 0);
   assert.equal(tiny.y, 0);
@@ -42,7 +42,7 @@ test('computeJoystickVector enforces deadzone, circular clamp, and upward screen
   assert.ok(Math.abs(dragUp.knobY + 44) < 1e-6);
 });
 
-test('stepCharacterOrientation rotates 360 degrees seamlessly without yaw walls and clamps pitch', () => {
+test('stepCharacterOrientation rotates 360 degrees seamlessly, scales with sensitivity, and clamps pitch', () => {
   let yaw = Math.PI;
   let pitch = 0;
 
@@ -57,6 +57,12 @@ test('stepCharacterOrientation rotates 360 degrees seamlessly without yaw walls 
   // Turning right from PI decreases yaw toward +X (PI/2)
   const rightStep = stepCharacterOrientation(Math.PI, 0, 1, 0, 0.05);
   assert.ok(rightStep.yaw < Math.PI);
+
+  // Lower sensitivity scales angular step proportionally
+  const slowStep = stepCharacterOrientation(Math.PI, 0, 1, 0, 0.05, 0.5);
+  const fastStep = stepCharacterOrientation(Math.PI, 0, 1, 0, 0.05, 1.5);
+  assert.ok(Math.PI - slowStep.yaw < Math.PI - rightStep.yaw);
+  assert.ok(Math.PI - fastStep.yaw > Math.PI - rightStep.yaw);
 
   // Pitch clamps strictly within natural bounds
   let highPitch = 0;

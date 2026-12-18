@@ -84,13 +84,27 @@ export function DrivingHud({
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-[#c7d6c9] mt-0.5 truncate">
-              <span className="truncate">{vehicle.name}</span>
-              <span aria-hidden="true">·</span>
-              <span className="truncate text-[#9eb4a2]">
-                {telemetry.openWorld && telemetry.currentTerrainLabel
-                  ? `Под колёсами: ${telemetry.currentTerrainLabel}`
-                  : TERRAIN_NAMES[destination.terrain]}
+            <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[#c7d6c9] mt-0.5">
+              <div className="flex items-center gap-1.5 min-w-0 truncate">
+                <span className="truncate">{vehicle.name}</span>
+                <span aria-hidden="true">·</span>
+                <span className="truncate text-[#9eb4a2]">
+                  {telemetry.openWorld && telemetry.currentTerrainLabel
+                    ? `Под колёсами: ${telemetry.currentTerrainLabel}`
+                    : TERRAIN_NAMES[destination.terrain]}
+                </span>
+              </div>
+              <span
+                data-testid="driving-body-integrity"
+                className={`font-mono-num font-bold shrink-0 ${
+                  telemetry.bodyIntegrity < 55
+                    ? 'text-[#ff7559]'
+                    : telemetry.bodyIntegrity < 85
+                      ? 'text-[#f2a950]'
+                      : 'text-[#87d1a5]'
+                }`}
+              >
+                Кузов: {telemetry.bodyIntegrity}%
               </span>
             </div>
 
@@ -221,34 +235,34 @@ export function DrivingHud({
         )}
       </div>
 
-      {/* CENTER: Vehicle Stuck Rescue Card («МАШИНА ЗАСТРЯЛА!») */}
+      {/* CENTER: Non-blocking Vehicle Stuck Banner («МАШИНА ЗАСТРЯЛА!») — keeps bottom ◀ ▶ ТОРМ. ГАЗ interactive! */}
       {telemetry.isStuck && (
-        <div className="flex-1 min-h-0 flex items-center justify-center pointer-events-auto overflow-y-auto">
+        <div className="flex-1 min-h-0 flex items-start sm:items-center justify-center pointer-events-none pt-1">
           <div
             data-testid="driving-stuck-card"
-            className="hud-panel-warm border-2 border-[#e0522b]/80 rounded-2xl p-4 sm:p-5 max-w-md w-full text-center shadow-2xl space-y-3"
+            className="pointer-events-auto hud-panel-warm border-2 border-[#e0522b]/80 rounded-2xl px-3.5 py-2.5 sm:p-4 max-w-md w-full text-center shadow-2xl space-y-2"
           >
-            <div className="flex items-center justify-center gap-2 text-[#ff7b5c] font-display text-xl sm:text-2xl font-bold tracking-wide">
-              <AlertTriangle className="w-6 h-6 shrink-0" />
+            <div className="flex items-center justify-center gap-2 text-[#ff7b5c] font-display text-base sm:text-xl font-bold tracking-wide">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
               <span>МАШИНА ЗАСТРЯЛА!</span>
             </div>
-            <p className="text-xs sm:text-sm text-[#e6eee7] leading-relaxed">
+            <p className="text-[11px] sm:text-xs text-[#e6eee7] leading-snug">
               {telemetry.stuckReason ??
-                'Техника не прошла по бездорожью и увязла в грязи. Вернитесь домой и выберите подходящий транспорт.'}
+                'Техника увязла в грязи. Попробуйте выбраться самостоятельно или вызовите эвакуатор.'}
             </p>
             {telemetry.canRockFree && (
-              <div className="text-xs text-[#e6be6c] font-semibold">
-                Совет: попробуйте зажать «ТОРМ.» (задний ход), чтобы вырваться в раскачку, или вызовите эвакуатор.
+              <div className="text-[11px] text-[#e6be6c] font-semibold leading-snug">
+                Жмите «ТОРМ.» (S) и «◀ ▶» для раскачки, чтобы выехать из грязи!
               </div>
             )}
             <button
               type="button"
               data-testid="driving-rescue-home"
               onClick={onRescueToHome}
-              className="w-full py-3 px-4 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-display text-sm sm:text-base font-bold flex items-center justify-center gap-2 cursor-pointer shadow-lg"
+              className="w-full py-2 px-3 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-display text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-lg"
             >
               <Home className="w-4 h-4" />
-              <span>Эвакуатор домой (сменить транспорт)</span>
+              <span>Эвакуатор домой</span>
             </button>
           </div>
         </div>

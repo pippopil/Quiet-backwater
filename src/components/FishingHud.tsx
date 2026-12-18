@@ -30,6 +30,7 @@ import {
   evaluateBiteForecast,
   evaluateKeepnetCapacity,
   formatTimeHours,
+  getLureDepthProfile,
 } from '../game/fishingEngine';
 import type { SpotActivityEvaluation } from '../game/fishMigration';
 import type {
@@ -37,6 +38,7 @@ import type {
   CameraMode,
   FishingPhase,
   PlayerSaveState,
+  SpinningRetrieveStyle,
   WaterBody,
 } from '../game/types';
 
@@ -57,6 +59,7 @@ interface QuickTackleDrawerProps {
   onClose: () => void;
   onOpenCraft: () => void;
   onToggleHardcore: () => void;
+  onChangeTouchSensitivity?: (val: number) => void;
 }
 
 export function QuickTackleDrawer({
@@ -67,6 +70,7 @@ export function QuickTackleDrawer({
   onClose,
   onOpenCraft,
   onToggleHardcore,
+  onChangeTouchSensitivity,
 }: QuickTackleDrawerProps) {
   const [draftRodId, setDraftRodId] = useState(save.equipped.rodId);
   const [draftReelId, setDraftReelId] = useState(save.equipped.reelId);
@@ -343,6 +347,30 @@ export function QuickTackleDrawer({
               : tipText}
           </div>
         </div>
+
+        {onChangeTouchSensitivity && (
+          <div className="pt-2 border-t border-white/10 space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <label htmlFor="quick-sens-slider" className="text-[#a9baa9]">
+                Чувствительность сенсора
+              </label>
+              <span className="font-mono-num font-bold text-[#e6be6c]">
+                {Math.round((save.touchSensitivity ?? 0.65) * 100)}%
+              </span>
+            </div>
+            <input
+              id="quick-sens-slider"
+              data-testid="quick-sensitivity-slider"
+              type="range"
+              min={25}
+              max={160}
+              step={5}
+              value={Math.round((save.touchSensitivity ?? 0.65) * 100)}
+              onChange={(e) => onChangeTouchSensitivity(Number(e.target.value) / 100)}
+              className="w-full accent-[#d49a38] cursor-pointer"
+            />
+          </div>
+        )}
       </div>
 
       {/* Sticky Confirm Footer */}
@@ -373,7 +401,12 @@ interface FishingHudProps {
   water: WaterBody;
   phase: FishingPhase;
   castPower: number;
+  castDistanceM: number;
+  lureDistanceM: number;
   castDepthM: number;
+  floatDepthM: number;
+  lureDepthM: number;
+  spinningStyle: SpinningRetrieveStyle;
   fight: ActiveFightState | null;
   spotActivity: SpotActivityEvaluation;
   statusMessage: string | null;
@@ -395,6 +428,9 @@ interface FishingHudProps {
   onUseLandingNet: () => void;
   onRetrieveLine: () => void;
   onChangeDrag: (drag: number) => void;
+  onChangeFloatDepth: (depthM: number) => void;
+  onChangeSpinningStyle: (style: SpinningRetrieveStyle) => void;
+  onChangeTouchSensitivity: (val: number) => void;
   onConfirmTackle: (payload: TackleConfirmPayload) => void;
   onToggleHardcore: () => void;
   onAdvanceTime: () => void;
@@ -405,7 +441,12 @@ export function FishingHud({
   water,
   phase,
   castPower,
+  castDistanceM,
+  lureDistanceM,
   castDepthM,
+  floatDepthM,
+  lureDepthM,
+  spinningStyle,
   fight,
   spotActivity,
   statusMessage,
@@ -427,17 +468,39 @@ export function FishingHud({
   onUseLandingNet,
   onRetrieveLine,
   onChangeDrag,
+  onChangeFloatDepth,
+  onChangeSpinningStyle,
+  onChangeTouchSensitivity,
   onConfirmTackle,
   onToggleHardcore,
   onAdvanceTime,
 }: FishingHudProps) {
   const [tackleOpen, setTackleOpen] = useState(false);
 
-  const rod = ROD_BY_ID[save.equipped.rodId];
-  const line = LINE_BY_ID[save.equipped.lineId];
+  const rod = ROD_BY_ID[save.equipped.rodId] ?? ROD_BY_ID['rod_float_bamboo'];
+  const line = LINE_BY_ID[save.equipped.lineId] ?? LINE_BY_ID['line_mono_020'];
   const bait = BAIT_BY_ID[save.equipped.baitId];
   const baitCount = bait?.isLure ? '∞' : String(save.baitInventory[save.equipped.baitId] ?? 0);
   const keepnetCap = evaluateKeepnetCapacity(save);
+  const lureProfile = getLureDepthProfile(save.equipped.baitId);
+  const activeBaitDepthM =
+    rod.rigType === 'float'
+      ? Math.min(castDepthM, floatDepthM)
+      : rod.rigType === 'feeder'
+        ? castDepthM
+        : phase === 'idle' || phase === 'charging'
+          ? Math.min(Math.max(0.3, castDepthM - 0.1), lureProfile.cruiseDepthM)
+          : Math.min(castDepthM, lureDepthM);
+
+  const depthFraction = activeBaitDepthM / Math.max(0.5, castDepthM);
+  const distFromBottomM = Math.max(0, castDepthM - activeBaitDepthM);
+  const feedingLayerLabel =
+    depthFraction <= 0.34 || activeBaitDepthM <= 0.7
+      ? 'Поверхность'
+      : distFromBottomM <= 0.65 || depthFraction >= 0.72
+        ? 'У дна'
+        : 'Толща воды';
+  const depthMarkerPct = Math.round(Math.max(7, Math.min(93, depthFraction * 100)));
 
   const forecast = evaluateBiteForecast(
     water,
@@ -447,6 +510,8 @@ export function FishingHud({
     castDepthM,
     spotActivity.multiplier,
     spotActivity.label,
+    spinningStyle,
+    activeBaitDepthM,
   );
 
   const pressureArrow =
@@ -479,7 +544,11 @@ export function FishingHud({
   const primaryButtonClass =
     phase === 'fighting'
       ? 'bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] border-2 border-[#fff0c2]'
-      : 'bg-[#2a6b4e] hover:bg-[#347f5d] text-[#f4f7f2] border border-[#72b895]/45';
+      : rod.rigType === 'spinning'
+        ? 'bg-[#1f6a75] hover:bg-[#28818f] text-[#f2fafb] border border-[#82d9e4]/50'
+        : rod.rigType === 'feeder'
+          ? 'bg-[#6b4d2a] hover:bg-[#825e35] text-[#faf5ec] border border-[#dfb885]/45'
+          : 'bg-[#2a6b4e] hover:bg-[#347f5d] text-[#f4f7f2] border border-[#72b895]/45';
 
   const hookSetButtonClass =
     phase === 'biting'
@@ -676,10 +745,106 @@ export function FishingHud({
         </div>
       </div>
 
-      {/* CENTER-TOP SUBTLE TOAST OR FIGHT TELEMETRY (flex-1 min-h-0 guarantees top & bottom bars never slide off screen!) */}
-      <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-1.5 pointer-events-none overflow-hidden">
+      {/* CENTER-TOP SUBTLE TOAST OR FIGHT TELEMETRY + BAIT DEPTH MINI-WINDOW */}
+      <div className="flex-1 min-h-0 relative flex flex-col items-center justify-center gap-1.5 pointer-events-none overflow-hidden">
+        {/* Live Water-Column Depth Mini-Window (top-right inside middle band) */}
+        <div
+          data-testid="bait-depth-window"
+          className="hud-panel hud-compact-depth-window pointer-events-auto absolute right-0 top-1 sm:top-2 z-10 rounded-xl px-2.5 py-2 w-[144px] sm:w-[168px] border-[#6ec2cf]/35"
+        >
+          <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[#9fd7df] uppercase tracking-wider mb-1.5">
+            <span>Глубина</span>
+            <span className="font-mono-num text-[#d8e7da]">
+              Дно {castDepthM.toFixed(1)}м
+            </span>
+          </div>
+          <div className="flex items-stretch gap-2">
+            {/* Vertical Water Column Diagram */}
+            <div
+              className="relative w-3 rounded-full overflow-hidden border border-white/20 shrink-0"
+              style={{
+                background:
+                  'linear-gradient(180deg, rgba(64,174,196,0.9) 0%, rgba(28,96,118,0.92) 62%, rgba(72,56,36,0.96) 100%)',
+              }}
+              aria-hidden="true"
+            >
+              <div className="absolute inset-x-0 top-1/3 border-t border-dashed border-white/25" />
+              <div className="absolute inset-x-0 top-2/3 border-t border-dashed border-white/25" />
+              <div
+                className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-[#ffd678] border border-[#14201a] shadow"
+                style={{ top: `${depthMarkerPct}%` }}
+              />
+            </div>
+
+            {/* Depth Readout + Inline Float Adjustment */}
+            <div className="flex-1 min-w-0 flex flex-col justify-between gap-1">
+              <div className="leading-tight">
+                <div className="text-[10px] text-[#a9c1b1]">
+                  {rod.rigType === 'spinning'
+                    ? 'Блесна'
+                    : rod.rigType === 'feeder'
+                      ? 'Кормушка'
+                      : 'Наживка'}
+                </div>
+                <div
+                  data-testid="bait-depth-value"
+                  className="font-mono-num text-sm sm:text-base font-bold text-[#f7e2aa]"
+                >
+                  {activeBaitDepthM.toFixed(1)} м
+                </div>
+                <div
+                  data-testid="bait-depth-layer"
+                  className="text-[10px] font-semibold text-[#84d8e2] truncate"
+                >
+                  {feedingLayerLabel}
+                </div>
+              </div>
+
+              {rod.rigType === 'float' ? (
+                <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/10 font-mono-num">
+                  <button
+                    type="button"
+                    data-testid="depth-window-minus"
+                    disabled={phase !== 'idle' || floatDepthM <= 0.45}
+                    onClick={() =>
+                      onChangeFloatDepth(Math.max(0.4, Math.round((floatDepthM - 0.2) * 10) / 10))
+                    }
+                    title="Уменьшить глубину спуска"
+                    className="w-6 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer text-xs"
+                  >
+                    −
+                  </button>
+                  <span className="text-[10px] text-[#c3d5c6]">Спуск</span>
+                  <button
+                    type="button"
+                    data-testid="depth-window-plus"
+                    disabled={phase !== 'idle' || floatDepthM >= 4.45}
+                    onClick={() =>
+                      onChangeFloatDepth(Math.min(4.5, Math.round((floatDepthM + 0.2) * 10) / 10))
+                    }
+                    title="Увеличить глубину спуска"
+                    className="w-6 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer text-xs"
+                  >
+                    +
+                  </button>
+                </div>
+              ) : (
+                <div className="text-[9px] text-[#9eb4a5] pt-0.5 border-t border-white/10 leading-tight">
+                  {rod.rigType === 'feeder'
+                    ? 'Строго со дна'
+                    : phase === 'idle'
+                      ? `Горизонт: ~${lureProfile.cruiseDepthM.toFixed(1)} м`
+                      : lureProfile.isTopwater
+                        ? 'Поверхностная'
+                        : 'Пауза — тонет'}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
         {statusMessage && (
-          <div className="hud-panel-warm px-3.5 py-1.5 rounded-xl text-[11px] sm:text-sm font-semibold text-[#f8e7c4] text-center max-w-md shrink-0">
+          <div className="hud-panel-warm px-3.5 py-1.5 rounded-xl text-[11px] sm:text-sm font-semibold text-[#f8e7c4] text-center max-w-[min(220px,54vw)] sm:max-w-md shrink-0">
             {statusMessage}
           </div>
         )}
@@ -704,7 +869,7 @@ export function FishingHud({
             {fight.behaviorHint && (
               <div
                 data-testid="fight-behavior-hint"
-                className={`text-[11px] sm:text-xs font-semibold mb-1.5 truncate ${
+                className={`text-[11px] sm:text-xs font-semibold mb-1 truncate ${
                   fight.needsLandingNetNow
                     ? 'text-[#7ff0ad]'
                     : fight.isJumping
@@ -713,6 +878,18 @@ export function FishingHud({
                 }`}
               >
                 {fight.behaviorHint}
+              </div>
+            )}
+            {fight.overloadWarning && (
+              <div
+                data-testid="fight-overload-warning"
+                className={`text-[10px] sm:text-[11px] font-bold mb-1.5 truncate ${
+                  fight.overloadWarning === 'overloaded' ? 'text-[#ff8569]' : 'text-[#f2c464]'
+                }`}
+              >
+                {fight.overloadWarning === 'overloaded'
+                  ? `Превышен предел снасти (${fight.weakestGearLabel ?? 'Снасть'})!`
+                  : `На пределе возможностей (${fight.weakestGearLabel ?? 'Снасть'})`}
               </div>
             )}
 
@@ -798,6 +975,7 @@ export function FishingHud({
               onClose={() => setTackleOpen(false)}
               onOpenCraft={() => onOpenHub('craft')}
               onToggleHardcore={onToggleHardcore}
+              onChangeTouchSensitivity={onChangeTouchSensitivity}
             />
           )}
 
@@ -807,7 +985,7 @@ export function FishingHud({
               data-testid="quick-tackle-toggle"
               onClick={() => setTackleOpen((v) => !v)}
               aria-expanded={tackleOpen}
-              className="sm:order-2 hud-panel hover:border-[#d4a853]/60 rounded-xl px-2.5 py-1.5 sm:px-3 sm:py-2 text-left cursor-pointer max-w-[144px] sm:max-w-[195px]"
+              className="sm:order-2 hud-panel hover:border-[#d4a853]/60 rounded-xl px-2 py-1.5 sm:px-3 sm:py-2 text-left cursor-pointer max-w-[126px] sm:max-w-[195px]"
             >
               <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-[#e6be6c] truncate">
                 <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
@@ -835,8 +1013,115 @@ export function FishingHud({
           </div>
         </div>
 
-        {/* Bottom-Right: Cast/Hook/Reel Actions + 360° Spatial Rotation Joystick */}
-        <div className="flex flex-col items-end gap-1.5 sm:gap-2 pointer-events-auto">
+        {/* Bottom-Right: Rig-Specific Telemetry Strip + Cast/Hook/Reel Actions + 360° Joystick */}
+        <div className="flex flex-col items-end gap-1 sm:gap-1.5 pointer-events-auto">
+          {phase !== 'fighting' && (
+            <>
+              {rod.rigType === 'float' && (
+                <div
+                  data-testid="rig-hud-float"
+                  className="hud-panel hud-compact-rig-strip rounded-xl px-2 py-1 sm:px-3 sm:py-1.5 border-[#d4a853]/40 flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs"
+                >
+                  <span className="font-semibold text-[#f0cb78] whitespace-nowrap">
+                    <span className="hidden sm:inline">Поплавок · </span>
+                    {phase === 'biting'
+                      ? 'Клюёт!'
+                      : phase === 'waiting'
+                        ? 'На волне'
+                        : 'Готов'}
+                  </span>
+                  <div className="flex items-center gap-1 font-mono-num">
+                    <span className="text-[#b6cab9]">Спуск</span>
+                    <button
+                      type="button"
+                      data-testid="float-depth-minus"
+                      disabled={phase !== 'idle' || floatDepthM <= 0.45}
+                      onClick={() => onChangeFloatDepth(Math.max(0.4, Math.round((floatDepthM - 0.2) * 10) / 10))}
+                      className="w-5 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer"
+                    >
+                      −
+                    </button>
+                    <span className="text-[#f5e3b6] font-bold w-8 text-center">
+                      {floatDepthM.toFixed(1)}м
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="float-depth-plus"
+                      disabled={phase !== 'idle' || floatDepthM >= 4.45}
+                      onClick={() => onChangeFloatDepth(Math.min(4.5, Math.round((floatDepthM + 0.2) * 10) / 10))}
+                      className="w-5 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {rod.rigType === 'spinning' && (
+                <div
+                  data-testid="rig-hud-spinning"
+                  className="hud-panel hud-compact-rig-strip rounded-xl px-2 py-1 sm:px-3 sm:py-1.5 border-[#6ec2cf]/45 flex flex-col items-end gap-1 text-[10px] sm:text-xs"
+                >
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: 'steady', label: 'Равномерная' },
+                        { id: 'jig', label: 'Ступенька' },
+                        { id: 'twitch', label: 'Твичинг' },
+                      ] as const
+                    ).map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        data-testid={`spin-style-${st.id}`}
+                        onClick={() => onChangeSpinningStyle(st.id)}
+                        className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer whitespace-nowrap ${
+                          spinningStyle === st.id
+                            ? 'bg-[#21727e] text-white'
+                            : 'bg-[#101c18] text-[#9ebcc2] hover:text-white'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                  {(phase === 'waiting' || phase === 'biting') && (
+                    <div className="w-full flex items-center gap-2 font-mono-num text-[10px]">
+                      <span className="text-[#8ad3de] whitespace-nowrap">
+                        Дист: {lureDistanceM.toFixed(1)}/{castDistanceM.toFixed(0)} м
+                      </span>
+                      <div className="flex-1 h-1.5 bg-black/55 rounded-full overflow-hidden min-w-[60px]">
+                        <div
+                          className="h-full bg-[#5ec5d4]"
+                          style={{
+                            width: `${Math.min(100, Math.max(4, Math.round((lureDistanceM / Math.max(1, castDistanceM)) * 100)))}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {rod.rigType === 'feeder' && (
+                <div
+                  data-testid="rig-hud-feeder"
+                  className="hud-panel hud-compact-rig-strip rounded-xl px-2.5 py-1 sm:px-3 sm:py-1.5 border-[#cfa06c]/40 flex items-center gap-2 text-[10px] sm:text-xs font-mono-num"
+                >
+                  <span className="font-semibold text-[#e6be8c]">
+                    Квивертип ·{' '}
+                    {phase === 'biting'
+                      ? 'Дрожит!'
+                      : phase === 'waiting'
+                        ? 'Кормушка на дне'
+                        : 'Фидер готов'}
+                  </span>
+                  <span className="text-[#bfd0c2]">Дно {castDepthM.toFixed(1)}м</span>
+                </div>
+              )}
+            </>
+          )}
+
           {phase === 'charging' && (
             <div className="hud-panel rounded-xl px-3 py-1.5 sm:py-2 w-36 sm:w-40">
               <div className="flex justify-between text-[11px] text-[#d9e5da] mb-1">
@@ -933,7 +1218,7 @@ export function FishingHud({
                       onPrimaryActionUp();
                     }
                   }}
-                  className={`touch-none select-none hud-compact-action-btn min-w-[112px] sm:min-w-[158px] h-11 sm:h-14 px-3.5 sm:px-6 rounded-2xl font-display text-sm sm:text-xl font-bold tracking-wide shadow-2xl flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-transform active:scale-95 ${primaryButtonClass}`}
+                  className={`touch-none select-none hud-compact-action-btn min-w-[98px] sm:min-w-[158px] h-11 sm:h-14 px-3 sm:px-6 rounded-2xl font-display text-sm sm:text-xl font-bold tracking-wide shadow-2xl flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-transform active:scale-95 ${primaryButtonClass}`}
                 >
                   <Anchor className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
                   <span>{primaryLabel}</span>

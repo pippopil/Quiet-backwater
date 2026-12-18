@@ -27,6 +27,10 @@ import {
   type DrivingTelemetry,
 } from './game/engine3d/FishingWorld3D';
 import {
+  calculateVehicleRepairCost,
+  createHealthyVehicleDamage,
+} from './game/engine3d/vehiclePhysics';
+import {
   advanceTimeOfDay,
   applyGroundbaitBatchInSave,
   applyHardcoreRewardMultiplier,
@@ -43,11 +47,13 @@ import {
   evaluateBiteForecast,
   evaluateKeepnetCapacity,
   generateWeather,
+  getLureDepthProfile,
   recordArtifactInSave,
   recordCatchInSave,
   rollArtifactCatch,
   selectHookedFish,
   stepFightPhysics,
+  stepSpinningLureDepth,
 } from './game/fishingEngine';
 import {
   createLakeMigrationState,
@@ -76,6 +82,7 @@ import type {
   PlayerSaveState,
   SceneMode,
   Season,
+  SpinningRetrieveStyle,
   TimeOfDay,
   VehicleClass,
 } from './game/types';
@@ -110,7 +117,11 @@ export default function App() {
   const [phase, setPhase] = useState<FishingPhase>('idle');
   const [castPower, setCastPower] = useState(0);
   const [castDistanceM, setCastDistanceM] = useState(14);
+  const [lureDistanceM, setLureDistanceM] = useState(14);
   const [castDepthM, setCastDepthM] = useState(2.2);
+  const [floatDepthM, setFloatDepthM] = useState(1.6);
+  const [lureDepthM, setLureDepthM] = useState(1.1);
+  const [spinningStyle, setSpinningStyle] = useState<SpinningRetrieveStyle>('steady');
   const [fight, setFight] = useState<ActiveFightState | null>(null);
   const [pendingCatch, setPendingCatch] = useState<CaughtFish | null>(null);
   const [pendingArtifact, setPendingArtifact] = useState<CaughtArtifact | null>(null);
@@ -139,6 +150,7 @@ export default function App() {
     openWorld: false,
     currentTerrainLabel: '',
     navTargets: [],
+    bodyIntegrity: 100,
   });
 
   // Refs for stable WebGL & 60Hz fishing loop without remounting Three.js canvas
@@ -151,7 +163,11 @@ export default function App() {
   const fightRef = useRef(fight);
   const castPowerRef = useRef(castPower);
   const castDistanceRef = useRef(castDistanceM);
+  const lureDistanceRef = useRef(lureDistanceM);
   const castDepthRef = useRef(castDepthM);
+  const floatDepthRef = useRef(floatDepthM);
+  const lureDepthRef = useRef(lureDepthM);
+  const spinningStyleRef = useRef(spinningStyle);
   const hubOpenRef = useRef(false);
   const photoModeRef = useRef(false);
   const pendingCatchRef = useRef<CaughtFish | null>(null);
@@ -184,7 +200,11 @@ export default function App() {
   fightRef.current = fight;
   castPowerRef.current = castPower;
   castDistanceRef.current = castDistanceM;
+  lureDistanceRef.current = lureDistanceM;
   castDepthRef.current = castDepthM;
+  floatDepthRef.current = floatDepthM;
+  lureDepthRef.current = lureDepthM;
+  spinningStyleRef.current = spinningStyle;
   hubOpenRef.current = hubTab !== null;
   photoModeRef.current = photoMode;
   pendingCatchRef.current = pendingCatch;
@@ -237,7 +257,10 @@ export default function App() {
 
   useEffect(() => {
     worldRef.current?.setVehicleClass(save.selectedVehicleId);
-  }, [save.selectedVehicleId]);
+    worldRef.current?.setVehicleDamage(
+      save.vehicleDamage?.[save.selectedVehicleId] ?? createHealthyVehicleDamage(),
+    );
+  }, [save.selectedVehicleId, save.vehicleDamage]);
 
   useEffect(() => {
     const aperture = (photoBlur / 100) * 0.0042;
@@ -247,6 +270,15 @@ export default function App() {
   useEffect(() => {
     worldRef.current?.setRodEquipped(rodEquipped);
   }, [rodEquipped]);
+
+  useEffect(() => {
+    worldRef.current?.setTouchSensitivity(save.touchSensitivity ?? 0.65);
+  }, [save.touchSensitivity]);
+
+  const handleChangeTouchSensitivity = useCallback((val: number) => {
+    const clamped = Math.round(Math.max(0.25, Math.min(1.6, val)) * 100) / 100;
+    setSave((prev) => ({ ...prev, touchSensitivity: clamped }));
+  }, []);
 
   const handleToggleRodEquipped = useCallback(() => {
     if (phaseRef.current !== 'idle') return;
@@ -334,6 +366,64 @@ export default function App() {
           const dest = drivingDestRef.current;
           if (dest) handleArrival(dest, reachedWaterId);
         },
+        onVehicleDamageImpact: (impactStrength, kind) => {
+          soundEngine.playImpact(impactStrength);
+          haptics.pulseHookSet();
+          const vId = saveRef.current.selectedVehicleId;
+          const curDmg = saveRef.current.vehicleDamage?.[vId] ?? createHealthyVehicleDamage();
+          const loss = Math.round(7 + impactStrength * 16);
+          const nextIntegrity = Math.max(15, curDmg.bodyIntegrity - loss);
+          const nextFlats: [boolean, boolean, boolean, boolean] = [...curDmg.flatTires];
+          let nextHood = curDmg.hoodDented;
+          let nextBumper = curDmg.detachedBumper;
+          let nextMirror = curDmg.detachedMirror;
+          let eventLabel = 'Удар о препятствие — помята обшивка кузова!';
+
+          if (kind === 'rock' || kind === 'ditch' || (impactStrength > 0.65 && Math.random() < 0.45)) {
+            const healthyIdx = nextFlats.findIndex((f) => !f);
+            if (healthyIdx >= 0) {
+              nextFlats[healthyIdx] = true;
+              eventLabel = 'Пробито колесо! Машину уводит в сторону.';
+            } else {
+              nextBumper = true;
+              eventLabel = 'Сильный удар — повреждён передний бампер!';
+            }
+          } else if (kind === 'barrier' || kind === 'log') {
+            if (!nextBumper) {
+              nextBumper = true;
+              eventLabel = 'Оторван передний бампер!';
+            } else if (!nextHood) {
+              nextHood = true;
+              eventLabel = 'Помят капот!';
+            }
+          } else {
+            if (!nextMirror && Math.random() < 0.6) {
+              nextMirror = true;
+              eventLabel = 'Снесено боковое зеркало!';
+            } else if (!nextHood) {
+              nextHood = true;
+              eventLabel = 'Вмятина на капоте от столкновения!';
+            } else if (!nextBumper) {
+              nextBumper = true;
+              eventLabel = 'Повреждён передний бампер!';
+            }
+          }
+
+          setSave((prev) => ({
+            ...prev,
+            vehicleDamage: {
+              ...(prev.vehicleDamage ?? {}),
+              [vId]: {
+                bodyIntegrity: nextIntegrity,
+                flatTires: nextFlats,
+                detachedBumper: nextBumper,
+                detachedMirror: nextMirror,
+                hoodDented: nextHood,
+              },
+            },
+          }));
+          showToast(`${eventLabel} Кузов: ${nextIntegrity}%`, 2600);
+        },
         onAnglerPositionChange: (depthM) => {
           setCastDepthM(depthM);
         },
@@ -364,6 +454,10 @@ export default function App() {
     world.setShellState(shellStateRef.current);
     world.setCameraMode(initial.cameraMode);
     world.setSceneMode(sceneModeRef.current);
+    world.setTouchSensitivity(initial.touchSensitivity ?? 0.65);
+    world.setVehicleDamage(
+      initial.vehicleDamage?.[initial.selectedVehicleId] ?? createHealthyVehicleDamage(),
+    );
     worldRef.current = world;
 
     return () => {
@@ -382,10 +476,13 @@ export default function App() {
       rigType: rod?.rigType ?? 'float',
       castPower,
       castDistanceM,
+      lureDistanceM,
+      floatDepthM,
+      spinningStyle,
       biteIntensity: phase === 'biting' ? 1 : 0,
       fight,
     });
-  }, [phase, castPower, castDistanceM, fight, save.equipped.rodId]);
+  }, [phase, castPower, castDistanceM, lureDistanceM, floatDepthM, spinningStyle, fight, save.equipped.rodId]);
 
   const startGame = useCallback(() => {
     if (document.activeElement instanceof HTMLElement) {
@@ -449,6 +546,8 @@ export default function App() {
     const power = Math.max(0.28, castPowerRef.current);
     const distM = Math.round((6 + power * (rod.castRangeM - 6)) * 10) / 10;
     setCastDistanceM(distM);
+    setLureDistanceM(distM);
+    lureDistanceRef.current = distM;
     setPhase('casting');
     soundEngine.playCast();
 
@@ -486,6 +585,18 @@ export default function App() {
       );
       spotActivityRef.current = spot;
       setSpotActivity(spot);
+      const initialBaitDepth =
+        equippedRod?.rigType === 'float'
+          ? Math.min(castDepthRef.current, floatDepthRef.current)
+          : equippedRod?.rigType === 'feeder'
+            ? castDepthRef.current
+            : Math.min(
+                Math.max(0.25, castDepthRef.current - 0.1),
+                Math.max(0.25, getLureDepthProfile(saveRef.current.equipped.baitId).cruiseDepthM * 0.35),
+              );
+      lureDepthRef.current = initialBaitDepth;
+      setLureDepthM(Math.round(initialBaitDepth * 10) / 10);
+
       const forecast = evaluateBiteForecast(
         water,
         saveRef.current.weather,
@@ -494,6 +605,8 @@ export default function App() {
         castDepthRef.current,
         spot.multiplier,
         spot.label,
+        spinningStyleRef.current,
+        initialBaitDepth,
       );
       const timing = computeBiteTiming(forecast.percent, equippedRod?.sensitivity ?? 1.0);
       biteCountdownRef.current = timing.waitSec;
@@ -520,12 +633,22 @@ export default function App() {
       return;
     }
 
+    const equippedRod = ROD_BY_ID[st.equipped.rodId];
+    const activeBaitDepth =
+      equippedRod?.rigType === 'float'
+        ? Math.min(castDepthRef.current, floatDepthRef.current)
+        : equippedRod?.rigType === 'feeder'
+          ? castDepthRef.current
+          : lureDepthRef.current;
     const picked = selectHookedFish(
       water,
       st.weather,
       st.equipped,
       st.activeGroundbait,
       castDepthRef.current,
+      Math.random,
+      spinningStyleRef.current,
+      activeBaitDepth,
     );
     if (!picked) {
       setPhase('idle');
@@ -535,12 +658,14 @@ export default function App() {
 
     soundEngine.playSplash(pan);
     haptics.pulseHookSet();
+    const activeStartDist =
+      equippedRod?.rigType === 'spinning' ? lureDistanceRef.current : castDistanceRef.current;
     const newFight = createActiveFight(
       picked.species,
       picked.weightKg,
       picked.lengthCm,
       picked.trophyRank,
-      castDistanceRef.current,
+      activeStartDist,
     );
     setFight(newFight);
     setPhase('fighting');
@@ -818,14 +943,55 @@ export default function App() {
           return next >= 1 ? 0.25 : next;
         });
       } else if (p === 'waiting') {
-        // Spinning retrieve accelerates strike realistically
+        // Spinning retrieve pulls lure toward shore and accelerates strike realistically
         const rod = ROD_BY_ID[saveRef.current.equipped.rodId];
+        const reel = REEL_BY_ID[saveRef.current.equipped.reelId];
         const rigType = rod?.rigType ?? 'float';
         const isHardcore = Boolean(saveRef.current.hardcoreMode);
         const mult = rigType === 'spinning' && primaryHeldRef.current ? 1.65 : 1.0;
-        if (rigType === 'spinning' && primaryHeldRef.current) {
-          soundEngine.playReelTick(18);
+        if (rigType === 'spinning') {
+          const nextLureDepth = stepSpinningLureDepth(
+            lureDepthRef.current,
+            castDepthRef.current,
+            saveRef.current.equipped.baitId,
+            spinningStyleRef.current,
+            primaryHeldRef.current,
+            dt,
+          );
+          if (Math.abs(nextLureDepth - lureDepthRef.current) >= 0.01) {
+            lureDepthRef.current = nextLureDepth;
+            const roundedDepth = Math.round(nextLureDepth * 10) / 10;
+            setLureDepthM((prev) => (prev === roundedDepth ? prev : roundedDepth));
+          }
         }
+        if (rigType === 'spinning' && primaryHeldRef.current) {
+          soundEngine.playReelTick(18, false);
+          const styleRate =
+            spinningStyleRef.current === 'steady'
+              ? 1.8
+              : spinningStyleRef.current === 'jig'
+                ? 1.35
+                : 1.5;
+          const nextLureDist = Math.max(
+            0,
+            lureDistanceRef.current - styleRate * (reel?.retrieveSpeed ?? 1.0) * dt,
+          );
+          lureDistanceRef.current = nextLureDist;
+          setLureDistanceM(Math.round(nextLureDist * 10) / 10);
+          if (nextLureDist <= 2.5) {
+            primaryHeldRef.current = false;
+            worldRef.current?.setInputState({ reeling: false });
+            setPhase('idle');
+            showToast('Приманка доведена до берега — забросьте снова.', 1800);
+            return;
+          }
+        }
+        const activeWaitBaitDepth =
+          rigType === 'float'
+            ? Math.min(castDepthRef.current, floatDepthRef.current)
+            : rigType === 'feeder'
+              ? castDepthRef.current
+              : lureDepthRef.current;
         biteCountdownRef.current -= dt * mult;
         if (biteCountdownRef.current <= 0) {
           if (!canTriggerBiteNow(rigType, isHardcore, primaryHeldRef.current)) {
@@ -841,6 +1007,8 @@ export default function App() {
               castDepthRef.current,
               spotActivityRef.current.multiplier,
               spotActivityRef.current.label,
+              spinningStyleRef.current,
+              activeWaitBaitDepth,
             );
             const timing = computeBiteTiming(curForecast.percent, rod?.sensitivity ?? 1.0);
             biteWindowRef.current = timing.hookWindowSec + (isHardcore ? 0.35 : 0);
@@ -879,6 +1047,12 @@ export default function App() {
         if (biteWindowRef.current <= 0) {
           setPhase('waiting');
           const curWater = WATER_BY_ID[saveRef.current.currentWaterId];
+          const activeRetryDepth =
+            rod?.rigType === 'float'
+              ? Math.min(castDepthRef.current, floatDepthRef.current)
+              : rod?.rigType === 'feeder'
+                ? castDepthRef.current
+                : lureDepthRef.current;
           const curForecast = evaluateBiteForecast(
             curWater,
             saveRef.current.weather,
@@ -887,6 +1061,8 @@ export default function App() {
             castDepthRef.current,
             spotActivityRef.current.multiplier,
             spotActivityRef.current.label,
+            spinningStyleRef.current,
+            activeRetryDepth,
           );
           biteCountdownRef.current = computeBiteTiming(curForecast.percent, rod?.sensitivity ?? 1.0).retryWaitSec;
           showToast(
@@ -899,7 +1075,7 @@ export default function App() {
       } else if (p === 'fighting' && fightRef.current && !nettingInProgressRef.current) {
         const reeling = primaryHeldRef.current;
         if (reeling) {
-          soundEngine.playReelTick(fightRef.current.lineTension);
+          soundEngine.playReelTick(fightRef.current.lineTension, true);
         }
         const prevNeededNet = Boolean(fightRef.current.needsLandingNetNow);
         const nextFight = stepFightPhysics(
@@ -1242,6 +1418,9 @@ export default function App() {
       openWorld: isWaterTrip,
       currentTerrainLabel: isWaterTrip ? 'Асфальт' : '',
       navTargets: [],
+      bodyIntegrity: Math.round(
+        save.vehicleDamage?.[dest.requiredVehicle]?.bodyIntegrity ?? 100,
+      ),
     });
     setSceneMode('driving');
     worldRef.current?.startDrivingRoute(
@@ -1392,6 +1571,23 @@ export default function App() {
       selectedVehicleId: vehicleId,
     }));
     showToast(`Куплена новая техника: ${veh.name}!`);
+  };
+
+  const handleRepairVehicle = (vehicleId: VehicleClass) => {
+    const veh = VEHICLE_BY_ID[vehicleId];
+    const dmg = save.vehicleDamage?.[vehicleId];
+    const cost = calculateVehicleRepairCost(dmg, vehicleId);
+    if (!veh || cost <= 0 || save.money < cost) return;
+    soundEngine.playCoin();
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money - cost,
+      vehicleDamage: {
+        ...(prev.vehicleDamage ?? {}),
+        [vehicleId]: createHealthyVehicleDamage(),
+      },
+    }));
+    showToast(`Транспорт «${veh.name}» полностью отремонтирован за ${cost.toLocaleString('ru-RU')} ₽!`);
   };
 
   const handleSellFish = (uid: string) => {
@@ -1586,6 +1782,7 @@ export default function App() {
           onDriveToCurrentWater={handleDriveFromHomeToCurrentWater}
           onConfirmTackle={handleConfirmTackle}
           onToggleHardcore={handleToggleHardcore}
+          onChangeTouchSensitivity={handleChangeTouchSensitivity}
           onAdvanceTime={() =>
             setSave((prev) => ({ ...prev, weather: advanceTimeOfDay(prev.weather) }))
           }
@@ -1601,7 +1798,12 @@ export default function App() {
           water={currentWater}
           phase={phase}
           castPower={castPower}
+          castDistanceM={castDistanceM}
+          lureDistanceM={lureDistanceM}
           castDepthM={castDepthM}
+          floatDepthM={floatDepthM}
+          lureDepthM={lureDepthM}
+          spinningStyle={spinningStyle}
           fight={fight}
           spotActivity={spotActivity}
           statusMessage={statusMessage}
@@ -1623,6 +1825,9 @@ export default function App() {
           onUseLandingNet={handleUseLandingNet}
           onRetrieveLine={handleRetrieveLine}
           onChangeDrag={(drag) => setFight((prev) => (prev ? { ...prev, dragSetting: drag } : null))}
+          onChangeFloatDepth={setFloatDepthM}
+          onChangeSpinningStyle={setSpinningStyle}
+          onChangeTouchSensitivity={handleChangeTouchSensitivity}
           onConfirmTackle={handleConfirmTackle}
           onToggleHardcore={handleToggleHardcore}
           onAdvanceTime={() =>
@@ -1710,6 +1915,7 @@ export default function App() {
           onBuyIngredient={handleBuyIngredient}
           onBuyVehicle={handleBuyVehicle}
           onSelectVehicle={(vehicleId) => setSave((prev) => ({ ...prev, selectedVehicleId: vehicleId }))}
+          onRepairVehicle={handleRepairVehicle}
           onSellFish={handleSellFish}
           onSellAllFish={handleSellAllFish}
           onSellArtifact={handleSellArtifact}
@@ -1726,6 +1932,8 @@ export default function App() {
         <PauseModal
           weather={save.weather}
           hardcoreMode={Boolean(save.hardcoreMode)}
+          touchSensitivity={save.touchSensitivity ?? 0.65}
+          onChangeTouchSensitivity={handleChangeTouchSensitivity}
           onToggleHardcore={handleToggleHardcore}
           onResume={() => setShellState('playing')}
           onChangeSeason={handleChangeSeason}

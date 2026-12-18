@@ -253,7 +253,7 @@ export function LookJoystick({ onLookChange }: LookJoystickProps) {
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
     const maxRadius = rect.width * 0.34;
-    const out = computeJoystickVector(clientX - cx, clientY - cy, maxRadius, 0.08);
+    const out = computeJoystickVector(clientX - cx, clientY - cy, maxRadius, 0.12);
     setKnobOffset({ x: out.knobX, y: out.knobY });
     onLookRef.current(out.x, out.y);
   }, []);

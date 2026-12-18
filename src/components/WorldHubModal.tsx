@@ -45,8 +45,13 @@ import {
   evaluateGroundbaitCraft,
   evaluateKeepnetCapacity,
 } from '../game/fishingEngine';
+import {
+  calculateVehicleRepairCost,
+  getVehicleDamageSummary,
+} from '../game/engine3d/vehiclePhysics';
 import type {
   DrivingDestination,
+  FishTraitTag,
   PlayerSaveState,
   VehicleClass,
 } from '../game/types';
@@ -72,6 +77,7 @@ interface WorldHubModalProps {
   onBuyIngredient: (ingId: string) => void;
   onBuyVehicle: (vehicleId: VehicleClass) => void;
   onSelectVehicle: (vehicleId: VehicleClass) => void;
+  onRepairVehicle: (vehicleId: VehicleClass) => void;
   onSellFish: (uid: string) => void;
   onSellAllFish: () => void;
   onSellArtifact: (uid: string) => void;
@@ -90,6 +96,15 @@ const SHOP_CATEGORIES = [
   { id: 'nets', label: 'Садки и подсаки' },
   { id: 'vehicles', label: 'Техника' },
 ] as const;
+
+const SHOP_TRAIT_FILTERS: Array<{ id: 'all' | FishTraitTag; label: string }> = [
+  { id: 'all', label: 'Все' },
+  { id: 'peaceful', label: 'Мирная' },
+  { id: 'predator', label: 'Хищник' },
+  { id: 'fast_current', label: 'Течение' },
+  { id: 'wary', label: 'Осторожная' },
+  { id: 'trophy_heavy', label: 'Трофей' },
+];
 
 const FEEDING_LAYER_LABELS = {
   surface: 'Поверхность',
@@ -120,6 +135,7 @@ export function WorldHubModal({
   onBuyIngredient,
   onBuyVehicle,
   onSelectVehicle,
+  onRepairVehicle,
   onSellFish,
   onSellAllFish,
   onSellArtifact,
@@ -131,6 +147,7 @@ export function WorldHubModal({
 }: WorldHubModalProps) {
   const [tab, setTab] = useState<HubTab>(initialTab);
   const [shopCat, setShopCat] = useState<(typeof SHOP_CATEGORIES)[number]['id']>('rods');
+  const [traitFilter, setTraitFilter] = useState<'all' | FishTraitTag>('all');
 
   useEffect(() => {
     setTab(initialTab);
@@ -425,34 +442,66 @@ export function WorldHubModal({
           {/* ================= 2. TACKLE & VEHICLE SHOP ================= */}
           {tab === 'shop' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#0e1813] rounded-xl border border-white/10 w-fit">
-                {SHOP_CATEGORIES.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setShopCat(c.id)}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                      shopCat === c.id
-                        ? 'bg-[#2a6b4e] text-white'
-                        : 'text-[#afc4b3] hover:text-white'
-                    }`}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#0e1813] rounded-xl border border-white/10 w-fit">
+                  {SHOP_CATEGORIES.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setShopCat(c.id)}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                        shopCat === c.id
+                          ? 'bg-[#2a6b4e] text-white'
+                          : 'text-[#afc4b3] hover:text-white'
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+
+                {(shopCat === 'rods' || shopCat === 'reels' || shopCat === 'lines' || shopCat === 'baits') && (
+                  <div
+                    data-testid="shop-trait-filter"
+                    className="flex flex-wrap items-center gap-1 p-1 bg-[#0e1813] rounded-xl border border-white/10 w-fit"
                   >
-                    {c.label}
-                  </button>
-                ))}
+                    {SHOP_TRAIT_FILTERS.map((tf) => (
+                      <button
+                        key={tf.id}
+                        type="button"
+                        data-testid={`shop-filter-${tf.id}`}
+                        onClick={() => setTraitFilter(tf.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                          traitFilter === tf.id
+                            ? 'bg-[#d49a38] text-[#111914]'
+                            : 'text-[#9db5a3] hover:text-white'
+                        }`}
+                      >
+                        {tf.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {shopCat === 'rods' && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {RODS.map((rod) => {
+                  {RODS.filter(
+                    (rod) => traitFilter === 'all' || rod.specialization?.tags.includes(traitFilter),
+                  ).map((rod) => {
                     const owned = save.ownedRodIds.includes(rod.id);
                     return (
                       <div key={rod.id} className="bg-[#121f19] border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
                         <div>
-                          <div className="text-[11px] text-[#87d1a5] font-semibold">
+                          <div className="text-[11px] text-[#87d1a5] font-semibold font-mono-num">
                             {RIG_LABELS[rod.rigType]} · Тест до {rod.maxLoadKg} кг · Заброс {rod.castRangeM} м
                           </div>
                           <div className="font-display text-lg font-bold text-white mt-0.5">{rod.name}</div>
+                          {rod.specialization && (
+                            <div className="text-[11px] text-[#dfb96c] mt-1 font-medium">
+                              Для рыбы: {rod.specialization.targetSummary}
+                            </div>
+                          )}
                           <p className="text-xs text-[#adc0b0] mt-1">{rod.description}</p>
                         </div>
                         <div className="flex items-center justify-between pt-2 border-t border-white/10">
@@ -482,15 +531,22 @@ export function WorldHubModal({
 
               {shopCat === 'reels' && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {REELS.map((reel) => {
+                  {REELS.filter(
+                    (reel) => traitFilter === 'all' || reel.specialization?.tags.includes(traitFilter),
+                  ).map((reel) => {
                     const owned = save.ownedReelIds.includes(reel.id);
                     return (
                       <div key={reel.id} className="bg-[#121f19] border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
                         <div>
-                          <div className="text-[11px] text-[#87d1a5] font-semibold">
+                          <div className="text-[11px] text-[#87d1a5] font-semibold font-mono-num">
                             Фрикцион {reel.dragPowerKg} кг · Вымотка ×{reel.retrieveSpeed}
                           </div>
                           <div className="font-display text-lg font-bold text-white mt-0.5">{reel.name}</div>
+                          {reel.specialization && (
+                            <div className="text-[11px] text-[#dfb96c] mt-1 font-medium">
+                              Для рыбы: {reel.specialization.targetSummary}
+                            </div>
+                          )}
                           <p className="text-xs text-[#adc0b0] mt-1">{reel.description}</p>
                         </div>
                         <div className="flex items-center justify-between pt-2 border-t border-white/10">
@@ -520,15 +576,22 @@ export function WorldHubModal({
 
               {shopCat === 'lines' && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {LINES.map((line) => {
+                  {LINES.filter(
+                    (line) => traitFilter === 'all' || line.specialization?.tags.includes(traitFilter),
+                  ).map((line) => {
                     const owned = save.ownedLineIds.includes(line.id);
                     return (
                       <div key={line.id} className="bg-[#121f19] border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
                         <div>
-                          <div className="text-[11px] text-[#87d1a5] font-semibold">
+                          <div className="text-[11px] text-[#87d1a5] font-semibold font-mono-num">
                             Разрыв {line.strengthKg} кг · Заметность {Math.round(line.visibility * 100)}%
                           </div>
                           <div className="font-display text-lg font-bold text-white mt-0.5">{line.name}</div>
+                          {line.specialization && (
+                            <div className="text-[11px] text-[#dfb96c] mt-1 font-medium">
+                              Для рыбы: {line.specialization.targetSummary}
+                            </div>
+                          )}
                           <p className="text-xs text-[#adc0b0] mt-1">{line.description}</p>
                         </div>
                         <div className="flex items-center justify-between pt-2 border-t border-white/10">
@@ -558,7 +621,9 @@ export function WorldHubModal({
 
               {shopCat === 'baits' && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {BAITS.map((bait) => {
+                  {BAITS.filter(
+                    (bait) => traitFilter === 'all' || bait.specialization?.tags.includes(traitFilter),
+                  ).map((bait) => {
                     const count = save.baitInventory[bait.id] ?? 0;
                     const alreadyOwnedLure = bait.isLure && count > 0;
                     return (
@@ -569,6 +634,11 @@ export function WorldHubModal({
                             {bait.isLure ? 'Многоразовая' : `Упаковка ${bait.packSize} шт`}
                           </div>
                           <div className="font-display text-lg font-bold text-white mt-0.5">{bait.name}</div>
+                          {bait.specialization && (
+                            <div className="text-[11px] text-[#dfb96c] mt-1 font-medium">
+                              Для рыбы: {bait.specialization.targetSummary}
+                            </div>
+                          )}
                           <p className="text-xs text-[#adc0b0] mt-1">{bait.description}</p>
                         </div>
                         <div className="flex items-center justify-between pt-2 border-t border-white/10">
@@ -734,6 +804,11 @@ export function WorldHubModal({
                   {VEHICLES.map((veh) => {
                     const owned = save.ownedVehicleIds.includes(veh.id);
                     const selected = save.selectedVehicleId === veh.id;
+                    const dmg = save.vehicleDamage?.[veh.id];
+                    const integrity = Math.round(dmg?.bodyIntegrity ?? 100);
+                    const repairCost = calculateVehicleRepairCost(dmg, veh.id);
+                    const dmgItems = getVehicleDamageSummary(dmg);
+
                     return (
                       <div
                         key={veh.id}
@@ -750,23 +825,59 @@ export function WorldHubModal({
                           </div>
                           <div className="font-display text-xl font-bold text-white mt-0.5">{veh.name}</div>
                           <p className="text-xs text-[#adc0b0] mt-1.5 leading-relaxed">{veh.description}</p>
+                          {owned && (
+                            <div
+                              data-testid={`vehicle-condition-${veh.id}`}
+                              className={`mt-2.5 rounded-xl px-3 py-2 border text-xs ${
+                                repairCost > 0
+                                  ? 'bg-[#2a1916] border-[#e06d53]/40 text-[#ffb5a1]'
+                                  : 'bg-[#101c16] border-white/10 text-[#96d4ae]'
+                              }`}
+                            >
+                              <div className="font-mono-num font-bold">
+                                Состояние: {integrity}%
+                              </div>
+                              {dmgItems.length > 0 ? (
+                                <div className="text-[11px] text-[#f2b39c] mt-0.5">
+                                  Поломки: {dmgItems.join(' · ')}
+                                </div>
+                              ) : (
+                                <div className="text-[11px] text-[#83b897] mt-0.5">
+                                  Исправен, повреждений нет
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
-                        <div className="flex items-center justify-between pt-2.5 border-t border-white/10">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-white/10">
                           <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
                             {veh.price === 0 ? 'Стартовый' : `${veh.price.toLocaleString('ru-RU')} ₽`}
                           </span>
                           {owned ? (
-                            <button
-                              type="button"
-                              onClick={() => onSelectVehicle(veh.id)}
-                              className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-                                selected
-                                  ? 'bg-[#2a6b4e] text-white'
-                                  : 'bg-white/10 hover:bg-white/20 text-white'
-                              }`}
-                            >
-                              {selected ? 'Выбран в гараже' : 'Выбрать'}
-                            </button>
+                            <div className="flex items-center gap-2">
+                              {repairCost > 0 && (
+                                <button
+                                  type="button"
+                                  data-testid={`vehicle-repair-${veh.id}`}
+                                  disabled={save.money < repairCost}
+                                  onClick={() => onRepairVehicle(veh.id)}
+                                  className="px-3 py-2 rounded-lg bg-[#b94429] hover:bg-[#cf5133] disabled:opacity-40 text-white font-bold text-xs font-mono-num cursor-pointer"
+                                >
+                                  Отремонтировать ({repairCost.toLocaleString('ru-RU')} ₽)
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onSelectVehicle(veh.id)}
+                                className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                                  selected
+                                    ? 'bg-[#2a6b4e] text-white'
+                                    : 'bg-white/10 hover:bg-white/20 text-white'
+                                }`}
+                              >
+                                {selected ? 'Выбран в гараже' : 'Выбрать'}
+                              </button>
+                            </div>
                           ) : (
                             <button
                               type="button"

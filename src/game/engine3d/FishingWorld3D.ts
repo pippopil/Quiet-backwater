@@ -15,9 +15,11 @@ import type {
   FishingPhase,
   RigType,
   SceneMode,
+  SpinningRetrieveStyle,
   TerrainType,
   TimeOfDay,
   VehicleClass,
+  VehicleDamageState,
   WaterBody,
   WeatherState,
 } from '../types';
@@ -25,10 +27,13 @@ import {
   createAnglerRig,
   createLakesideCabin,
   createMooredRowboat,
+  createNpcAnglerRig,
+  createRoadHazardSign,
   createVehicleRig,
   createWoodenPier,
   type AnglerRig,
   type CabinRig,
+  type NpcAnglerRig,
   type PierRig,
   type VehicleRig,
 } from './models';
@@ -70,6 +75,7 @@ import {
 } from './worldPhysics';
 import {
   OPEN_DRIVE_HALF_WIDTH,
+  createHealthyVehicleDamage,
   createInitialVehicleState,
   driveTerrainHeightAt,
   generateRouteHazards,
@@ -111,6 +117,9 @@ export interface FishingVisualSync {
   rigType: RigType;
   castPower: number; // 0..1
   castDistanceM: number;
+  lureDistanceM?: number;
+  floatDepthM?: number;
+  spinningStyle?: SpinningRetrieveStyle;
   biteIntensity: number; // 0..1
   fight: ActiveFightState | null;
 }
@@ -130,11 +139,16 @@ export interface DrivingTelemetry {
   openWorld: boolean;
   currentTerrainLabel: string;
   navTargets: OpenWorldNavTarget[];
+  bodyIntegrity: number;
 }
 
 export interface WorldCallbacks {
   onDrivingUpdate?: (telemetry: DrivingTelemetry) => void;
   onDrivingArrived?: (reachedWaterId?: string) => void;
+  onVehicleDamageImpact?: (
+    impactStrength: number,
+    kind: 'tree' | 'rock' | 'log' | 'barrier' | 'ditch',
+  ) => void;
   onAnglerPositionChange?: (castDepthM: number) => void;
   onTimeUpdate?: (timeHours: number, timeOfDay: TimeOfDay) => void;
   onHomeProximityChange?: (nearCar: boolean, nearBench: boolean) => void;
@@ -416,6 +430,7 @@ export class FishingWorld3D {
   private angler: AnglerRig;
   private parkedVehicleContainer: THREE.Group;
   private parkedVehicleRig: VehicleRig | null = null;
+  private npcAnglers: NpcAnglerRig[] = [];
   private fishingLine: THREE.Line;
   private fishingLinePositions: Float32Array;
   private rippleRing: THREE.Mesh;
@@ -510,11 +525,15 @@ export class FishingWorld3D {
   private falseStrikeKick = 0; // snappy upward rod twitch on early hook-set
   private cameraShake = 0; // subtle camera micro-tremor for spinning strike feedback
   private rodEquipped = true;
+  private touchSensitivity = 0.65;
   private fishingSync: FishingVisualSync = {
     phase: 'idle',
     rigType: 'float',
     castPower: 0,
     castDistanceM: 12,
+    lureDistanceM: 12,
+    floatDepthM: 1.6,
+    spinningStyle: 'steady',
     biteIntensity: 0,
     fight: null,
   };
@@ -531,6 +550,8 @@ export class FishingWorld3D {
   private driveArrived = false;
   private lastDriveEmitTime = 0;
   private lastDepthEmitTime = 0;
+  private currentVehicleDamage: VehicleDamageState = createHealthyVehicleDamage();
+  private lastImpactEmitSec = -10;
 
   // Input & Loop
   private input: WorldInputState = {
@@ -1763,6 +1784,19 @@ export class FishingWorld3D {
     }
   }
 
+  public setTouchSensitivity(sens: number): void {
+    this.touchSensitivity = THREE.MathUtils.clamp(sens, 0.25, 1.6);
+    this.container.dataset.touchSensitivity = this.touchSensitivity.toFixed(2);
+  }
+
+  public setVehicleDamage(damage: VehicleDamageState): void {
+    this.currentVehicleDamage = damage;
+    this.container.dataset.driveIntegrity = String(Math.round(damage.bodyIntegrity));
+    this.activeVehicle?.applyDamageVisuals(damage);
+    this.homeVehicleRig?.applyDamageVisuals(damage);
+    this.parkedVehicleRig?.applyDamageVisuals(damage);
+  }
+
   public setFishingVisualState(sync: FishingVisualSync): void {
     const prevPhase = this.fishingSync.phase;
     this.fishingSync = sync;
@@ -1811,18 +1845,24 @@ export class FishingWorld3D {
       this.parkedVehicleContainer.remove(this.parkedVehicleContainer.children[0]);
     }
     this.parkedVehicleRig = createVehicleRig(vehicleClass, this.textures);
+    this.parkedVehicleRig.setDriverSeated(false);
+    this.parkedVehicleRig.applyDamageVisuals(this.currentVehicleDamage);
     this.parkedVehicleContainer.add(this.parkedVehicleRig.root);
 
     while (this.homeVehicleContainer.children.length > 0) {
       this.homeVehicleContainer.remove(this.homeVehicleContainer.children[0]);
     }
     this.homeVehicleRig = createVehicleRig(vehicleClass, this.textures);
+    this.homeVehicleRig.setDriverSeated(false);
+    this.homeVehicleRig.applyDamageVisuals(this.currentVehicleDamage);
     this.homeVehicleContainer.add(this.homeVehicleRig.root);
 
     if (this.activeVehicle) {
       this.drivingGroup.remove(this.activeVehicle.root);
     }
     this.activeVehicle = createVehicleRig(vehicleClass, this.textures);
+    this.activeVehicle.setDriverSeated(true);
+    this.activeVehicle.applyDamageVisuals(this.currentVehicleDamage);
     this.drivingGroup.add(this.activeVehicle.root);
     this.updateDynamicAtmosphere();
   }
@@ -2365,7 +2405,57 @@ export class FishingWorld3D {
       polygonOffsetUnits: -2,
     });
 
-    for (const haz of this.driveHazards) {
+    const roadRockMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.textures.rockMap,
+      normalMap: this.textures.rockNormal,
+      normalScale: new THREE.Vector2(1.25, 1.25),
+      roughness: 0.86,
+      metalness: 0.06,
+    });
+    const roadLogMat = new THREE.MeshStandardMaterial({
+      color: 0x5c4632,
+      map: this.textures.pineBarkMap,
+      roughness: 0.94,
+    });
+
+    // High-contrast warning signs & barrier bollards at entrances to Mud / Swamp / Ice-Water branches
+    for (const seg of OPEN_WORLD_ROAD_SEGMENTS) {
+      if (seg.terrain === 'asphalt' || seg.terrain === 'dirt' || seg.points.length < 2) continue;
+      const p0 = seg.points[0];
+      const p1 = seg.points[1];
+      const dx = p1.x - p0.x;
+      const dz = p1.z - p0.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const fx = dx / len;
+      const fz = dz / len;
+      const rx = -fz;
+      const rz = fx;
+      const distAlong = Math.min(13, len * 0.32);
+      const cx = p0.x + fx * distAlong;
+      const cz = p0.z + fz * distAlong;
+      const yaw = Math.atan2(fx, fz);
+
+      for (const side of [-1, 1]) {
+        const sx = cx + rx * side * (seg.widthM * 0.44);
+        const sz = cz + rz * side * (seg.widthM * 0.44);
+        const sy = driveTerrainHeightAt(sx, sz, seg.terrain, this.driveHazards, true);
+        const sign = createRoadHazardSign(side === -1 ? seg.terrain : 'barrier');
+        sign.position.set(sx, sy, sz);
+        sign.rotation.y = yaw + Math.PI;
+        this.roadPropsGroup.add(sign);
+        this.driveTreeObstacles.push({
+          kind: 'circle',
+          x: sx,
+          z: sz,
+          radius: 0.42,
+          obstacleKind: 'barrier',
+        });
+      }
+    }
+
+    for (let hi = 0; hi < this.driveHazards.length; hi++) {
+      const haz = this.driveHazards[hi];
       const centerY = driveTerrainHeightAt(haz.x, haz.z, 'mud', this.driveHazards, true);
       const rimY = driveTerrainHeightAt(haz.x + haz.radiusX * 0.95, haz.z, 'mud', this.driveHazards, true);
 
@@ -2381,6 +2471,25 @@ export class FishingWorld3D {
         rim.scale.set(haz.radiusX, haz.radiusZ, 1);
         rim.position.set(haz.x, rimY + 0.04, haz.z);
         this.roadPropsGroup.add(rim);
+
+        if (haz.kind === 'bog') {
+          const rockX = haz.x + (hi % 2 === 0 ? -1 : 1) * (haz.radiusX * 0.88);
+          const rockZ = haz.z - haz.radiusZ * 0.45;
+          const rockY = driveTerrainHeightAt(rockX, rockZ, 'mud', this.driveHazards, true);
+          const boulder = new THREE.Mesh(this.boulderGeo, roadRockMat);
+          boulder.scale.set(0.85, 0.58, 0.78);
+          boulder.position.set(rockX, rockY - 0.08, rockZ);
+          boulder.rotation.y = hi * 1.1;
+          boulder.castShadow = true;
+          this.roadPropsGroup.add(boulder);
+          this.driveTreeObstacles.push({
+            kind: 'circle',
+            x: rockX,
+            z: rockZ,
+            radius: 0.72,
+            obstacleKind: 'rock',
+          });
+        }
       } else if (haz.kind === 'rut') {
         for (const side of [-1.15, 1.15]) {
           const track = new THREE.Mesh(new THREE.PlaneGeometry(0.95, haz.radiusZ * 1.8), darkMudMat);
@@ -2398,6 +2507,22 @@ export class FishingWorld3D {
         trench.rotation.z = -haz.rotationY;
         trench.position.set(haz.x, centerY + 0.085, haz.z);
         this.roadPropsGroup.add(trench);
+
+        const logSide = hi % 2 === 0 ? 1 : -1;
+        const logX = haz.x + logSide * (haz.radiusX * 0.76);
+        const logZ = haz.z - 0.4;
+        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 2.5, 8), roadLogMat);
+        log.rotation.z = Math.PI / 2 + 0.08;
+        log.position.set(logX, rimY + 0.16, logZ);
+        log.castShadow = true;
+        this.roadPropsGroup.add(log);
+        this.driveTreeObstacles.push({
+          kind: 'circle',
+          x: logX,
+          z: logZ,
+          radius: 0.85,
+          obstacleKind: 'log',
+        });
       }
     }
 
@@ -2609,12 +2734,37 @@ export class FishingWorld3D {
         waterSeam.position.set(haz.x, Math.max(centerY + 0.09, rimY - 0.14), haz.z);
         this.roadPropsGroup.add(waterSeam);
 
-        // Eroded branch/log on edge of ditch as visual hazard cue
-        const branch = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.4, 7), fallenLogMat);
+        // Eroded branch/log on edge of ditch as visual & physical hazard cue
+        const branchX = haz.x + haz.radiusX * 0.78;
+        const branchZ = haz.z - 0.5;
+        const branch = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 2.5, 8), fallenLogMat);
         branch.rotation.z = Math.PI / 2 + 0.12;
-        branch.position.set(haz.x + haz.radiusX * 0.78, rimY + 0.1, haz.z - 0.5);
+        branch.position.set(branchX, rimY + 0.14, branchZ);
         branch.castShadow = true;
         this.roadPropsGroup.add(branch);
+        this.driveTreeObstacles.push({
+          kind: 'circle',
+          x: branchX,
+          z: branchZ,
+          radius: 0.85,
+          obstacleKind: 'log',
+        });
+
+        if (terrain === 'mud' || terrain === 'swamp' || terrain === 'ice_water') {
+          const signX = haz.x - haz.radiusX * 0.92;
+          const signZ = haz.z + 1.8;
+          const signY = driveTerrainHeightAt(signX, signZ, terrain, this.driveHazards);
+          const sign = createRoadHazardSign(terrain);
+          sign.position.set(signX, signY, signZ);
+          this.roadPropsGroup.add(sign);
+          this.driveTreeObstacles.push({
+            kind: 'circle',
+            x: signX,
+            z: signZ,
+            radius: 0.42,
+            obstacleKind: 'barrier',
+          });
+        }
       }
     }
 
@@ -2729,6 +2879,7 @@ export class FishingWorld3D {
     while (this.lakePropsGroup.children.length > 0) {
       this.lakePropsGroup.remove(this.lakePropsGroup.children[0]);
     }
+    this.npcAnglers = [];
     // Reset dynamic collision obstacles to base pier/cabin/vehicle colliders
     this.fishingObstacles = createBaseFishingObstacles();
 
@@ -3109,6 +3260,27 @@ export class FishingWorld3D {
       ice.computeBoundingSphere();
       this.lakePropsGroup.add(ice);
     }
+
+    // 7. Fellow NPC Anglers fishing quietly along the 360° lake shoreline
+    const npcConfigs = [
+      { theta: 0.22, jacket: 0x3b5842, cap: 0x8f552d, phase: 0.0 },
+      { theta: 2.55, jacket: 0x2d4a5c, cap: 0xb68a3b, phase: 2.1 },
+      { theta: -1.18, jacket: 0x5c4734, cap: 0x3b634a, phase: 4.3 },
+    ];
+    for (const cfg of npcConfigs) {
+      const r = lakeRadiusAtAngle(cfg.theta) + 1.45;
+      const nx = LAKE_CENTER_X + Math.cos(cfg.theta) * r;
+      const nz = LAKE_CENTER_Z + Math.sin(cfg.theta) * r;
+      const ny = Math.max(0.18, shoreHeightAt(nx, nz));
+      const npc = createNpcAnglerRig(this.textures, cfg.jacket, cfg.cap, cfg.phase);
+      npc.root.position.set(nx, ny, nz);
+      npc.root.rotation.y = directionTowardLakeWater(nx, nz);
+      npc.update(this.elapsed, 0.06);
+      this.lakePropsGroup.add(npc.root);
+      this.npcAnglers.push(npc);
+      this.fishingObstacles.push({ kind: 'circle', x: nx, z: nz, radius: 0.72 });
+    }
+    this.container.dataset.npcCount = String(this.npcAnglers.length);
   }
 
   /**
@@ -3318,6 +3490,10 @@ export class FishingWorld3D {
     this.mooredBoat.rotation.z = Math.sin(this.elapsed * 1.15 + 0.6) * 0.034 * waveEnergy;
     this.mooredBoat.rotation.x = Math.cos(this.elapsed * 0.95) * 0.018 * waveEnergy;
 
+    for (let i = 0; i < this.npcAnglers.length; i++) {
+      this.npcAnglers[i].update(this.elapsed, 0.06);
+    }
+
     // 1. Title screen scenic composition framing pier, lifelike human angler, shimmering water & forest
     if (this.shellState === 'title') {
       const a = this.elapsed * 0.14;
@@ -3353,10 +3529,11 @@ export class FishingWorld3D {
           this.input.aimDeltaX * 0.08,
           0,
           0.03,
+          this.touchSensitivity,
         );
         this.anglerYaw = nextOrient.yaw;
       } else {
-        this.lookYawOffset -= this.input.aimDeltaX * 0.005;
+        this.lookYawOffset -= this.input.aimDeltaX * 0.0042 * this.touchSensitivity;
       }
       this.input.aimDeltaX = 0;
     }
@@ -3372,6 +3549,7 @@ export class FishingWorld3D {
           this.anglerYawVel,
           this.input.lookY,
           dt,
+          this.touchSensitivity,
         );
         this.anglerYaw = nextOrient.yaw;
         this.anglerPitch = nextOrient.pitch;
@@ -3431,6 +3609,7 @@ export class FishingWorld3D {
           this.input.lookX,
           this.input.lookY,
           dt,
+          this.touchSensitivity,
         );
         let deltaYaw = nextOrient.yaw - this.lookYawOffset;
         if (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
@@ -3550,10 +3729,14 @@ export class FishingWorld3D {
     this.angler.root.updateMatrixWorld(true);
     this.angler.rodTipMarker.getWorldPosition(_v1);
 
+    const visualCastDist =
+      sync.rigType === 'spinning' && (sync.phase === 'waiting' || sync.phase === 'biting')
+        ? (sync.lureDistanceM ?? sync.castDistanceM)
+        : sync.castDistanceM;
     const activeDist =
       sync.phase === 'fighting' && sync.fight
         ? Math.max(2.2, sync.fight.distanceM * 0.85)
-        : Math.max(5, sync.castDistanceM * 0.85);
+        : Math.max(2.4, visualCastDist * 0.85);
 
     const lateralOffset =
       sync.phase === 'fighting' && sync.fight
@@ -3588,11 +3771,31 @@ export class FishingWorld3D {
         // Realistic bobber bite: sharp pre-nibbles followed by decisive plunge underwater
         const bitePlunge =
           -0.16 - Math.pow(Math.abs(Math.sin(this.elapsed * 8.2)), 0.65) * 0.26;
-        const bobDip = sync.phase === 'biting' ? bitePlunge : waveBob;
+        const floatWeightSit =
+          sync.rigType === 'float'
+            ? -THREE.MathUtils.clamp(((sync.floatDepthM ?? 1.6) - 0.6) * 0.012, 0, 0.045)
+            : 0;
+        const spinRetrieveMotion =
+          sync.rigType === 'spinning' && sync.phase === 'waiting' && this.input.reeling
+            ? sync.spinningStyle === 'jig'
+              ? Math.sin(this.elapsed * 5.8) * 0.07 - 0.06
+              : sync.spinningStyle === 'twitch'
+                ? Math.sin(this.elapsed * 14) * 0.04
+                : Math.sin(this.elapsed * 4.2) * 0.025
+            : 0;
+        const bobDip =
+          sync.phase === 'biting'
+            ? bitePlunge
+            : waveBob + floatWeightSit + spinRetrieveMotion;
         const biteDriftX =
           sync.phase === 'biting' && sync.rigType === 'float'
             ? Math.sin(this.elapsed * 6.5) * 0.22
-            : 0;
+            : sync.rigType === 'spinning' &&
+                sync.phase === 'waiting' &&
+                this.input.reeling &&
+                sync.spinningStyle === 'twitch'
+              ? Math.sin(this.elapsed * 11) * 0.16
+              : 0;
         const biteDriftZ =
           sync.phase === 'biting' && sync.rigType === 'float'
             ? Math.cos(this.elapsed * 5.2) * 0.18
@@ -3792,6 +3995,7 @@ export class FishingWorld3D {
         this.input.aimDeltaX * 0.08,
         0,
         0.03,
+        this.touchSensitivity,
       );
       this.anglerYaw = nextOrient.yaw;
       this.input.aimDeltaX = 0;
@@ -3806,6 +4010,7 @@ export class FishingWorld3D {
         this.anglerYawVel,
         this.input.lookY,
         dt,
+        this.touchSensitivity,
       );
       this.anglerYaw = nextOrient.yaw;
       this.anglerPitch = nextOrient.pitch;
@@ -3941,6 +4146,7 @@ export class FishingWorld3D {
       this.driveTreeObstacles,
       dt,
       this.driveOpenWorld,
+      this.currentVehicleDamage,
     );
 
     const veh = this.vehState;
@@ -3948,20 +4154,27 @@ export class FishingWorld3D {
     this.driveHeading = veh.heading;
     this.driveSpeedMs = veh.speedMs;
 
+    if (veh.lastImpactStrength > 0.2 && this.elapsed - this.lastImpactEmitSec >= 0.48) {
+      this.lastImpactEmitSec = this.elapsed;
+      this.cameraShake = Math.max(this.cameraShake, veh.lastImpactStrength * 1.4);
+      this.callbacks.onVehicleDamageImpact?.(veh.lastImpactStrength, veh.lastImpactKind ?? 'rock');
+    }
+
     const forwardX = -Math.sin(veh.heading);
     const forwardZ = -Math.cos(veh.heading);
     const maxSpeedMs = Math.max(1, spec.maxSpeedKmh / 3.6);
     const speedFrac = Math.min(1, Math.abs(veh.speedMs) / maxSpeedMs);
 
-    // Apply natural 4-wheel suspension height, heading, pitch & roll!
+    // Apply natural 4-wheel suspension height, heading, pitch, roll & damage tilt!
+    const { damageTilt, wheelFlatDrop } = this.activeVehicle;
     this.activeVehicle.root.position.set(veh.x, veh.y + 0.04, veh.z);
     this.activeVehicle.root.rotation.y = Math.PI + veh.heading;
     this.activeVehicle.chassis.position.y =
-      veh.heave * 0.35 + (this.activeVehicleClass === 'hovercraft' ? 0.08 : 0);
-    this.activeVehicle.chassis.rotation.x = veh.pitch;
-    this.activeVehicle.chassis.rotation.z = veh.roll;
+      veh.heave * 0.35 + damageTilt.dropY + (this.activeVehicleClass === 'hovercraft' ? 0.08 : 0);
+    this.activeVehicle.chassis.rotation.x = veh.pitch + damageTilt.pitch;
+    this.activeVehicle.chassis.rotation.z = veh.roll + damageTilt.roll;
 
-    // Spin wheels naturally, turn front steering knuckles into curves, and track suspension heave!
+    // Spin wheels naturally, turn front steering knuckles into curves, and track suspension heave & flat-tire drop!
     const spinAngular = veh.isStuck && veh.wheelSpin > 0.1
       ? veh.wheelSpin * 16.5 * dt
       : (veh.speedMs * 2.2 + veh.wheelSpin * 6.5) * dt;
@@ -3975,7 +4188,7 @@ export class FishingWorld3D {
         wheelKnuckles[i].rotation.y = veh.steerAngle * 0.92;
       }
       const suspOffset = THREE.MathUtils.clamp(-veh.heave * 0.35, -0.09, 0.12);
-      wheelKnuckles[i].position.y = wheelRestY[i] + suspOffset;
+      wheelKnuckles[i].position.y = wheelRestY[i] + suspOffset - (wheelFlatDrop[i] ?? 0);
     }
     for (const rudder of rudders) {
       rudder.rotation.y = -veh.steerAngle * 0.95;
@@ -3989,6 +4202,9 @@ export class FishingWorld3D {
       10,
       dt,
     );
+    this.activeVehicle.setDriverSeated(true);
+    this.activeVehicle.setFirstPersonDriverHidden(this.cameraMode === 'first_person');
+    this.activeVehicle.setDriverSteer(-this.input.steer);
     this.activeVehicle.setBraking?.(this.input.brake > 0.1);
 
     // Mud & water splash bursts from rear tires in deep puddles or when spinning in mud
@@ -4052,6 +4268,7 @@ export class FishingWorld3D {
     this.container.dataset.drivePos = `${veh.x.toFixed(1)},${veh.z.toFixed(1)}`;
     this.container.dataset.driveStuck = veh.isStuck ? '1' : '0';
     this.container.dataset.driveBog = veh.bogLevel.toFixed(2);
+    this.container.dataset.driveIntegrity = String(Math.round(this.currentVehicleDamage.bodyIntegrity));
 
     if (this.driveOpenWorld) {
       const navTargets = evaluateOpenWorldNavTargets(
@@ -4100,6 +4317,7 @@ export class FishingWorld3D {
           openWorld: true,
           currentTerrainLabel: surfLabelMap[surf.terrain],
           navTargets,
+          bodyIntegrity: Math.round(this.currentVehicleDamage.bodyIntegrity),
         });
       }
       return;
@@ -4142,6 +4360,7 @@ export class FishingWorld3D {
         openWorld: false,
         currentTerrainLabel: '',
         navTargets: [],
+        bodyIntegrity: Math.round(this.currentVehicleDamage.bodyIntegrity),
       });
     }
   }

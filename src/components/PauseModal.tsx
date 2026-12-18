@@ -5,6 +5,8 @@ import type { Season, TimeOfDay, WeatherState } from '../game/types';
 interface PauseModalProps {
   weather: WeatherState;
   hardcoreMode: boolean;
+  touchSensitivity: number;
+  onChangeTouchSensitivity: (val: number) => void;
   onToggleHardcore: () => void;
   onResume: () => void;
   onChangeSeason: (season: Season) => void;
@@ -16,6 +18,8 @@ interface PauseModalProps {
 export function PauseModal({
   weather,
   hardcoreMode,
+  touchSensitivity,
+  onChangeTouchSensitivity,
   onToggleHardcore,
   onResume,
   onChangeSeason,
@@ -23,6 +27,7 @@ export function PauseModal({
   onReturnTitle,
   onResetSave,
 }: PauseModalProps) {
+  const sensPct = Math.round(touchSensitivity * 100);
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/65">
       <div className="hud-panel-warm rounded-2xl max-w-md w-full max-h-[calc(100dvh-24px)] overflow-y-auto custom-scroll p-5 sm:p-6 text-[#edf3ee]">
@@ -112,6 +117,44 @@ export function PauseModal({
                 ? 'Кнопка «Подсечь» и подсказки отключены. Следите за движениями поплавка, а на спиннинге реагируйте на вибрацию при подмотке (подсечка: касание экрана или повторная подмотка). +25% XP и +15% к цене улова.'
                 : 'Стандартный режим с отдельной кнопкой «Подсечь» и звуковым колокольчиком при поклёвке.'}
             </p>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between text-xs font-semibold text-[#c5d6c8] mb-1.5">
+              <label htmlFor="pause-sens-slider">Чувствительность сенсора</label>
+              <span className="font-mono-num text-[#e8bc5c]">{sensPct}%</span>
+            </div>
+            <input
+              id="pause-sens-slider"
+              data-testid="pause-sensitivity-slider"
+              type="range"
+              min={25}
+              max={160}
+              step={5}
+              value={sensPct}
+              onChange={(e) => onChangeTouchSensitivity(Number(e.target.value) / 100)}
+              className="w-full accent-[#d49a38] cursor-pointer"
+            />
+            <div className="grid grid-cols-3 gap-1.5 mt-1.5">
+              {[
+                { label: 'Плавно 45%', val: 0.45 },
+                { label: 'Комфорт 65%', val: 0.65 },
+                { label: 'Быстро 100%', val: 1.0 },
+              ].map((preset) => (
+                <button
+                  key={preset.val}
+                  type="button"
+                  onClick={() => onChangeTouchSensitivity(preset.val)}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                    Math.abs(touchSensitivity - preset.val) < 0.04
+                      ? 'bg-[#2a6b4e] text-white'
+                      : 'bg-[#121e19] text-[#bfd1c2] hover:bg-[#1b2c25]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
