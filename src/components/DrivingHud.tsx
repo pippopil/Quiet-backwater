@@ -1,4 +1,14 @@
-import { Eye, Flag, Gauge, Navigation, Volume2, VolumeX } from 'lucide-react';
+import {
+  AlertTriangle,
+  Compass,
+  Eye,
+  Flag,
+  Gauge,
+  Home,
+  Navigation,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { VEHICLE_BY_ID } from '../game/data/catalog';
 import type { DrivingTelemetry } from '../game/engine3d/FishingWorld3D';
 import type { CameraMode, DrivingDestination, TerrainType, VehicleClass } from '../game/types';
@@ -13,13 +23,14 @@ interface DrivingHudProps {
   onToggleMute: () => void;
   onDriveInput: (patch: { steer?: number; throttle?: number; brake?: number }) => void;
   onInstantArrive: () => void;
+  onRescueToHome: () => void;
   onCancelTrip: () => void;
 }
 
 const TERRAIN_NAMES: Record<TerrainType, string> = {
   asphalt: 'Асфальт и просёлок',
-  dirt: 'Лесная грунтовка',
-  mud: 'Разбитая грязевая колея',
+  dirt: 'Лесная грунтовка (лужи и колея)',
+  mud: 'Разбитая лесная грязь (рвы, глубокие лужи)',
   swamp: 'Таёжное болото и топь',
   ice_water: 'Водные раскаты / лёд',
 };
@@ -34,79 +45,217 @@ export function DrivingHud({
   onToggleMute,
   onDriveInput,
   onInstantArrive,
+  onRescueToHome,
   onCancelTrip,
 }: DrivingHudProps) {
   const vehicle = VEHICLE_BY_ID[vehicleClass];
+  const vehicleSuitable = vehicle.allowedTerrains.includes(destination.terrain);
+  const canFastArrive = vehicleSuitable && !telemetry.isStuck;
+  const bearingDeg = Math.round((telemetry.compassBearingRad * 180) / Math.PI);
+  const visiblePointers = telemetry.openWorld ? telemetry.navTargets.slice(0, 4) : [];
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-2.5 sm:p-5">
+    <div
+      data-testid="driving-hud"
+      className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between gap-1.5 hud-safe-inset overflow-hidden"
+    >
       {/* Top Driving Telemetry Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-        <div className="hud-panel rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 pointer-events-auto w-full sm:max-w-md">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs text-[#d4a853] font-semibold truncate">
-              <Navigation className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{destination.title}</span>
+      <div className="flex flex-col gap-1.5 shrink-0 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-1.5 sm:gap-2 min-w-0">
+          <div className="hud-panel hud-compact-topcard rounded-xl px-3 py-1.5 sm:px-4 sm:py-2.5 pointer-events-auto w-full sm:w-auto sm:max-w-[min(450px,54vw)] min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs text-[#d4a853] font-semibold truncate">
+                <Navigation className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {telemetry.openWorld ? `Открытый мир → ${destination.title}` : destination.title}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span
+                  title="Компас к выбранному водоёму"
+                  className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-white/10 text-[#e6be6c]"
+                  style={{ transform: `rotate(${bearingDeg}deg)` }}
+                >
+                  <Compass className="w-3.5 h-3.5" />
+                </span>
+                <span className="text-[11px] font-mono-num text-[#e6be6c]">
+                  {telemetry.distanceRemainingM} м
+                </span>
+              </div>
             </div>
-            <span className="text-[11px] font-mono-num text-[#e6be6c] shrink-0">
-              {telemetry.distanceRemainingM} м
-            </span>
+
+            <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-[#c7d6c9] mt-0.5 truncate">
+              <span className="truncate">{vehicle.name}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate text-[#9eb4a2]">
+                {telemetry.openWorld && telemetry.currentTerrainLabel
+                  ? `Под колёсами: ${telemetry.currentTerrainLabel}`
+                  : TERRAIN_NAMES[destination.terrain]}
+              </span>
+            </div>
+
+            <div className="mt-1 h-1.5 bg-black/50 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-[#d49a38]"
+                style={{ width: `${Math.round(telemetry.progress * 100)}%` }}
+              />
+            </div>
+
+            {/* Live Road Condition / Mud Bogging Meter */}
+            {(telemetry.activeHazardLabel || telemetry.bogLevel > 0.14) && (
+              <div className="mt-1.5 pt-1 border-t border-white/10 flex items-center justify-between gap-2 text-[11px]">
+                <span
+                  data-testid="driving-hazard-label"
+                  className={`font-semibold flex items-center gap-1 ${
+                    telemetry.isStuck
+                      ? 'text-[#ff7559]'
+                      : telemetry.bogLevel > 0.45
+                        ? 'text-[#f2a950]'
+                        : 'text-[#e6be6c]'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{telemetry.activeHazardLabel ?? 'Глубокая грязь'}</span>
+                </span>
+                {telemetry.bogLevel > 0.12 && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-[10px] text-[#b4c4b6]">Пробуксовка</span>
+                    <div className="w-16 h-1.5 bg-black/55 rounded-full overflow-hidden">
+                      <div
+                        className="h-full"
+                        style={{
+                          width: `${Math.round(telemetry.bogLevel * 100)}%`,
+                          backgroundColor: telemetry.bogLevel > 0.72 ? '#e6492d' : '#e6a83c',
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-          <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-[#c7d6c9] mt-0.5 truncate">
-            <span className="truncate">{vehicle.name}</span>
-            <span aria-hidden="true">·</span>
-            <span className="truncate text-[#9eb4a2]">{TERRAIN_NAMES[destination.terrain]}</span>
-          </div>
-          <div className="mt-1.5 h-1.5 bg-black/50 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-[#d49a38]"
-              style={{ width: `${Math.round(telemetry.progress * 100)}%` }}
-            />
+
+          <div className="flex items-center justify-end gap-1 sm:gap-1.5 pointer-events-auto shrink-0">
+            {canFastArrive && (
+              <button
+                type="button"
+                data-testid="driving-instant-arrive"
+                onClick={onInstantArrive}
+                className="hud-panel-warm hud-compact-utility-btn hover:border-[#e6be6c] px-2.5 sm:px-3 h-9 sm:h-10 rounded-xl flex items-center gap-1.5 text-xs font-semibold text-[#f5d58e] cursor-pointer whitespace-nowrap"
+              >
+                <Flag className="w-3.5 h-3.5 shrink-0" />
+                <span>Прибыть</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={onToggleCamera}
+              aria-label="Сменить вид камеры в транспорте"
+              className="hud-panel hud-compact-utility-btn hover:border-[#d4a853]/60 px-2 sm:px-2.5 h-9 sm:h-10 rounded-xl flex items-center gap-1 text-xs font-semibold text-[#edf4ee] cursor-pointer whitespace-nowrap"
+            >
+              <Eye className="w-4 h-4 text-[#d4a853] shrink-0" />
+              <span>{cameraMode === 'first_person' ? 'Кабина' : 'Сзади'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={muted ? 'Включить звук' : 'Выключить звук'}
+              className="hud-panel hud-compact-utility-icon w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[#dce6dd] cursor-pointer shrink-0"
+            >
+              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={onCancelTrip}
+              className="hud-panel hud-compact-utility-btn hover:border-white/40 px-2.5 sm:px-3 h-9 sm:h-10 rounded-xl text-xs font-semibold text-[#cfdcd1] cursor-pointer whitespace-nowrap"
+            >
+              Домой
+            </button>
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-1.5 sm:gap-2 pointer-events-auto shrink-0">
-          <button
-            type="button"
-            onClick={onInstantArrive}
-            className="hud-panel-warm hover:border-[#e6be6c] px-2.5 sm:px-3 h-9 sm:h-10 rounded-xl flex items-center gap-1.5 text-xs font-semibold text-[#f5d58e] cursor-pointer whitespace-nowrap"
+        {/* Dynamic Open-World Directional Pointers toward Waters */}
+        {visiblePointers.length > 0 && (
+          <div
+            data-testid="open-world-nav-strip"
+            className="flex items-center gap-1.5 overflow-x-auto pointer-events-auto pb-0.5"
           >
-            <Flag className="w-3.5 h-3.5" />
-            <span>Прибыть</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleCamera}
-            aria-label="Сменить вид камеры в транспорте"
-            className="hud-panel hover:border-[#d4a853]/60 px-2.5 h-9 sm:h-10 rounded-xl flex items-center gap-1.5 text-xs font-semibold text-[#edf4ee] cursor-pointer whitespace-nowrap"
-          >
-            <Eye className="w-4 h-4 text-[#d4a853]" />
-            <span>{cameraMode === 'first_person' ? 'Кабина' : 'Сзади'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-            className="hud-panel w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[#dce6dd] cursor-pointer shrink-0"
-          >
-            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={onCancelTrip}
-            className="hud-panel hover:border-white/40 px-2.5 sm:px-3 h-9 sm:h-10 rounded-xl text-xs font-semibold text-[#cfdcd1] cursor-pointer whitespace-nowrap"
-          >
-            Назад
-          </button>
-        </div>
+            {visiblePointers.map((ptr) => {
+              const arrowDeg = Math.round((-ptr.relativeBearingRad * 180) / Math.PI);
+              const badgeColor =
+                ptr.passability === 'easy'
+                  ? 'text-[#7fd19f] border-[#4f9f71]/45'
+                  : ptr.passability === 'hard'
+                    ? 'text-[#f2be64] border-[#c48d36]/45'
+                    : 'text-[#ff8f75] border-[#c44e39]/50';
+              return (
+                <div
+                  key={ptr.waterId}
+                  className={`hud-panel hud-compact-navstrip shrink-0 rounded-lg px-2 py-1 flex items-center gap-1.5 text-[10px] sm:text-[11px] border ${
+                    ptr.isPrimaryTarget ? 'border-[#e6be6c]/75 bg-[#1b2920]/95' : 'border-white/15'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-white/10 text-[#f5d58e] font-bold"
+                    style={{ transform: `rotate(${arrowDeg}deg)` }}
+                  >
+                    ↑
+                  </span>
+                  <span className="font-semibold text-[#edf4ee] whitespace-nowrap">{ptr.shortName}</span>
+                  <span className="font-mono-num text-[#c7d6c9]">{ptr.distanceM}м</span>
+                  <span className={`px-1 rounded border text-[9px] font-semibold whitespace-nowrap ${badgeColor}`}>
+                    {ptr.passability === 'easy'
+                      ? 'Проедет'
+                      : ptr.passability === 'hard'
+                        ? 'Сложно'
+                        : 'Опасно'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
+      {/* CENTER: Vehicle Stuck Rescue Card («МАШИНА ЗАСТРЯЛА!») */}
+      {telemetry.isStuck && (
+        <div className="flex-1 min-h-0 flex items-center justify-center pointer-events-auto overflow-y-auto">
+          <div
+            data-testid="driving-stuck-card"
+            className="hud-panel-warm border-2 border-[#e0522b]/80 rounded-2xl p-4 sm:p-5 max-w-md w-full text-center shadow-2xl space-y-3"
+          >
+            <div className="flex items-center justify-center gap-2 text-[#ff7b5c] font-display text-xl sm:text-2xl font-bold tracking-wide">
+              <AlertTriangle className="w-6 h-6 shrink-0" />
+              <span>МАШИНА ЗАСТРЯЛА!</span>
+            </div>
+            <p className="text-xs sm:text-sm text-[#e6eee7] leading-relaxed">
+              {telemetry.stuckReason ??
+                'Техника не прошла по бездорожью и увязла в грязи. Вернитесь домой и выберите подходящий транспорт.'}
+            </p>
+            {telemetry.canRockFree && (
+              <div className="text-xs text-[#e6be6c] font-semibold">
+                Совет: попробуйте зажать «ТОРМ.» (задний ход), чтобы вырваться в раскачку, или вызовите эвакуатор.
+              </div>
+            )}
+            <button
+              type="button"
+              data-testid="driving-rescue-home"
+              onClick={onRescueToHome}
+              className="w-full py-3 px-4 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-display text-sm sm:text-base font-bold flex items-center justify-center gap-2 cursor-pointer shadow-lg"
+            >
+              <Home className="w-4 h-4" />
+              <span>Эвакуатор домой (сменить транспорт)</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Bottom Driving Controls (Mobile Touch + Keyboard WASD/Arrows) */}
-      <div className="flex items-end justify-between gap-2 sm:gap-4">
-        {/* Left / Right Steering Pads */}
+      <div className="flex items-end justify-between gap-2 sm:gap-4 shrink-0">
         <div className="flex items-center gap-1.5 sm:gap-2.5 pointer-events-auto shrink-0">
           <button
             type="button"
@@ -114,7 +263,7 @@ export function DrivingHud({
             onPointerDown={() => onDriveInput({ steer: -1 })}
             onPointerUp={() => onDriveInput({ steer: 0 })}
             onPointerLeave={() => onDriveInput({ steer: 0 })}
-            className="hud-panel active:bg-[#d49a38] active:text-[#111914] w-13 h-13 sm:w-16 sm:h-16 rounded-2xl text-xl sm:text-2xl font-bold flex items-center justify-center cursor-pointer"
+            className="hud-panel hud-compact-drive-btn active:bg-[#d49a38] active:text-[#111914] w-13 h-13 sm:w-16 sm:h-16 rounded-2xl text-xl sm:text-2xl font-bold flex items-center justify-center cursor-pointer"
           >
             ◀
           </button>
@@ -124,20 +273,18 @@ export function DrivingHud({
             onPointerDown={() => onDriveInput({ steer: 1 })}
             onPointerUp={() => onDriveInput({ steer: 0 })}
             onPointerLeave={() => onDriveInput({ steer: 0 })}
-            className="hud-panel active:bg-[#d49a38] active:text-[#111914] w-13 h-13 sm:w-16 sm:h-16 rounded-2xl text-xl sm:text-2xl font-bold flex items-center justify-center cursor-pointer"
+            className="hud-panel hud-compact-drive-btn active:bg-[#d49a38] active:text-[#111914] w-13 h-13 sm:w-16 sm:h-16 rounded-2xl text-xl sm:text-2xl font-bold flex items-center justify-center cursor-pointer"
           >
             ▶
           </button>
         </div>
 
-        {/* Center-Bottom Hint */}
         <div className="hidden lg:block text-xs text-[#d6e2d8] hud-text-shadow pb-2">
-          W / ↑ — Газ · S / ↓ — Тормоз · A / D — Руль · V — Вид из кабины / 3-е лицо
+          W / ↑ — Газ · S / ↓ — Тормоз / Задний ход · A / D — Объезжать лужи и рвы · V — Кабина / 3-е лицо
         </div>
 
-        {/* Speedometer + Pedals */}
         <div className="flex items-end gap-1.5 sm:gap-3 pointer-events-auto shrink-0">
-          <div className="hud-panel rounded-2xl px-2.5 py-2 sm:px-4 sm:py-2.5 text-center min-w-[64px] sm:min-w-[88px]">
+          <div className="hud-panel hud-compact-speedo rounded-2xl px-2.5 py-2 sm:px-4 sm:py-2.5 text-center min-w-[64px] sm:min-w-[88px]">
             <div className="flex items-center justify-center gap-1 text-[9px] sm:text-[10px] uppercase tracking-wider text-[#9db4a1]">
               <Gauge className="w-3 h-3 text-[#d4a853]" />
               <span>КМ/Ч</span>
@@ -153,7 +300,7 @@ export function DrivingHud({
             onPointerDown={() => onDriveInput({ brake: 1 })}
             onPointerUp={() => onDriveInput({ brake: 0 })}
             onPointerLeave={() => onDriveInput({ brake: 0 })}
-            className="bg-[#6b2a22] active:bg-[#993629] border border-[#e37d6b]/40 text-white w-13 h-13 sm:w-16 sm:h-16 rounded-2xl font-display text-xs sm:text-sm font-bold flex flex-col items-center justify-center cursor-pointer"
+            className="hud-compact-drive-btn bg-[#6b2a22] active:bg-[#993629] border border-[#e37d6b]/40 text-white w-13 h-13 sm:w-16 sm:h-16 rounded-2xl font-display text-xs sm:text-sm font-bold flex flex-col items-center justify-center cursor-pointer"
           >
             <span>ТОРМ.</span>
           </button>
@@ -164,7 +311,7 @@ export function DrivingHud({
             onPointerDown={() => onDriveInput({ throttle: 1 })}
             onPointerUp={() => onDriveInput({ throttle: 0 })}
             onPointerLeave={() => onDriveInput({ throttle: 0 })}
-            className="bg-[#2c704c] active:bg-[#3a9163] border border-[#8ce0b3]/45 text-white w-14 h-16 sm:w-20 sm:h-20 rounded-2xl font-display text-sm sm:text-base font-bold flex flex-col items-center justify-center cursor-pointer shadow-xl"
+            className="hud-compact-drive-gas bg-[#2c704c] active:bg-[#3a9163] border border-[#8ce0b3]/45 text-white w-14 h-16 sm:w-20 sm:h-20 rounded-2xl font-display text-sm sm:text-base font-bold flex flex-col items-center justify-center cursor-pointer shadow-xl"
           >
             <span>ГАЗ</span>
           </button>

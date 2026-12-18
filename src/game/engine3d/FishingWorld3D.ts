@@ -51,14 +51,48 @@ import {
   snapShadowTarget,
 } from './renderTuning';
 import {
+  LAKE_CENTER_X,
+  LAKE_CENTER_Z,
   PIER_DECK_Y,
+  WORLD_ROAM_RADIUS,
   anglerGroundY,
   createBaseFishingObstacles,
+  createHomeObstacles,
+  directionTowardLakeWater,
+  homeGroundY,
+  isPointOverWater,
+  lakeRadiusAtAngle,
+  lakeSignedLandDist,
   resolveAnglerMovement,
   shoreHeightAt,
-  shorelineZ,
+  type CircleObstacle,
   type WorldObstacle,
 } from './worldPhysics';
+import {
+  OPEN_DRIVE_HALF_WIDTH,
+  createInitialVehicleState,
+  driveTerrainHeightAt,
+  generateRouteHazards,
+  roadCenterX,
+  roadTangentAngle,
+  stepVehiclePhysics,
+  type RoadHazard,
+  type VehiclePhysicsState,
+} from './vehiclePhysics';
+import {
+  OPEN_WORLD_BOUNDS,
+  OPEN_WORLD_NODE_BY_ID,
+  OPEN_WORLD_ROAD_SEGMENTS,
+  OPEN_WORLD_SIGNPOSTS,
+  OPEN_WORLD_WATER_NODES,
+  evaluateOpenWorldNavTargets,
+  findArrivedWaterNode,
+  generateOpenWorldHazards,
+  sampleOpenWorldSurface,
+  type OpenWorldNavTarget,
+  type OpenWorldRoadSegment,
+  type OpenWorldSignpost,
+} from './openWorldMap';
 
 export interface WorldInputState {
   moveX: number; // -1..1 (pure strafe left/right)
@@ -86,13 +120,24 @@ export interface DrivingTelemetry {
   distanceRemainingM: number;
   progress: number;
   arrived: boolean;
+  isStuck: boolean;
+  canRockFree: boolean;
+  stuckReason: string | null;
+  bogLevel: number;
+  activeHazardLabel: string | null;
+  offRoad: boolean;
+  compassBearingRad: number;
+  openWorld: boolean;
+  currentTerrainLabel: string;
+  navTargets: OpenWorldNavTarget[];
 }
 
 export interface WorldCallbacks {
   onDrivingUpdate?: (telemetry: DrivingTelemetry) => void;
-  onDrivingArrived?: () => void;
+  onDrivingArrived?: (reachedWaterId?: string) => void;
   onAnglerPositionChange?: (castDepthM: number) => void;
   onTimeUpdate?: (timeHours: number, timeOfDay: TimeOfDay) => void;
+  onHomeProximityChange?: (nearCar: boolean, nearBench: boolean) => void;
 }
 
 function detectSoftwareGl(): boolean {
@@ -346,10 +391,19 @@ export class FishingWorld3D {
   private windTimeUniform = { value: 0 };
 
   // World Groups
+  private homeGroup: THREE.Group;
   private fishingGroup: THREE.Group;
   private drivingGroup: THREE.Group;
   private lakePropsGroup: THREE.Group;
   private roadPropsGroup: THREE.Group;
+
+  // Home Courtyard Scene Actors («Дом рыбака»)
+  private homeCabinRig!: CabinRig;
+  private homeVehicleContainer!: THREE.Group;
+  private homeVehicleRig: VehicleRig | null = null;
+  private homeObstacles: WorldObstacle[] = createHomeObstacles();
+  private lastNearCar = false;
+  private lastNearBench = false;
 
   // Fishing Scene Actors & Custom GLSL Water
   private waterMesh: THREE.Mesh;
@@ -376,13 +430,26 @@ export class FishingWorld3D {
   private shoreMistPositions: Float32Array;
   private shoreMistCount = 26;
 
-  // Driving Scene Actors
+  // Open-World Driving Scene Actors
   private activeVehicle: VehicleRig | null = null;
   private activeVehicleClass: VehicleClass = 'sedan';
   private roadMesh: THREE.Mesh;
+  private roadGeo: THREE.PlaneGeometry;
   private roadMat: THREE.MeshStandardMaterial;
   private roadSideGround: THREE.Mesh;
+  private roadSideGroundGeo: THREE.PlaneGeometry;
   private finishArch: THREE.Group;
+  private openWorldGround!: THREE.Mesh;
+  private openWorldGroundGeo!: THREE.PlaneGeometry;
+  private openWorldRoadsGroup!: THREE.Group;
+  private openWorldSignTextures: THREE.CanvasTexture[] = [];
+  private driveOpenWorld = false;
+  private driveTargetWaterId = 'zarechye_pond';
+  private driveUnlockedWaterIds: string[] = ['zarechye_pond'];
+  private driveHazards: RoadHazard[] = [];
+  private driveTreeObstacles: CircleObstacle[] = [];
+  private vehState: VehiclePhysicsState = createInitialVehicleState();
+  private driveMudSprayTimer = 0;
 
   // Weather Particles (Rain / Snow) & Pooled Water Splash Droplets
   private weatherPoints: THREE.Points;
@@ -422,6 +489,7 @@ export class FishingWorld3D {
   private shellState: AppShellState = 'title';
   private sceneMode: SceneMode = 'fishing';
   private cameraMode: CameraMode = 'first_person';
+  private driveCameraSnap = true;
   private currentWater: WaterBody;
   private currentWeather: WeatherState;
   private timeHours = 6.2; // 0..24 continuous clock
@@ -441,6 +509,7 @@ export class FishingWorld3D {
   private strikeKick = 0; // sharp rod kick on bite strike (especially spinning)
   private falseStrikeKick = 0; // snappy upward rod twitch on early hook-set
   private cameraShake = 0; // subtle camera micro-tremor for spinning strike feedback
+  private rodEquipped = true;
   private fishingSync: FishingVisualSync = {
     phase: 'idle',
     rigType: 'float',
@@ -491,6 +560,7 @@ export class FishingWorld3D {
     callbacks: WorldCallbacks = {},
   ) {
     this.container = container;
+    this.container.dataset.rodEquipped = '1';
     this.currentWater = initialWater;
     this.currentWeather = initialWeather;
     this.activeVehicleClass = initialVehicle;
@@ -604,23 +674,30 @@ export class FishingWorld3D {
     this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(360, 28, 18), this.skyMat);
     this.scene.add(this.skyMesh);
 
-    // Build Fishing World Group
+    // Build Fisherman's Home Yard Group («Дом рыбака»)
+    this.homeGroup = new THREE.Group();
+    this.homeGroup.visible = false;
+    this.scene.add(this.homeGroup);
+    this.buildHomeCourtyard();
+
+    // Build Fishing World Group (Full 360° Open-World Lake Basin)
     this.fishingGroup = new THREE.Group();
     this.scene.add(this.fishingGroup);
     this.lakePropsGroup = new THREE.Group();
     this.fishingGroup.add(this.lakePropsGroup);
 
-    // Realistic GLSL Gerstner-Wave + Normal-Mapped Fresnel Water (matched to curved shorelineZ)
-    const waterSegs = this.isSoftwareGl ? 60 : 96;
-    const waterGeo = new THREE.PlaneGeometry(290, 224, waterSegs, waterSegs);
+    // Realistic GLSL Gerstner-Wave + Normal-Mapped Fresnel Water covering the entire 360° lake
+    const waterSegs = this.isSoftwareGl ? 64 : 104;
+    const waterGeo = new THREE.PlaneGeometry(176, 176, waterSegs, waterSegs);
     waterGeo.rotateX(-Math.PI / 2);
     this.waterMat = createRealisticWaterMaterial(this.textures.waterNormal);
     this.waterMesh = new THREE.Mesh(waterGeo, this.waterMat);
-    this.waterMesh.position.set(0, 0, -104);
+    this.waterMesh.position.set(LAKE_CENTER_X, 0, LAKE_CENTER_Z);
     this.fishingGroup.add(this.waterMesh);
 
-    // High-Res Vertex-Colored Sculpted Shoreline Terrain using unified shoreHeightAt(x, z)
-    const shoreGeo = new THREE.PlaneGeometry(260, 150, 76, 52);
+    // High-Res 360° Vertex-Colored Sculpted Shoreline Terrain encircling the ENTIRE lake!
+    const shoreSegs = this.isSoftwareGl ? 68 : 96;
+    const shoreGeo = new THREE.PlaneGeometry(310, 310, shoreSegs, shoreSegs);
     shoreGeo.rotateX(-Math.PI / 2);
     const posAttr = shoreGeo.attributes.position as THREE.BufferAttribute;
     const shoreColors = new Float32Array(posAttr.count * 3);
@@ -630,13 +707,13 @@ export class FishingWorld3D {
     const forestFloorCol = new THREE.Color(0x889978);
 
     for (let i = 0; i < posAttr.count; i++) {
-      const x = posAttr.getX(i);
-      const z = posAttr.getZ(i);
-      const worldZ = z + 51; // spans worldZ from -24 (lakebed) to +126 (backshore forest hills)
-      const y = shoreHeightAt(x, worldZ);
+      const lx = posAttr.getX(i);
+      const lz = posAttr.getZ(i);
+      const worldX = lx + LAKE_CENTER_X;
+      const worldZ = lz + LAKE_CENTER_Z;
+      const y = shoreHeightAt(worldX, worldZ);
       posAttr.setY(i, y);
 
-      // Smooth natural biome & moisture gradient along curved bank
       if (y < -0.15) {
         _color.copy(lakeBedCol).lerp(wetBankCol, THREE.MathUtils.clamp((y + 1.4) / 1.25, 0, 1));
       } else if (y < 0.42) {
@@ -663,7 +740,7 @@ export class FishingWorld3D {
       metalness: 0.02,
     });
     this.shoreMesh = new THREE.Mesh(shoreGeo, this.shoreMat);
-    this.shoreMesh.position.set(0, 0, 51);
+    this.shoreMesh.position.set(LAKE_CENTER_X, 0, LAKE_CENTER_Z);
     this.shoreMesh.receiveShadow = true;
     this.fishingGroup.add(this.shoreMesh);
 
@@ -716,7 +793,7 @@ export class FishingWorld3D {
       metalness: 0.02,
     });
     const farShore = new THREE.Mesh(farShoreGeo, farShoreMat);
-    farShore.position.set(0, 0, -172);
+    farShore.position.set(0, 0, -214);
     this.fishingGroup.add(farShore);
 
     // Handcrafted Wooden Pier with Real Sobel Normal Map + Galvanized Bucket + Slatted Crate + Lantern
@@ -828,7 +905,7 @@ export class FishingWorld3D {
     });
     this.splashPoints = new THREE.Points(splashGeo, splashMat);
     this.splashPoints.frustumCulled = false;
-    this.fishingGroup.add(this.splashPoints);
+    this.scene.add(this.splashPoints);
 
     // Pooled Ambient Water Surface Rings for Migrating Fish & Predator Hunting Splashes
     this.ambientRingGeo = new THREE.RingGeometry(0.18, 0.255, 28);
@@ -924,53 +1001,50 @@ export class FishingWorld3D {
     this.shoreMistPoints.frustumCulled = false;
     this.fishingGroup.add(this.shoreMistPoints);
 
-    // Build Driving World Group
+    // Build Open-World Off-Road Driving Group
     this.drivingGroup = new THREE.Group();
     this.drivingGroup.visible = false;
     this.scene.add(this.drivingGroup);
     this.roadPropsGroup = new THREE.Group();
     this.drivingGroup.add(this.roadPropsGroup);
 
-    const roadGeo = new THREE.PlaneGeometry(14, 1600, 1, 1);
-    roadGeo.rotateX(-Math.PI / 2);
+    // Subdivided winding road strip dynamically sculpted to roadCenterX(z) & driveTerrainHeightAt
+    this.roadGeo = new THREE.PlaneGeometry(11.6, 860, 12, 160);
+    this.roadGeo.rotateX(-Math.PI / 2);
     this.roadMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.textures.roadMaps.asphalt,
       normalMap: this.textures.roadNormal,
-      normalScale: new THREE.Vector2(1.2, 1.2),
-      roughness: 0.82,
+      normalScale: new THREE.Vector2(1.25, 1.25),
+      roughness: 0.85,
       metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
-    this.roadMesh = new THREE.Mesh(roadGeo, this.roadMat);
-    this.roadMesh.position.set(0, 0.03, -720);
+    this.roadMesh = new THREE.Mesh(this.roadGeo, this.roadMat);
+    this.roadMesh.position.set(0, 0, -390);
     this.roadMesh.receiveShadow = true;
     this.drivingGroup.add(this.roadMesh);
 
-    const sideGroundGeo = new THREE.PlaneGeometry(240, 1800, 32, 72);
-    sideGroundGeo.rotateX(-Math.PI / 2);
-    const sgPos = sideGroundGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < sgPos.count; i++) {
-      const x = sgPos.getX(i);
-      const z = sgPos.getZ(i);
-      const shoulder = Math.max(0, Math.abs(x) - 7.8);
-      // Gentle sculpted roadside embankments & forest hills (never flat empty rectangles!)
-      const rise = Math.min(7.5, Math.pow(shoulder * 0.14, 1.35) * 1.4);
-      const undul =
-        shoulder > 0.5
-          ? (0.5 + 0.5 * Math.sin(z * 0.028 + x * 0.06)) * Math.min(2.6, shoulder * 0.16)
-          : 0;
-      sgPos.setY(i, rise + undul - 0.04);
-    }
-    sideGroundGeo.computeVertexNormals();
+    // Wide open-world countryside/forest ground dynamically sculpted with ditches, ruts & hills
+    const sgSegX = this.isSoftwareGl ? 36 : 52;
+    const sgSegZ = this.isSoftwareGl ? 88 : 132;
+    this.roadSideGroundGeo = new THREE.PlaneGeometry(210, 920, sgSegX, sgSegZ);
+    this.roadSideGroundGeo.rotateX(-Math.PI / 2);
+    const sgColors = new Float32Array(this.roadSideGroundGeo.attributes.position.count * 3);
+    sgColors.fill(1);
+    this.roadSideGroundGeo.setAttribute('color', new THREE.BufferAttribute(sgColors, 3));
     const sideGroundMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
+      vertexColors: true,
       map: this.textures.grassMap,
       normalMap: this.textures.grassNormal,
       normalScale: new THREE.Vector2(1.15, 1.15),
       roughness: 0.92,
     });
-    this.roadSideGround = new THREE.Mesh(sideGroundGeo, sideGroundMat);
-    this.roadSideGround.position.set(0, 0, -720);
+    this.roadSideGround = new THREE.Mesh(this.roadSideGroundGeo, sideGroundMat);
+    this.roadSideGround.position.set(0, 0, -390);
     this.roadSideGround.receiveShadow = true;
     this.drivingGroup.add(this.roadSideGround);
 
@@ -1009,6 +1083,12 @@ export class FishingWorld3D {
     this.finishArch.add(crossLog, gableRoofL, gableRoofR, banner);
     this.drivingGroup.add(this.finishArch);
 
+    // Full Open-World Multi-Water Countryside Ground + Branching Road Network + 3D Signposts
+    this.buildOpenWorldGround();
+    this.openWorldRoadsGroup = new THREE.Group();
+    this.openWorldRoadsGroup.visible = false;
+    this.drivingGroup.add(this.openWorldRoadsGroup);
+
     // Weather Precipitation Particles (Rain / Snow)
     this.weatherPositions = new Float32Array(this.weatherCount * 3);
     for (let i = 0; i < this.weatherCount; i++) {
@@ -1044,6 +1124,374 @@ export class FishingWorld3D {
 
     this.lastFrameMs = performance.now();
     this.tick();
+  }
+
+  /**
+   * Builds the Fisherman's Home Courtyard («Дом рыбака») where every expedition begins:
+   * timber cottage, tackle workbench, woodpile, wooden yard fence with open driveway gate,
+   * dirt lane leading out into the forest, birch/pine village grove, and parked player vehicle.
+   */
+  private buildHomeCourtyard(): void {
+    this.homeObstacles = createHomeObstacles();
+
+    // Sculpted village meadow & sandy gravel courtyard with dirt lane leading north (z < -6)
+    const groundGeo = new THREE.PlaneGeometry(124, 124, 48, 48);
+    groundGeo.rotateX(-Math.PI / 2);
+    const gPos = groundGeo.attributes.position as THREE.BufferAttribute;
+    const gCols = new Float32Array(gPos.count * 3);
+    const yardDirtCol = new THREE.Color(0xb8a383);
+    const meadowCol = new THREE.Color(0xc5d6ae);
+    const outerWoodCol = new THREE.Color(0x8ea07c);
+
+    for (let i = 0; i < gPos.count; i++) {
+      const x = gPos.getX(i);
+      const z = gPos.getZ(i);
+      gPos.setY(i, homeGroundY(x, z));
+      const inCourtyard = Math.hypot(x - 1.5, z + 0.5) < 11.5;
+      const onDirtLane = z < -5 && Math.abs(x - 2.2) < 4.6;
+      const dist = Math.hypot(x, z);
+      if (inCourtyard || onDirtLane) {
+        _color.copy(yardDirtCol);
+      } else if (dist < 24) {
+        _color.copy(meadowCol);
+      } else {
+        _color.copy(meadowCol).lerp(outerWoodCol, THREE.MathUtils.clamp((dist - 24) / 28, 0, 1));
+      }
+      gCols[i * 3] = _color.r;
+      gCols[i * 3 + 1] = _color.g;
+      gCols[i * 3 + 2] = _color.b;
+    }
+    groundGeo.setAttribute('color', new THREE.BufferAttribute(gCols, 3));
+    groundGeo.computeVertexNormals();
+    const groundMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: this.textures.grassMap,
+      normalMap: this.textures.grassNormal,
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      roughness: 0.92,
+    });
+    const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+    groundMesh.receiveShadow = true;
+    this.homeGroup.add(groundMesh);
+
+    // Packed dirt village road leading out from the courtyard gate into the wild forest
+    const laneGeo = new THREE.PlaneGeometry(7.2, 62, 4, 24);
+    laneGeo.rotateX(-Math.PI / 2);
+    const lPos = laneGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < lPos.count; i++) {
+      const wx = lPos.getX(i) + 2.2;
+      const wz = lPos.getZ(i) - 34;
+      lPos.setY(i, homeGroundY(wx, wz) + 0.04);
+    }
+    laneGeo.computeVertexNormals();
+    const laneMesh = new THREE.Mesh(
+      laneGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0xd4c5ad,
+        map: this.textures.roadMaps.dirt,
+        normalMap: this.textures.roadNormal,
+        roughness: 0.92,
+      }),
+    );
+    laneMesh.position.set(2.2, 0, -34);
+    laneMesh.receiveShadow = true;
+    this.homeGroup.add(laneMesh);
+
+    // Fisherman's Cozy Timber House (reuses handcrafted log cabin rig with porch lantern!)
+    this.homeCabinRig = createLakesideCabin(
+      this.textures.woodMap,
+      this.textures.contactShadowMap,
+      this.textures.woodNormal,
+      this.textures.roofMap,
+      this.textures.roofNormal,
+      this.textures.rockMap,
+      this.textures.rockNormal,
+    );
+    this.homeCabinRig.root.position.set(-8.5, homeGroundY(-8.5, 4.5), 4.5);
+    this.homeCabinRig.root.rotation.y = 0.14;
+    this.homeGroup.add(this.homeCabinRig.root);
+
+    // Wooden Tackle Workbench & Crate beside the porch (-3.2, 6.2)
+    const benchGroup = new THREE.Group();
+    const woodBenchMat = new THREE.MeshStandardMaterial({
+      color: 0x8b6743,
+      map: this.textures.woodMap,
+      normalMap: this.textures.woodNormal,
+      roughness: 0.86,
+    });
+    const tableTop = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.1, 0.85), woodBenchMat);
+    tableTop.position.set(0, 0.86, 0);
+    tableTop.castShadow = true;
+    tableTop.receiveShadow = true;
+    benchGroup.add(tableTop);
+    for (const [lx, lz] of [
+      [-0.74, -0.32],
+      [0.74, -0.32],
+      [-0.74, 0.32],
+      [0.74, 0.32],
+    ]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.86, 0.1), woodBenchMat);
+      leg.position.set(lx, 0.43, lz);
+      leg.castShadow = true;
+      benchGroup.add(leg);
+    }
+    const tackleBox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.54, 0.28, 0.32),
+      new THREE.MeshStandardMaterial({ color: 0x2f5f4f, roughness: 0.55, metalness: 0.2 }),
+    );
+    tackleBox.position.set(-0.28, 1.05, 0.04);
+    tackleBox.castShadow = true;
+    const bucket = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.19, 0.15, 0.34, 12),
+      new THREE.MeshStandardMaterial({ color: 0xc2c8cc, map: this.textures.galvanizedMap, roughness: 0.45, metalness: 0.55 }),
+    );
+    bucket.position.set(0.42, 1.08, -0.05);
+    bucket.castShadow = true;
+    benchGroup.add(tackleBox, bucket);
+    benchGroup.position.set(-3.2, homeGroundY(-3.2, 6.2), 6.2);
+    benchGroup.rotation.y = 0.22;
+    this.homeGroup.add(benchGroup);
+
+    // Stacked Birch/Pine Firewood Shed (-11.8, -4.8)
+    const shedGroup = new THREE.Group();
+    const logMat = new THREE.MeshStandardMaterial({ color: 0x7b5c3e, map: this.textures.pineBarkMap, roughness: 0.94 });
+    for (let row = 0; row < 4; row++) {
+      for (let col = 0; col < 5; col++) {
+        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.14, 1.25, 7), logMat);
+        log.rotation.z = Math.PI / 2;
+        log.position.set(0, 0.16 + row * 0.25, -0.8 + col * 0.36);
+        log.castShadow = true;
+        shedGroup.add(log);
+      }
+    }
+    const shedRoof = new THREE.Mesh(
+      new THREE.BoxGeometry(2.1, 0.12, 2.7),
+      new THREE.MeshStandardMaterial({ color: 0x4b3c30, map: this.textures.roofMap, roughness: 0.88 }),
+    );
+    shedRoof.position.set(0, 1.68, 0);
+    shedRoof.rotation.z = 0.18;
+    shedRoof.castShadow = true;
+    shedGroup.add(shedRoof);
+    shedGroup.position.set(-11.8, homeGroundY(-11.8, -4.8), -4.8);
+    this.homeGroup.add(shedGroup);
+
+    // Rustic Wooden Yard Fence with Wide Open Driveway Gate leading North
+    const fenceMat = new THREE.MeshStandardMaterial({
+      color: 0x795d40,
+      map: this.textures.woodMap,
+      roughness: 0.9,
+    });
+    const addFenceSpan = (x1: number, z1: number, x2: number, z2: number) => {
+      const len = Math.hypot(x2 - x1, z2 - z1);
+      const midX = (x1 + x2) * 0.5;
+      const midZ = (z1 + z2) * 0.5;
+      const yaw = Math.atan2(x2 - x1, z2 - z1);
+      const y = homeGroundY(midX, midZ);
+      for (const railY of [0.45, 0.96]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.11, len), fenceMat);
+        rail.position.set(midX, y + railY, midZ);
+        rail.rotation.y = yaw;
+        rail.castShadow = true;
+        this.homeGroup.add(rail);
+      }
+      const posts = Math.max(2, Math.round(len / 2.6) + 1);
+      for (let p = 0; p < posts; p++) {
+        const t = p / (posts - 1);
+        const px = THREE.MathUtils.lerp(x1, x2, t);
+        const pz = THREE.MathUtils.lerp(z1, z2, t);
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.25, 7), fenceMat);
+        post.position.set(px, homeGroundY(px, pz) + 0.6, pz);
+        post.castShadow = true;
+        this.homeGroup.add(post);
+      }
+    };
+    addFenceSpan(-15, -11.5, -2.5, -11.5); // North-west wing (gate opens x in [-2.5, 10.5])
+    addFenceSpan(10.5, -11.5, 15.5, -11.5); // North-east wing
+    addFenceSpan(15.5, -11.5, 15.5, 13.5); // East fence
+    addFenceSpan(-15, 13.5, 15.5, 13.5); // South fence
+    addFenceSpan(-15, -11.5, -15, 13.5); // West fence
+
+    // Parked Player Vehicle right in the home driveway facing the open forest road!
+    this.homeVehicleContainer = new THREE.Group();
+    this.homeVehicleContainer.position.set(6.8, homeGroundY(6.8, -4.2), -4.2);
+    this.homeVehicleContainer.rotation.y = Math.PI - 0.35;
+    this.homeGroup.add(this.homeVehicleContainer);
+
+    // Steel 200L Expedition Fuel Drum & Hand Rotary Pump beside firewood shed (-9.8, -5.4)
+    const drumGroup = new THREE.Group();
+    const drumMat = new THREE.MeshStandardMaterial({ color: 0x2f533c, roughness: 0.48, metalness: 0.52 });
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0xbcc4c9,
+      map: this.textures.galvanizedMap,
+      roughness: 0.38,
+      metalness: 0.78,
+    });
+    const drumBody = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.88, 16), drumMat);
+    drumBody.position.y = 0.44;
+    drumBody.castShadow = true;
+    drumGroup.add(drumBody);
+    [0.24, 0.64].forEach((ry) => {
+      const rib = new THREE.Mesh(new THREE.TorusGeometry(0.302, 0.014, 6, 16), drumMat);
+      rib.rotation.x = Math.PI / 2;
+      rib.position.y = ry;
+      drumGroup.add(rib);
+    });
+    const pumpPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.48, 8), steelMat);
+    pumpPipe.position.set(0.1, 1.06, 0);
+    const pumpSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.24, 8), steelMat);
+    pumpSpout.rotation.z = Math.PI / 2.6;
+    pumpSpout.position.set(0.2, 1.24, 0);
+    drumGroup.add(pumpPipe, pumpSpout);
+    drumGroup.position.set(-9.8, homeGroundY(-9.8, -5.4), -5.4);
+    this.homeGroup.add(drumGroup);
+
+    // Single-Axle Galvanized Utility & Boat-Gear Trailer parked neatly along east fence (12.4, 4.8)
+    const trailer = new THREE.Group();
+    const trBedMat = new THREE.MeshStandardMaterial({ color: 0x3b4045, roughness: 0.65, metalness: 0.45 });
+    const trTireMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.textures.tireTreadMap,
+      normalMap: this.textures.tireTreadNormal,
+      roughness: 0.9,
+    });
+    const trSideWallMat = new THREE.MeshStandardMaterial({ color: 0x181a1b, roughness: 0.9 });
+    const trFloor = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.08, 2.35), trBedMat);
+    trFloor.position.set(0, 0.42, 0);
+    trFloor.castShadow = true;
+    trailer.add(trFloor);
+    [-0.69, 0.69].forEach((sx) => {
+      const sidePanel = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.34, 2.35), steelMat);
+      sidePanel.position.set(sx, 0.6, 0);
+      sidePanel.castShadow = true;
+      trailer.add(sidePanel);
+      // Trailer wheel + fender
+      const tw = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.19, 18), trTireMat);
+      tw.rotation.z = Math.PI / 2;
+      tw.position.set(sx + Math.sign(sx) * 0.12, 0.28, 0.05);
+      tw.castShadow = true;
+      const trRim = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.2, 12), steelMat);
+      trRim.rotation.z = Math.PI / 2;
+      trRim.position.copy(tw.position);
+      const trArch = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.045, 6, 12, Math.PI), steelMat);
+      trArch.rotation.y = Math.PI / 2;
+      trArch.position.set(sx + Math.sign(sx) * 0.12, 0.3, 0.05);
+      trailer.add(tw, trRim, trArch);
+    });
+    [1.15, -1.15].forEach((ez) => {
+      const gate = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.34, 0.05), steelMat);
+      gate.position.set(0, 0.6, ez);
+      trailer.add(gate);
+    });
+    // A-frame drawbar tongue & jockey wheel
+    [-1, 1].forEach((s) => {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 1.15), steelMat);
+      bar.position.set(s * 0.26, 0.38, -1.62);
+      bar.rotation.y = s * 0.24;
+      trailer.add(bar);
+    });
+    const jockeyPost = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.42, 8), steelMat);
+    jockeyPost.position.set(0, 0.26, -1.96);
+    const jockeyWheel = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 10), trSideWallMat);
+    jockeyWheel.rotation.z = Math.PI / 2;
+    jockeyWheel.position.set(0, 0.09, -1.96);
+    trailer.add(jockeyPost, jockeyWheel);
+    trailer.position.set(12.4, homeGroundY(12.4, 4.8), 4.8);
+    trailer.rotation.y = -0.18;
+    this.homeGroup.add(trailer);
+
+    // Village Birch & Pine Grove surrounding the homestead
+    const hash01 = (n: number) => {
+      const s = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
+      return s - Math.floor(s);
+    };
+    const addHomeTrees = (broadleaf: boolean, count: number, seed: number) => {
+      const trunkMat = new THREE.MeshStandardMaterial({
+        color: broadleaf ? 0xd2d4cc : 0xded8ce,
+        map: broadleaf ? this.textures.birchBarkMap : this.textures.pineBarkMap,
+        roughness: 0.93,
+      });
+      const canopyMat = new THREE.MeshStandardMaterial({
+        color: broadleaf ? 0xb4cb9f : 0x86a27b,
+        map: broadleaf ? this.textures.birchLeafMap : this.textures.pineBranchMap,
+        alphaTest: 0.3,
+        side: THREE.FrontSide,
+        roughness: 0.96,
+        envMapIntensity: 0.22,
+      });
+      applyWindSway(canopyMat, this.windTimeUniform, 0.045, 1.5);
+      const trunks = new THREE.InstancedMesh(this.trunkGeo, trunkMat, count);
+      const canopies = new THREE.InstancedMesh(
+        broadleaf ? this.birchCanopyGeo : this.pineCanopyGeo,
+        canopyMat,
+        count,
+      );
+      trunks.castShadow = true;
+      canopies.castShadow = true;
+      let idx = 0;
+      for (let i = 0; i < count; i++) {
+        const k = i + seed;
+        const angle = hash01(k * 2.17) * Math.PI * 2;
+        const r = 17.5 + hash01(k * 3.71) * 38;
+        const x = Math.cos(angle) * r;
+        const z = Math.sin(angle) * r;
+        // Keep north dirt road clear!
+        if (z < -8 && Math.abs(x - 2.2) < 6.8) continue;
+        const s = 0.9 + hash01(k * 5.3) * 0.7;
+        const y = homeGroundY(x, z) - 0.1;
+        _v1.set(x, y, z);
+        _quat.setFromAxisAngle(_v2.set(0, 1, 0), hash01(k * 7.1) * Math.PI * 2);
+        _scale.set(s, s, s);
+        _mat.compose(_v1, _quat, _scale);
+        canopies.setMatrixAt(idx, _mat);
+        _scale.set(s * (broadleaf ? 0.46 : 0.54), s * (broadleaf ? 0.95 : 0.66), s * (broadleaf ? 0.46 : 0.54));
+        _mat.compose(_v1, _quat, _scale);
+        trunks.setMatrixAt(idx, _mat);
+        _color.setHex(0xffffff).offsetHSL(0, 0, (hash01(k * 8.9) - 0.5) * 0.09);
+        canopies.setColorAt(idx, _color);
+        idx++;
+        if (r < 45) {
+          this.homeObstacles.push({ kind: 'circle', x, z, radius: 0.36 * s });
+        }
+      }
+      trunks.count = idx;
+      canopies.count = idx;
+      trunks.computeBoundingSphere();
+      canopies.computeBoundingSphere();
+      this.homeGroup.add(trunks, canopies);
+    };
+    addHomeTrees(true, 46, 701);
+    addHomeTrees(false, 64, 901);
+
+    // Grass tufts around the fence & meadow edge
+    const hGrassCount = 96;
+    const hGrassMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.textures.grassClusterMap,
+      alphaTest: 0.36,
+      side: THREE.DoubleSide,
+      roughness: 0.88,
+    });
+    applyWindSway(hGrassMat, this.windTimeUniform, 0.08, 0.08);
+    const hGrass = new THREE.InstancedMesh(this.grassTuftGeo, hGrassMat, hGrassCount);
+    let gi = 0;
+    for (let i = 0; i < hGrassCount; i++) {
+      const a = hash01(i * 4.3) * Math.PI * 2;
+      const r = 11.5 + hash01(i * 6.1) * 26;
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      if (z < -6 && Math.abs(x - 2.2) < 5.2) continue;
+      if (Math.hypot(x - -8.5, z - 4.5) < 5.2) continue;
+      const s = 0.75 + hash01(i * 8.7) * 0.75;
+      _v1.set(x, homeGroundY(x, z) - 0.04, z);
+      _quat.setFromAxisAngle(_v2.set(0, 1, 0), hash01(i * 3.1) * Math.PI * 2);
+      _scale.set(s, s, s);
+      _mat.compose(_v1, _quat, _scale);
+      hGrass.setMatrixAt(gi++, _mat);
+    }
+    hGrass.count = gi;
+    hGrass.computeBoundingSphere();
+    this.homeGroup.add(hGrass);
   }
 
   private applyPixelRatio(dpr: number): void {
@@ -1092,7 +1540,10 @@ export class FishingWorld3D {
   }
 
   public setCameraMode(mode: CameraMode): void {
-    this.cameraMode = mode;
+    if (this.cameraMode !== mode) {
+      this.cameraMode = mode;
+      this.driveCameraSnap = true;
+    }
   }
 
   public setPhotoMode(enabled: boolean, focusM = 12, aperture = 0.0016): void {
@@ -1165,10 +1616,14 @@ export class FishingWorld3D {
     const effDist = Math.max(6, distanceM * 0.85);
     const tx = this.anglerPos.x + Math.sin(activeYaw) * effDist;
     const tz = this.anglerPos.z + Math.cos(activeYaw) * effDist;
-    if (tz < shorelineZ(tx) - 1.0) {
+    if (isPointOverWater(tx, tz, 1.0)) {
       return { x: tx, z: tz };
     }
-    return { x: this.anglerPos.x, z: this.anglerPos.z - effDist };
+    const toWaterYaw = directionTowardLakeWater(this.anglerPos.x, this.anglerPos.z);
+    return {
+      x: this.anglerPos.x + Math.sin(toWaterYaw) * effDist,
+      z: this.anglerPos.z + Math.cos(toWaterYaw) * effDist,
+    };
   }
 
   public getPanForWorldPoint(x: number, z: number): number {
@@ -1286,7 +1741,7 @@ export class FishingWorld3D {
       this.splashPositions[i * 3] += this.splashVelocities[i * 3] * dt;
       this.splashPositions[i * 3 + 1] += this.splashVelocities[i * 3 + 1] * dt;
       this.splashPositions[i * 3 + 2] += this.splashVelocities[i * 3 + 2] * dt;
-      if (this.splashPositions[i * 3 + 1] < 0.02) {
+      if (this.sceneMode === 'fishing' && this.splashPositions[i * 3 + 1] < 0.02) {
         this.splashLife[i] = 0;
         this.splashPositions[i * 3 + 1] = -20;
       }
@@ -1300,6 +1755,14 @@ export class FishingWorld3D {
     Object.assign(this.input, partial);
   }
 
+  public setRodEquipped(equipped: boolean): void {
+    this.rodEquipped = equipped;
+    this.container.dataset.rodEquipped = equipped ? '1' : '0';
+    if (this.sceneMode === 'fishing') {
+      this.angler.rodAnchor.visible = equipped;
+    }
+  }
+
   public setFishingVisualState(sync: FishingVisualSync): void {
     const prevPhase = this.fishingSync.phase;
     this.fishingSync = sync;
@@ -1307,15 +1770,16 @@ export class FishingWorld3D {
 
     if (sync.phase === 'casting' && prevPhase !== 'casting') {
       this.castAnimT = 0;
-      // Ensure cast lands over open water if the angler was looking inland toward the cabin/trees
+      // Support casting into water from ANY bank around the 360° lake!
       const testDist = Math.max(8, sync.castDistanceM * 0.85);
       const testX = this.anglerPos.x + Math.sin(this.anglerYaw) * testDist;
       const testZ = this.anglerPos.z + Math.cos(this.anglerYaw) * testDist;
-      if (testZ < shorelineZ(testX) - 1.0) {
+      if (isPointOverWater(testX, testZ, 1.2)) {
         this.castYaw = this.anglerYaw;
       } else {
-        this.castYaw = Math.PI;
-        this.anglerYaw = Math.PI;
+        const towardWater = directionTowardLakeWater(this.anglerPos.x, this.anglerPos.z);
+        this.castYaw = towardWater;
+        this.anglerYaw = towardWater;
       }
       this.lookYawOffset = 0;
     }
@@ -1346,13 +1810,19 @@ export class FishingWorld3D {
     while (this.parkedVehicleContainer.children.length > 0) {
       this.parkedVehicleContainer.remove(this.parkedVehicleContainer.children[0]);
     }
-    this.parkedVehicleRig = createVehicleRig(vehicleClass, this.textures.contactShadowMap);
+    this.parkedVehicleRig = createVehicleRig(vehicleClass, this.textures);
     this.parkedVehicleContainer.add(this.parkedVehicleRig.root);
+
+    while (this.homeVehicleContainer.children.length > 0) {
+      this.homeVehicleContainer.remove(this.homeVehicleContainer.children[0]);
+    }
+    this.homeVehicleRig = createVehicleRig(vehicleClass, this.textures);
+    this.homeVehicleContainer.add(this.homeVehicleRig.root);
 
     if (this.activeVehicle) {
       this.drivingGroup.remove(this.activeVehicle.root);
     }
-    this.activeVehicle = createVehicleRig(vehicleClass, this.textures.contactShadowMap);
+    this.activeVehicle = createVehicleRig(vehicleClass, this.textures);
     this.drivingGroup.add(this.activeVehicle.root);
     this.updateDynamicAtmosphere();
   }
@@ -1387,44 +1857,773 @@ export class FishingWorld3D {
 
   public setSceneMode(mode: SceneMode): void {
     this.sceneMode = mode;
+    this.homeGroup.visible = mode === 'home';
     this.fishingGroup.visible = mode === 'fishing';
     this.drivingGroup.visible = mode === 'driving';
-    if (mode === 'fishing') {
+    this.container.dataset.scene = mode;
+
+    if (mode === 'home') {
+      if (this.angler.root.parent !== this.homeGroup) {
+        this.homeGroup.add(this.angler.root);
+      }
+      // Pack away the rod & landing net while walking around your home yard
+      this.angler.rodAnchor.visible = false;
+      this.angler.landingNetGroup.visible = false;
+      this.anglerPos.set(2.4, homeGroundY(2.4, 10.6), 10.6);
+      this.anglerVelX = 0;
+      this.anglerVelZ = 0;
+      // Frame the cozy timber house & workbench on the left, parked car on the right, and open forest gate ahead!
+      this.anglerYaw = Math.atan2(-1.2 - 2.4, -2.5 - 10.6);
+      this.anglerPitch = -0.02;
+      this.lookYawOffset = 0;
+      this.lastNearCar = false;
+      this.lastNearBench = false;
+      this.angler.root.position.copy(this.anglerPos);
+      this.angler.root.rotation.y = this.anglerYaw;
+      this.camPosCurrent.set(2.4, this.anglerPos.y + 1.66, 10.6);
+      this.camLookCurrent.set(-1.2, 1.5, -2.5);
+    } else if (mode === 'fishing') {
+      if (this.angler.root.parent !== this.fishingGroup) {
+        this.fishingGroup.add(this.angler.root);
+      }
+      this.angler.rodAnchor.visible = this.rodEquipped;
       this.anglerPos.set(0, PIER_DECK_Y, -7.8);
+      this.anglerVelX = 0;
+      this.anglerVelZ = 0;
       this.anglerYaw = Math.PI;
       this.anglerPitch = -0.05;
       this.castYaw = Math.PI;
       this.lookYawOffset = 0;
+      this.angler.root.position.copy(this.anglerPos);
+      this.angler.root.rotation.y = this.anglerYaw;
     }
   }
 
-  public startDrivingRoute(distanceM: number, terrain: TerrainType, vehicleClass: VehicleClass): void {
+  public startDrivingRoute(
+    distanceM: number,
+    terrain: TerrainType,
+    vehicleClass: VehicleClass,
+    openWorld = false,
+    targetWaterId = 'zarechye_pond',
+    unlockedWaterIds: string[] = ['zarechye_pond'],
+  ): void {
     this.setVehicleClass(vehicleClass);
+    this.driveOpenWorld = openWorld;
+    this.driveTargetWaterId = targetWaterId;
+    this.driveUnlockedWaterIds = unlockedWaterIds.slice();
     this.driveTerrain = terrain;
-    this.driveTargetDistM = Math.max(260, Math.min(950, distanceM * 0.42));
-    this.drivePos.set(0, 0, 0);
+    this.vehState = createInitialVehicleState();
+    this.drivePos.set(this.vehState.x, this.vehState.y, this.vehState.z);
     this.driveHeading = 0;
     this.driveSpeedMs = 0;
     this.driveLateralVel = 0;
     this.driveArrived = false;
+    this.driveMudSprayTimer = 0;
 
-    this.roadMat.map = this.textures.roadMaps[terrain];
-    this.roadMat.needsUpdate = true;
-    this.finishArch.position.set(0, 0, -this.driveTargetDistM);
+    if (openWorld) {
+      const targetNode = OPEN_WORLD_NODE_BY_ID[targetWaterId] ?? OPEN_WORLD_WATER_NODES[0];
+      this.driveTargetDistM = Math.max(120, Math.round(Math.hypot(targetNode.x, targetNode.z)));
+      this.driveHazards = generateOpenWorldHazards();
+      this.vehState.y = driveTerrainHeightAt(0, 0, 'asphalt', this.driveHazards, true);
+      this.drivePos.set(this.vehState.x, this.vehState.y, this.vehState.z);
 
-    this.rebuildRoadsideProps(terrain, this.driveTargetDistM);
+      this.roadMesh.visible = false;
+      this.roadSideGround.visible = false;
+      this.finishArch.visible = false;
+      this.openWorldGround.visible = true;
+      this.openWorldRoadsGroup.visible = true;
+
+      this.rebuildOpenWorldNetwork();
+      this.rebuildOpenWorldProps();
+    } else {
+      this.driveTargetDistM = Math.max(240, Math.min(720, Math.round(distanceM * 0.36)));
+      this.driveHazards = generateRouteHazards(terrain, this.driveTargetDistM);
+      this.vehState.y = driveTerrainHeightAt(0, 0, terrain, this.driveHazards, false);
+      this.drivePos.set(this.vehState.x, this.vehState.y, this.vehState.z);
+
+      this.roadMesh.visible = true;
+      this.roadSideGround.visible = true;
+      this.finishArch.visible = true;
+      this.openWorldGround.visible = false;
+      this.openWorldRoadsGroup.visible = false;
+
+      this.roadMat.map = this.textures.roadMaps[terrain];
+      this.roadMat.needsUpdate = true;
+      this.sculptDrivingTerrain(terrain, this.driveTargetDistM);
+
+      const finishX = roadCenterX(-this.driveTargetDistM, terrain);
+      const finishY = driveTerrainHeightAt(finishX, -this.driveTargetDistM, terrain, this.driveHazards, false);
+      this.finishArch.position.set(finishX, finishY, -this.driveTargetDistM);
+      this.finishArch.rotation.y = roadTangentAngle(-this.driveTargetDistM, terrain);
+
+      this.rebuildRoadsideProps(terrain, this.driveTargetDistM);
+    }
+
     this.setSceneMode('driving');
+    this.driveCameraSnap = true;
 
-    this.camPosCurrent.set(0, 4.4, 9.2);
-    this.camLookCurrent.set(0, 1.8, -10);
+    const initChaseDist = vehicleClass === 'hovercraft' ? 8.6 : vehicleClass === 'swamp_buggy' ? 7.8 : 7.0;
+    const initChaseH = vehicleClass === 'swamp_buggy' ? 3.25 : 2.35;
+    this.camPosCurrent.set(0, this.vehState.y + initChaseH, initChaseDist);
+    this.camLookCurrent.set(0, this.vehState.y + 0.95, -3.2);
+  }
+
+  private buildOpenWorldGround(): void {
+    const spanX = OPEN_WORLD_BOUNDS.maxX - OPEN_WORLD_BOUNDS.minX + 60;
+    const spanZ = OPEN_WORLD_BOUNDS.maxZ - OPEN_WORLD_BOUNDS.minZ + 60;
+    const centerZ = (OPEN_WORLD_BOUNDS.minZ + OPEN_WORLD_BOUNDS.maxZ) * 0.5;
+    const segX = this.isSoftwareGl ? 64 : 112;
+    const segZ = this.isSoftwareGl ? 80 : 140;
+
+    this.openWorldGroundGeo = new THREE.PlaneGeometry(spanX, spanZ, segX, segZ);
+    this.openWorldGroundGeo.rotateX(-Math.PI / 2);
+    const pos = this.openWorldGroundGeo.attributes.position as THREE.BufferAttribute;
+    const cols = new Float32Array(pos.count * 3);
+
+    const colAsphaltEdge = new THREE.Color(0x6e736e);
+    const colDirtEdge = new THREE.Color(0x7c684d);
+    const colMudEdge = new THREE.Color(0x564331);
+    const colSwamp = new THREE.Color(0x5e6e48);
+    const colIceWater = new THREE.Color(0x688ba0);
+    const colMeadow = new THREE.Color(0xb2c897);
+    const colTaiga = new THREE.Color(0x6b825d);
+
+    for (let i = 0; i < pos.count; i++) {
+      const wx = pos.getX(i);
+      const wz = pos.getZ(i) + centerZ;
+      const sample = sampleOpenWorldSurface(wx, wz);
+      pos.setY(i, sample.baseHeightY);
+
+      if (sample.distFromRoadM < sample.roadWidthM * 0.72) {
+        if (sample.terrain === 'asphalt') _color.copy(colAsphaltEdge);
+        else if (sample.terrain === 'dirt') _color.copy(colDirtEdge);
+        else if (sample.terrain === 'mud') _color.copy(colMudEdge);
+        else if (sample.terrain === 'swamp') _color.copy(colSwamp);
+        else _color.copy(colIceWater);
+      } else {
+        const edgeBase =
+          sample.terrain === 'swamp'
+            ? colSwamp
+            : sample.terrain === 'ice_water'
+              ? colIceWater
+              : colMeadow;
+        _color.copy(edgeBase).lerp(
+          colTaiga,
+          THREE.MathUtils.clamp((sample.distFromRoadM - 16) / 56, 0, 1),
+        );
+      }
+      cols[i * 3] = _color.r;
+      cols[i * 3 + 1] = _color.g;
+      cols[i * 3 + 2] = _color.b;
+    }
+
+    this.openWorldGroundGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    this.openWorldGroundGeo.computeVertexNormals();
+    this.openWorldGroundGeo.computeBoundingSphere();
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      map: this.textures.grassMap,
+      normalMap: this.textures.grassNormal,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      roughness: 0.92,
+    });
+    this.openWorldGround = new THREE.Mesh(this.openWorldGroundGeo, mat);
+    this.openWorldGround.position.set(0, 0, centerZ);
+    this.openWorldGround.receiveShadow = true;
+    this.openWorldGround.visible = false;
+    this.drivingGroup.add(this.openWorldGround);
+  }
+
+  private buildOpenWorldRoadRibbon(seg: OpenWorldRoadSegment): THREE.Mesh {
+    const samples: Array<{ x: number; z: number }> = [];
+    for (let i = 0; i < seg.points.length - 1; i++) {
+      const a = seg.points[i];
+      const b = seg.points[i + 1];
+      const len = Math.hypot(b.x - a.x, b.z - a.z);
+      const steps = Math.max(3, Math.ceil(len / 3.0));
+      for (let s = 0; s < steps; s++) {
+        const t = s / steps;
+        samples.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+      }
+    }
+    const lastPt = seg.points[seg.points.length - 1];
+    samples.push({ x: lastPt.x, z: lastPt.z });
+
+    const colsAcross = 5;
+    const vertCount = samples.length * colsAcross;
+    const positions = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const indices: number[] = [];
+
+    let cumDist = 0;
+    for (let r = 0; r < samples.length; r++) {
+      const cur = samples[r];
+      const prev = samples[Math.max(0, r - 1)];
+      const next = samples[Math.min(samples.length - 1, r + 1)];
+      if (r > 0) cumDist += Math.hypot(cur.x - prev.x, cur.z - prev.z);
+
+      let tx = next.x - prev.x;
+      let tz = next.z - prev.z;
+      const tLen = Math.hypot(tx, tz) || 1;
+      tx /= tLen;
+      tz /= tLen;
+      const rx = -tz;
+      const rz = tx;
+
+      for (let c = 0; c < colsAcross; c++) {
+        const frac = c / (colsAcross - 1) - 0.5; // -0.5 .. 0 .. +0.5
+        const wx = cur.x + rx * frac * seg.widthM;
+        const wz = cur.z + rz * frac * seg.widthM;
+        const crown = (1 - Math.abs(frac) * 1.75) * 0.08 + 0.085;
+        const wy = driveTerrainHeightAt(wx, wz, seg.terrain, this.driveHazards, true) + crown;
+        const vIdx = r * colsAcross + c;
+        positions[vIdx * 3] = wx;
+        positions[vIdx * 3 + 1] = wy;
+        positions[vIdx * 3 + 2] = wz;
+        uvs[vIdx * 2] = c / (colsAcross - 1);
+        uvs[vIdx * 2 + 1] = cumDist / 9.5;
+      }
+
+      if (r < samples.length - 1) {
+        for (let c = 0; c < colsAcross - 1; c++) {
+          const a = r * colsAcross + c;
+          const b = a + 1;
+          const d = (r + 1) * colsAcross + c;
+          const e = d + 1;
+          // Counter-clockwise from above (+Y): (a -> b -> d) and (b -> e -> d)
+          indices.push(a, b, d, b, e, d);
+        }
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: seg.terrain === 'ice_water' ? 0xcde2ef : 0xffffff,
+      map: this.textures.roadMaps[seg.terrain],
+      normalMap: this.textures.roadNormal,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      roughness: seg.terrain === 'ice_water' ? 0.34 : 0.88,
+      metalness: seg.terrain === 'ice_water' ? 0.16 : 0.03,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  private createSignPlankTexture(
+    title: string,
+    distanceM: number,
+    terrain: TerrainType,
+    arrowChar: string,
+    isTarget: boolean,
+  ): THREE.CanvasTexture {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+
+    // Painted timber signpost board with reflective metal border
+    ctx.fillStyle = isTarget ? '#2c4a35' : '#242e28';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = isTarget ? '#f0c464' : '#cbd9ce';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(5, 5, 502, 118);
+
+    // Arrow direction badge on left
+    ctx.fillStyle = isTarget ? '#d49a38' : '#36473d';
+    ctx.fillRect(14, 14, 86, 100);
+    ctx.fillStyle = isTarget ? '#121a15' : '#f2f7f3';
+    ctx.font = 'bold 58px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(arrowChar, 57, 66);
+
+    // Water destination name + distance
+    ctx.fillStyle = '#f4f8f3';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(title, 114, 46);
+
+    const badgeMap: Record<TerrainType, { text: string; bg: string; fg: string }> = {
+      asphalt: { text: 'АСФАЛЬТ · СЕДАН', bg: '#2f7a4d', fg: '#ecfff3' },
+      dirt: { text: 'ГРУНТ · ОСТОРОЖНО', bg: '#8a6d29', fg: '#fff8de' },
+      mud: { text: 'ГРЯЗЬ · 4x4', bg: '#9e4d23', fg: '#fff1e6' },
+      swamp: { text: 'БОЛОТО · ШЕРП', bg: '#8f2924', fg: '#ffecea' },
+      ice_water: { text: 'ВОДА/ЛЁД · СВП', bg: '#236c8a', fg: '#e8f8ff' },
+    };
+    const b = badgeMap[terrain];
+
+    ctx.fillStyle = '#d9e5dc';
+    ctx.font = 'bold 24px monospace';
+    ctx.fillText(`${distanceM} м`, 114, 92);
+
+    ctx.fillStyle = b.bg;
+    ctx.fillRect(236, 70, 256, 38);
+    ctx.fillStyle = b.fg;
+    ctx.font = 'bold 21px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(b.text, 364, 90);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    this.openWorldSignTextures.push(tex);
+    return tex;
+  }
+
+  private buildOpenWorldSignpostGroup(sign: OpenWorldSignpost): THREE.Group {
+    const g = new THREE.Group();
+    const groundY = driveTerrainHeightAt(sign.x, sign.z, 'dirt', this.driveHazards, true);
+    g.position.set(sign.x, groundY, sign.z);
+    g.rotation.y = sign.yaw;
+
+    const postMat = new THREE.MeshStandardMaterial({
+      color: 0x5c422a,
+      map: this.textures.woodMap,
+      roughness: 0.9,
+    });
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 3.6, 8), postMat);
+    post.position.y = 1.8;
+    post.castShadow = true;
+    g.add(post);
+
+    // Finial cap
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.22, 8), postMat);
+    cap.position.y = 3.68;
+    g.add(cap);
+
+    sign.entries.forEach((entry, idx) => {
+      const node = OPEN_WORLD_NODE_BY_ID[entry.waterId];
+      const dx = node.x - sign.x;
+      const dz = node.z - sign.z;
+      const localAngle = Math.atan2(dx, -dz); // negative Z is ahead; dx<0 left, dx>0 right
+      let arrowChar = '↑';
+      if (localAngle < -0.75) arrowChar = '←';
+      else if (localAngle < -0.25) arrowChar = '↖';
+      else if (localAngle > 0.75) arrowChar = '→';
+      else if (localAngle > 0.25) arrowChar = '↗';
+
+      const isTarget = entry.waterId === this.driveTargetWaterId;
+      const tex = this.createSignPlankTexture(
+        entry.label,
+        entry.distanceM,
+        entry.terrain,
+        arrowChar,
+        isTarget,
+      );
+      const boardFaceMat = new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.52,
+        emissive: new THREE.Color(isTarget ? 0x3b2c12 : 0x101812),
+        emissiveIntensity: isTarget ? 0.35 : 0.12,
+      });
+      const board = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.54, 0.08), [
+        postMat,
+        postMat,
+        postMat,
+        postMat,
+        boardFaceMat,
+        boardFaceMat,
+      ]);
+      board.position.set(0, 3.15 - idx * 0.62, 0);
+      board.rotation.y = THREE.MathUtils.clamp(-localAngle * 0.28, -0.42, 0.42);
+      board.castShadow = true;
+      g.add(board);
+    });
+
+    return g;
+  }
+
+  private rebuildOpenWorldNetwork(): void {
+    // Clear previous network & textures
+    for (const tex of this.openWorldSignTextures) tex.dispose();
+    this.openWorldSignTextures = [];
+    while (this.openWorldRoadsGroup.children.length > 0) {
+      const ch = this.openWorldRoadsGroup.children[0];
+      ch.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+        }
+      });
+      this.openWorldRoadsGroup.remove(ch);
+    }
+
+    // 1. All 10 branching open-world road corridors
+    for (const seg of OPEN_WORLD_ROAD_SEGMENTS) {
+      this.openWorldRoadsGroup.add(this.buildOpenWorldRoadRibbon(seg));
+    }
+
+    // 2. 3D Wooden Multi-Arrow Signposts at all road intersections
+    for (const sign of OPEN_WORLD_SIGNPOSTS) {
+      this.openWorldRoadsGroup.add(this.buildOpenWorldSignpostGroup(sign));
+    }
+
+    // 3. Lake / River Camp Arrival Arches + Water Cove Previews at all 10 water nodes
+    const pillarMat = new THREE.MeshStandardMaterial({
+      color: 0x6b4d31,
+      map: this.textures.woodMap,
+      roughness: 0.88,
+    });
+    const coveWaterMat = new THREE.MeshStandardMaterial({
+      color: 0x1e5c6b,
+      roughness: 0.14,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.9,
+    });
+
+    for (const node of OPEN_WORLD_WATER_NODES) {
+      const gy = driveTerrainHeightAt(node.x, node.z, node.terrain, this.driveHazards, true);
+      const isTarget = node.waterId === this.driveTargetWaterId;
+      const camp = new THREE.Group();
+      camp.position.set(node.x, gy, node.z);
+      camp.rotation.y = node.campYaw;
+
+      [-6.2, 6.2].forEach((px) => {
+        const logPillar = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.32, 5.6, 8), pillarMat);
+        logPillar.position.set(px, 2.8, 0);
+        logPillar.castShadow = true;
+        camp.add(logPillar);
+      });
+      const crossLog = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 13.8, 8), pillarMat);
+      crossLog.rotation.z = Math.PI / 2;
+      crossLog.position.set(0, 5.4, 0);
+      camp.add(crossLog);
+
+      const signTex = this.createSignPlankTexture(
+        node.shortName,
+        Math.round(Math.hypot(node.x, node.z)),
+        node.terrain,
+        '⚓',
+        isTarget,
+      );
+      const signMat = new THREE.MeshStandardMaterial({
+        map: signTex,
+        roughness: 0.45,
+        emissive: new THREE.Color(isTarget ? 0x5c4116 : 0x14241c),
+        emissiveIntensity: isTarget ? 0.55 : 0.2,
+      });
+      const signboard = new THREE.Mesh(new THREE.BoxGeometry(5.8, 1.35, 0.18), signMat);
+      signboard.position.set(0, 4.7, 0);
+      camp.add(signboard);
+
+      // Shimmering lake bay just past the camp gate so each destination looks like a real shoreline!
+      const lakeBay = new THREE.Mesh(new THREE.CircleGeometry(18, 22), coveWaterMat);
+      lakeBay.rotation.x = -Math.PI / 2;
+      lakeBay.position.set(0, 0.08, -24);
+      camp.add(lakeBay);
+
+      if (isTarget) {
+        const beaconRing = new THREE.Mesh(
+          new THREE.RingGeometry(4.6, 5.4, 28),
+          new THREE.MeshBasicMaterial({
+            color: 0xf4be52,
+            transparent: true,
+            opacity: 0.65,
+            side: THREE.DoubleSide,
+          }),
+        );
+        beaconRing.rotation.x = -Math.PI / 2;
+        beaconRing.position.set(0, 0.12, 0);
+        camp.add(beaconRing);
+      }
+
+      this.openWorldRoadsGroup.add(camp);
+    }
+  }
+
+  private rebuildOpenWorldProps(): void {
+    while (this.roadPropsGroup.children.length > 0) {
+      this.roadPropsGroup.remove(this.roadPropsGroup.children[0]);
+    }
+    this.driveTreeObstacles = [];
+
+    // 1. Visible 3D Mud Puddles, Ruts, Washout Ditches & Bogs along branching off-road tracks
+    const puddleWaterMat = new THREE.MeshStandardMaterial({
+      color: 0x383124,
+      roughness: 0.14,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const darkMudMat = new THREE.MeshStandardMaterial({
+      color: 0x3f2d1e,
+      roughness: 0.96,
+      metalness: 0.02,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+
+    for (const haz of this.driveHazards) {
+      const centerY = driveTerrainHeightAt(haz.x, haz.z, 'mud', this.driveHazards, true);
+      const rimY = driveTerrainHeightAt(haz.x + haz.radiusX * 0.95, haz.z, 'mud', this.driveHazards, true);
+
+      if (haz.kind === 'puddle' || haz.kind === 'bog') {
+        const disc = new THREE.Mesh(new THREE.CircleGeometry(1, 18), puddleWaterMat);
+        disc.rotation.x = -Math.PI / 2;
+        disc.scale.set(haz.radiusX * 0.92, haz.radiusZ * 0.92, 1);
+        disc.position.set(haz.x, Math.max(centerY + 0.07, rimY - 0.06), haz.z);
+        this.roadPropsGroup.add(disc);
+
+        const rim = new THREE.Mesh(new THREE.RingGeometry(0.84, 1.12, 18), darkMudMat);
+        rim.rotation.x = -Math.PI / 2;
+        rim.scale.set(haz.radiusX, haz.radiusZ, 1);
+        rim.position.set(haz.x, rimY + 0.04, haz.z);
+        this.roadPropsGroup.add(rim);
+      } else if (haz.kind === 'rut') {
+        for (const side of [-1.15, 1.15]) {
+          const track = new THREE.Mesh(new THREE.PlaneGeometry(0.95, haz.radiusZ * 1.8), darkMudMat);
+          track.rotation.x = -Math.PI / 2;
+          track.rotation.z = -haz.rotationY;
+          track.position.set(haz.x + side, centerY + 0.08, haz.z);
+          this.roadPropsGroup.add(track);
+        }
+      } else {
+        const trench = new THREE.Mesh(
+          new THREE.PlaneGeometry(haz.radiusX * 1.8, haz.radiusZ * 1.55),
+          darkMudMat,
+        );
+        trench.rotation.x = -Math.PI / 2;
+        trench.rotation.z = -haz.rotationY;
+        trench.position.set(haz.x, centerY + 0.085, haz.z);
+        this.roadPropsGroup.add(trench);
+      }
+    }
+
+    // 2. Forest Trees & Roadside Shrubs across the open world, clearing all roads & lake camps
+    const hash01 = (n: number) => {
+      const s = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
+      return s - Math.floor(s);
+    };
+    const count = 260;
+    const trunkMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.textures.pineBarkMap,
+      normalMap: this.textures.pineBarkNormal,
+      normalScale: new THREE.Vector2(1.2, 1.2),
+      roughness: 0.92,
+    });
+    const canopyMat = new THREE.MeshStandardMaterial({
+      color: 0x8ca680,
+      map: this.textures.pineBranchMap,
+      alphaTest: 0.3,
+      side: THREE.FrontSide,
+      roughness: 0.96,
+      envMapIntensity: 0.22,
+    });
+    applyWindSway(canopyMat, this.windTimeUniform, 0.04, 1.4);
+
+    const trunks = new THREE.InstancedMesh(this.trunkGeo, trunkMat, count);
+    const canopies = new THREE.InstancedMesh(this.pineCanopyGeo, canopyMat, count);
+    trunks.castShadow = true;
+    canopies.castShadow = true;
+
+    let tIdx = 0;
+    for (let i = 0; i < count * 2 && tIdx < count; i++) {
+      const x =
+        OPEN_WORLD_BOUNDS.minX +
+        14 +
+        hash01(i * 19.3) * (OPEN_WORLD_BOUNDS.maxX - OPEN_WORLD_BOUNDS.minX - 28);
+      const z =
+        OPEN_WORLD_BOUNDS.maxZ -
+        18 -
+        hash01(i * 31.7) * (OPEN_WORLD_BOUNDS.maxZ - OPEN_WORLD_BOUNDS.minZ - 28);
+      if (Math.hypot(x, z) < 22) continue;
+      if (OPEN_WORLD_WATER_NODES.some((n) => Math.hypot(x - n.x, z - n.z) < 20)) continue;
+      const surf = sampleOpenWorldSurface(x, z);
+      if (surf.distFromRoadM < surf.roadWidthM * 0.85 + 2.4) continue;
+
+      const s = 0.92 + hash01(i * 37.1) * 0.72;
+      const baseY = surf.baseHeightY - 0.1;
+      _v1.set(x, baseY, z);
+      _quat.setFromAxisAngle(_v2.set(0, 1, 0), i * 1.17);
+      _scale.set(s, s, s);
+      _mat.compose(_v1, _quat, _scale);
+      canopies.setMatrixAt(tIdx, _mat);
+      _scale.set(s * 0.62, s * 0.68, s * 0.62);
+      _mat.compose(_v1, _quat, _scale);
+      trunks.setMatrixAt(tIdx, _mat);
+      _color.setHex(0xffffff).offsetHSL(0, 0, ((i % 7) - 3) * 0.03);
+      canopies.setColorAt(tIdx, _color);
+      tIdx++;
+      this.driveTreeObstacles.push({ kind: 'circle', x, z, radius: 0.48 * s });
+    }
+    trunks.count = tIdx;
+    canopies.count = tIdx;
+    trunks.computeBoundingSphere();
+    canopies.computeBoundingSphere();
+    this.roadPropsGroup.add(trunks, canopies);
+  }
+
+  private sculptDrivingTerrain(terrain: TerrainType, trackLen: number): void {
+    const zOffset = -Math.round(trackLen * 0.5) + 12;
+    this.roadMesh.position.set(0, 0, zOffset);
+    this.roadSideGround.position.set(0, 0, zOffset);
+
+    // 1. Sculpt winding road ribbon along roadCenterX(wz, terrain)
+    const rPos = this.roadGeo.attributes.position as THREE.BufferAttribute;
+    const roadHalfW = 5.8;
+    const cols = 13;
+    for (let i = 0; i < rPos.count; i++) {
+      const colIdx = i % cols;
+      const fracX = colIdx / (cols - 1) - 0.5; // -0.5..0.5
+      const localZ = rPos.getZ(i);
+      const wz = localZ + zOffset;
+      const cx = roadCenterX(wz, terrain);
+      const wx = cx + fracX * (roadHalfW * 2);
+      const wy = driveTerrainHeightAt(wx, wz, terrain, this.driveHazards) + 0.045;
+      rPos.setXYZ(i, wx, wy, localZ);
+    }
+    rPos.needsUpdate = true;
+    this.roadGeo.computeVertexNormals();
+    this.roadGeo.computeBoundingSphere();
+
+    // 2. Sculpt wide open-world terrain (210m wide) with vertex coloring for mud ruts, ditches & meadows
+    const sgPos = this.roadSideGroundGeo.attributes.position as THREE.BufferAttribute;
+    const sgCol = this.roadSideGroundGeo.attributes.color as THREE.BufferAttribute;
+    const grassCol = new THREE.Color(terrain === 'ice_water' ? 0xd2e1ea : terrain === 'swamp' ? 0x6f7f56 : 0xb8cc9d);
+    const forestCol = new THREE.Color(terrain === 'ice_water' ? 0xaec2cf : 0x7a8f6a);
+    const mudCol = new THREE.Color(terrain === 'ice_water' ? 0x456072 : 0x5c4734);
+
+    for (let i = 0; i < sgPos.count; i++) {
+      const wx = sgPos.getX(i);
+      const localZ = sgPos.getZ(i);
+      const wz = localZ + zOffset;
+      const wy = driveTerrainHeightAt(wx, wz, terrain, this.driveHazards);
+      sgPos.setY(i, wy);
+
+      const dRoad = Math.abs(wx - roadCenterX(wz, terrain));
+      if (dRoad < 6.4) {
+        _color.copy(mudCol);
+      } else if (dRoad < 24) {
+        _color.copy(grassCol);
+      } else {
+        _color.copy(grassCol).lerp(forestCol, THREE.MathUtils.clamp((dRoad - 24) / 48, 0, 1));
+      }
+      sgCol.setXYZ(i, _color.r, _color.g, _color.b);
+    }
+    sgPos.needsUpdate = true;
+    sgCol.needsUpdate = true;
+    this.roadSideGroundGeo.computeVertexNormals();
+    this.roadSideGroundGeo.computeBoundingSphere();
   }
 
   private rebuildRoadsideProps(terrain: TerrainType, trackLen: number): void {
     while (this.roadPropsGroup.children.length > 0) {
       this.roadPropsGroup.remove(this.roadPropsGroup.children[0]);
     }
+    this.driveTreeObstacles = [];
 
-    const count = 112;
+    // 1. Render Visible 3D Forest Road Hazards: Deep Puddles, Muddy Ruts, Washout Ditches & Bogs!
+    const puddleWaterMat = new THREE.MeshStandardMaterial({
+      color: terrain === 'ice_water' ? 0x26485e : terrain === 'swamp' ? 0x2c3620 : 0x3b3224,
+      roughness: 0.14,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const darkMudMat = new THREE.MeshStandardMaterial({
+      color: terrain === 'ice_water' ? 0x4d5e6b : 0x3f2d1e,
+      roughness: 0.96,
+      metalness: 0.02,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const fallenLogMat = new THREE.MeshStandardMaterial({
+      color: 0x5c4632,
+      map: this.textures.pineBarkMap,
+      roughness: 0.94,
+    });
+
+    for (const haz of this.driveHazards) {
+      const rimY = driveTerrainHeightAt(
+        haz.x + haz.radiusX * 0.95,
+        haz.z,
+        terrain,
+        this.driveHazards,
+      );
+      const centerY = driveTerrainHeightAt(haz.x, haz.z, terrain, this.driveHazards);
+
+      if (haz.kind === 'puddle' || haz.kind === 'bog') {
+        // Glossy reflective muddy water sheet filling the depression
+        const disc = new THREE.Mesh(new THREE.CircleGeometry(1, 20), puddleWaterMat);
+        disc.rotation.x = -Math.PI / 2;
+        disc.scale.set(haz.radiusX * 0.92, haz.radiusZ * 0.92, 1);
+        disc.position.set(haz.x, Math.max(centerY + 0.06, rimY - 0.07), haz.z);
+        disc.receiveShadow = true;
+        this.roadPropsGroup.add(disc);
+
+        // Wet dark mud shoreline ring around the puddle
+        const rim = new THREE.Mesh(new THREE.RingGeometry(0.84, 1.12, 20), darkMudMat);
+        rim.rotation.x = -Math.PI / 2;
+        rim.scale.set(haz.radiusX, haz.radiusZ, 1);
+        rim.position.set(haz.x, rimY + 0.03, haz.z);
+        this.roadPropsGroup.add(rim);
+      } else if (haz.kind === 'rut') {
+        // Twin deeply churned muddy tractor/truck wheel tracks («колея»)
+        for (const side of [-1.15, 1.15]) {
+          const track = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.95, haz.radiusZ * 1.85),
+            darkMudMat,
+          );
+          track.rotation.x = -Math.PI / 2;
+          track.rotation.z = -haz.rotationY;
+          track.position.set(haz.x + side, centerY + 0.07, haz.z);
+          this.roadPropsGroup.add(track);
+        }
+        // Standing murky water inside the deepest rut trough
+        const rutWater = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.62, haz.radiusZ * 1.45),
+          puddleWaterMat,
+        );
+        rutWater.rotation.x = -Math.PI / 2;
+        rutWater.position.set(haz.x + 1.15, centerY + 0.085, haz.z);
+        this.roadPropsGroup.add(rutWater);
+      } else if (haz.kind === 'ditch') {
+        // Transverse rain-eroded ditch / washout («ров») with muddy trough and wet water seam
+        const trench = new THREE.Mesh(
+          new THREE.PlaneGeometry(haz.radiusX * 1.9, haz.radiusZ * 1.65),
+          darkMudMat,
+        );
+        trench.rotation.x = -Math.PI / 2;
+        trench.position.set(haz.x, centerY + 0.08, haz.z);
+        this.roadPropsGroup.add(trench);
+
+        const waterSeam = new THREE.Mesh(
+          new THREE.PlaneGeometry(haz.radiusX * 1.55, haz.radiusZ * 0.72),
+          puddleWaterMat,
+        );
+        waterSeam.rotation.x = -Math.PI / 2;
+        waterSeam.position.set(haz.x, Math.max(centerY + 0.09, rimY - 0.14), haz.z);
+        this.roadPropsGroup.add(waterSeam);
+
+        // Eroded branch/log on edge of ditch as visual hazard cue
+        const branch = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.4, 7), fallenLogMat);
+        branch.rotation.z = Math.PI / 2 + 0.12;
+        branch.position.set(haz.x + haz.radiusX * 0.78, rimY + 0.1, haz.z - 0.5);
+        branch.castShadow = true;
+        this.roadPropsGroup.add(branch);
+      }
+    }
+
+    // 2. Open-World Forest Trees scattered across the wide ±76m woods (leaves driveable detours!)
+    const hash01 = (n: number) => {
+      const s = Math.sin(n * 12.9898 + 78.233) * 43758.5453;
+      return s - Math.floor(s);
+    };
+    const count = 160;
     const isBirch = terrain === 'dirt';
     const trunkMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -1454,43 +2653,47 @@ export class FishingWorld3D {
     canopies.castShadow = true;
     canopies.receiveShadow = true;
 
-    const roadHeightAt = (x: number, z: number) => {
-      const shoulder = Math.max(0, Math.abs(x) - 7.8);
-      const rise = Math.min(7.5, Math.pow(shoulder * 0.14, 1.35) * 1.4);
-      const undul =
-        shoulder > 0.5
-          ? (0.5 + 0.5 * Math.sin((z + 720) * 0.028 + x * 0.06)) * Math.min(2.6, shoulder * 0.16)
-          : 0;
-      return rise + undul - 0.1;
-    };
-
+    let tIdx = 0;
     for (let i = 0; i < count; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const x = side * (10.2 + ((i * 19) % 28));
-      const z = -((i / count) * (trackLen + 60));
-      const s = 0.85 + ((i * 37) % 100) / 145;
-      const baseY = roadHeightAt(x, z);
+      const z = 14 - (i / count) * (trackLen + 68);
+      const roadX = roadCenterX(z, terrain);
+      // Wide open clearings (10m..74m from centerline) so player can veer off-road between trees!
+      const lateralOffset = 10.5 + hash01(i * 19.3) * 62;
+      const x = THREE.MathUtils.clamp(
+        roadX + side * lateralOffset,
+        -OPEN_DRIVE_HALF_WIDTH + 6,
+        OPEN_DRIVE_HALF_WIDTH - 6,
+      );
+      if (Math.abs(x - roadX) < 8.5) continue;
+      const s = 0.9 + hash01(i * 37.1) * 0.72;
+      const baseY = driveTerrainHeightAt(x, z, terrain, this.driveHazards) - 0.1;
 
       _v1.set(x, baseY, z);
       _quat.setFromAxisAngle(_v2.set(0, 1, 0), i * 1.17);
       _scale.set(s, s, s);
       _mat.compose(_v1, _quat, _scale);
-      canopies.setMatrixAt(i, _mat);
+      canopies.setMatrixAt(tIdx, _mat);
       if (!isBirch) {
         _scale.set(s * 0.62, s * 0.68, s * 0.62);
         _mat.compose(_v1, _quat, _scale);
       }
-      trunks.setMatrixAt(i, _mat);
+      trunks.setMatrixAt(tIdx, _mat);
 
       _color.setHex(0xffffff).offsetHSL(0, 0, ((i % 7) - 3) * 0.03);
-      canopies.setColorAt(i, _color);
+      canopies.setColorAt(tIdx, _color);
+      tIdx++;
+
+      this.driveTreeObstacles.push({ kind: 'circle', x, z, radius: 0.48 * s });
     }
+    trunks.count = tIdx;
+    canopies.count = tIdx;
     trunks.computeBoundingSphere();
     canopies.computeBoundingSphere();
     this.roadPropsGroup.add(trunks, canopies);
 
-    // Lush alpha-cutout botanical roadside shrubs lining the embankments (zero lumpy rock blobs!)
-    const roadBushCount = 72;
+    // 3. Roadside shrubs along the curved trail edges
+    const roadBushCount = 84;
     const roadBushMat = new THREE.MeshStandardMaterial({
       color: terrain === 'ice_water' ? 0x99b2ac : 0xa4bc92,
       map: this.textures.shrubLeafMap,
@@ -1505,10 +2708,12 @@ export class FishingWorld3D {
     roadBushes.receiveShadow = true;
     for (let i = 0; i < roadBushCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const x = side * (8.3 + ((i * 13) % 12));
-      const z = -((i / roadBushCount) * (trackLen + 40));
-      const s = 0.85 + ((i * 23) % 10) * 0.1;
-      _v1.set(x, roadHeightAt(x, z) - 0.05, z);
+      const z = 8 - (i / roadBushCount) * (trackLen + 38);
+      const roadX = roadCenterX(z, terrain);
+      const x = roadX + side * (7.8 + hash01(i * 13.7) * 22);
+      const s = 0.85 + hash01(i * 23.1) * 0.9;
+      const by = driveTerrainHeightAt(x, z, terrain, this.driveHazards) - 0.05;
+      _v1.set(x, by, z);
       _quat.setFromAxisAngle(_v2.set(0, 1, 0), i * 2.1);
       _scale.set(s * 1.1, s, s * 1.1);
       _mat.compose(_v1, _quat, _scale);
@@ -1583,38 +2788,29 @@ export class FishingWorld3D {
       canopies.receiveShadow = true;
 
       let idx = 0;
-      const nearLimit = Math.floor(totalTrees * nearRatio);
       for (let i = 0; i < totalTrees; i++) {
         const k = i + seedOffset;
-        let x = 0;
-        let z = 0;
-        let s = 0.88 + hash01(k * 3.1) * 0.72;
-        let baseY = 0.35;
+        // Distribute organic woodland all around ALL 360° of the open-world lake!
+        const theta = hash01(k * 1.73) * Math.PI * 2;
+        const ringBand = i < Math.floor(totalTrees * nearRatio)
+          ? 5.5 + hash01(k * 2.31) * 32
+          : 34 + hash01(k * 5.71) * 52;
+        const r = lakeRadiusAtAngle(theta) + ringBand;
+        const x = LAKE_CENTER_X + Math.cos(theta) * r;
+        const z = LAKE_CENTER_Z + Math.sin(theta) * r;
 
-        if (i < nearLimit) {
-          // Near shoreline & curved bay flanks — always strictly on dry ground!
-          const angle = (hash01(k * 1.7) - 0.5) * Math.PI * 1.55;
-          const dist = 17 + hash01(k * 2.3) * 46;
-          x = Math.sin(angle) * dist * 1.38;
-          z = 7 + Math.cos(angle) * dist * 0.76;
-          // Keep pier clearing, cabin terrace, and car turnout open
-          if (Math.abs(x) < 15.5 && z < 16.5) continue;
-          if (Math.hypot(x - -14.5, z - 11.8) < 6.8) continue;
-          if (Math.hypot(x - 11.0, z - 9.2) < 5.5) continue;
-          if (z < shorelineZ(x) + 2.4) continue;
-          baseY = shoreHeightAt(x, z) - 0.1;
+        // Keep pier clearing, cabin terrace, and car turnout open
+        if (Math.abs(x) < 14.5 && z > -14 && z < 16.5) continue;
+        if (Math.hypot(x - -14.5, z - 11.8) < 6.8) continue;
+        if (Math.hypot(x - 11.0, z - 9.2) < 5.6) continue;
+        if (lakeSignedLandDist(x, z) < 3.6) continue;
 
-          // Register solid trunk collider if within walkable meadow neighborhood
-          if (Math.abs(x) <= 22 && z <= 18) {
-            this.fishingObstacles.push({ kind: 'circle', x, z, radius: 0.34 * s });
-          }
-        } else {
-          // Dense continuous taiga & birch forest wall along the far lake bank
-          const t = (i - nearLimit) / Math.max(1, totalTrees - nearLimit);
-          x = (t - 0.5) * 290 + (hash01(k * 4.3) - 0.5) * 8;
-          z = -126 - hash01(k * 5.7) * 34;
-          s = 1.75 + hash01(k * 6.1) * 1.45;
-          baseY = -0.15;
+        const s = 0.92 + hash01(k * 3.1) * 0.85;
+        const baseY = shoreHeightAt(x, z) - 0.12;
+
+        // Register solid trunk collider anywhere inside the 360° walkable territory!
+        if (Math.hypot(x - LAKE_CENTER_X, z - LAKE_CENTER_Z) < WORLD_ROAM_RADIUS) {
+          this.fishingObstacles.push({ kind: 'circle', x, z, radius: 0.36 * s });
         }
 
         _v1.set(x, baseY, z);
@@ -1623,11 +2819,9 @@ export class FishingWorld3D {
         _mat.compose(_v1, _quat, _scale);
         canopies.setMatrixAt(idx, _mat);
         if (broadleaf) {
-          // Slender graceful silver-birch trunks (natural proportions, never thick chalk pillars)
           _scale.set(s * 0.46, s * 0.96, s * 0.46);
           _mat.compose(_v1, _quat, _scale);
         } else {
-          // Keep spruce 3D trunk tucked cleanly inside the photorealistic spruce base
           _scale.set(s * 0.52, s * 0.66, s * 0.52);
           _mat.compose(_v1, _quat, _scale);
         }
@@ -1653,17 +2847,17 @@ export class FishingWorld3D {
     };
 
     if (isMixed) {
-      addForestSpecies(false, 125, 11, 0.44);
-      addForestSpecies(true, 75, 211, 0.62);
+      addForestSpecies(false, 150, 11, 0.52);
+      addForestSpecies(true, 92, 211, 0.62);
     } else if (isBirch) {
-      addForestSpecies(true, 125, 311, 0.54);
-      addForestSpecies(false, 52, 411, 0.36);
+      addForestSpecies(true, 148, 311, 0.58);
+      addForestSpecies(false, 68, 411, 0.42);
     } else {
-      addForestSpecies(false, 165, 511, 0.46);
+      addForestSpecies(false, 195, 511, 0.52);
     }
 
-    // 1b. Lush Airy Botanical Alpha-Cutout Shoreline Shrubs & Undergrowth
-    const bushCount = 62;
+    // 1b. Lush Airy Botanical Alpha-Cutout Shoreline Shrubs encircling the 360° lake
+    const bushCount = 96;
     const bushMat = new THREE.MeshStandardMaterial({
       color: this.currentWeather.season === 'autumn' ? 0xc89a4e : isArctic ? 0x8ea8a2 : 0xa0ba8e,
       map: this.textures.shrubLeafMap,
@@ -1679,11 +2873,13 @@ export class FishingWorld3D {
     bushes.receiveShadow = true;
     let bIdx = 0;
     for (let i = 0; i < bushCount; i++) {
-      const side = i % 2 === 0 ? -1 : 1;
-      const x = side * (6.2 + hash01(i * 12.7) * 32);
-      const z = shorelineZ(x) + 3.0 + hash01(i * 8.9) * 16;
+      const theta = hash01(i * 12.7) * Math.PI * 2;
+      const r = lakeRadiusAtAngle(theta) + 3.4 + hash01(i * 8.9) * 20;
+      const x = LAKE_CENTER_X + Math.cos(theta) * r;
+      const z = LAKE_CENTER_Z + Math.sin(theta) * r;
+      if (Math.abs(x) < 6.5 && z > -12 && z < 8) continue;
       if (Math.hypot(x - -14.5, z - 11.8) < 5.4) continue;
-      if (Math.hypot(x - 11.0, z - 9.2) < 4.4) continue;
+      if (Math.hypot(x - 11.0, z - 9.2) < 4.6) continue;
       const s = 0.82 + hash01(i * 6.3) * 0.88;
       const by = shoreHeightAt(x, z) - 0.06;
       _v1.set(x, by, z);
@@ -1701,8 +2897,8 @@ export class FishingWorld3D {
     bushes.computeBoundingSphere();
     this.lakePropsGroup.add(bushes);
 
-    // 2. Lush Swaying Shoreline Grass Tufts grounded strictly on exact shoreHeightAt(x, z)
-    const grassCount = 210;
+    // 2. Lush Swaying Shoreline Grass Tufts around all 360° of the lake bank
+    const grassCount = 260;
     const grassMat = new THREE.MeshStandardMaterial({
       color: this.currentWeather.season === 'autumn' ? 0xd9c282 : 0xffffff,
       map: this.textures.grassClusterMap,
@@ -1715,12 +2911,13 @@ export class FishingWorld3D {
     grassMesh.receiveShadow = true;
     let gIdx = 0;
     for (let i = 0; i < grassCount; i++) {
-      const side = i % 2 === 0 ? -1 : 1;
-      const x = side * (3.0 + hash01(i * 4.1) * 34);
-      const z = shorelineZ(x) + 0.85 + hash01(i * 6.7) * 14.5;
-      // Keep cabin interior & car pad free of tall grass poking through floors
-      if (Math.hypot(x - -14.5, z - 11.8) < 4.3) continue;
-      if (Math.hypot(x - 11.0, z - 9.2) < 3.1) continue;
+      const theta = hash01(i * 4.1) * Math.PI * 2;
+      const r = lakeRadiusAtAngle(theta) + 0.9 + hash01(i * 6.7) * 16;
+      const x = LAKE_CENTER_X + Math.cos(theta) * r;
+      const z = LAKE_CENTER_Z + Math.sin(theta) * r;
+      if (Math.abs(x) < 3.4 && z > -10 && z < 5.5) continue;
+      if (Math.hypot(x - -14.5, z - 11.8) < 4.5) continue;
+      if (Math.hypot(x - 11.0, z - 9.2) < 3.4) continue;
       const s = 0.72 + hash01(i * 8.3) * 0.92;
       const baseY = shoreHeightAt(x, z) - 0.04;
       _v1.set(x, baseY, z);
@@ -1738,9 +2935,9 @@ export class FishingWorld3D {
     grassMesh.computeBoundingSphere();
     this.lakePropsGroup.add(grassMesh);
 
-    // 3. Cattail Reeds with Dark Velvety Seed Heads (Clustered Organically in Shallow Cove Water)
+    // 3. Cattail Reeds with Dark Velvety Seed Heads clustered in shallow bays around all 360°
     if (pal.hasReeds) {
-      const reedCount = 160;
+      const reedCount = 190;
       const stalkGeo = new THREE.CylinderGeometry(0.016, 0.032, 2.05, 6);
       stalkGeo.translate(0, 1.0, 0);
       const stalkMat = new THREE.MeshStandardMaterial({ color: 0x526b32, roughness: 0.84 });
@@ -1756,13 +2953,17 @@ export class FishingWorld3D {
       stalks.castShadow = true;
 
       let headIdx = 0;
+      let rCount = 0;
       for (let i = 0; i < reedCount; i++) {
-        const cluster = i % 10;
-        const side = cluster % 2 === 0 ? -1 : 1;
-        const cx = side * (5.6 + hash01(cluster * 13.1) * 24);
-        const cz = shorelineZ(cx) - 0.6 - hash01(cluster * 7.9) * 4.5;
+        const cluster = i % 14;
+        const cTheta = hash01(cluster * 13.1) * Math.PI * 2;
+        const cR = lakeRadiusAtAngle(cTheta) - 0.8 - hash01(cluster * 7.9) * 3.8;
+        const cx = LAKE_CENTER_X + Math.cos(cTheta) * cR;
+        const cz = LAKE_CENTER_Z + Math.sin(cTheta) * cR;
         const x = cx + (hash01(i * 3.7) - 0.5) * 3.2;
-        const z = cz + (hash01(i * 5.3) - 0.5) * 2.4;
+        const z = cz + (hash01(i * 5.3) - 0.5) * 2.8;
+        if (Math.abs(x) < 5.5 && z > -14 && z < 4) continue;
+        if (!isPointOverWater(x, z, 0.25)) continue;
         const s = 0.72 + hash01(i * 9.7) * 0.62;
         _v1.set(x, -0.22, z);
         _quat.setFromEuler(
@@ -1774,22 +2975,25 @@ export class FishingWorld3D {
         );
         _scale.set(s, s, s);
         _mat.compose(_v1, _quat, _scale);
-        stalks.setMatrixAt(i, _mat);
+        stalks.setMatrixAt(rCount, _mat);
         _color.setHex(0x5b7638).offsetHSL(0, 0, (hash01(i * 8.9) - 0.5) * 0.1);
-        stalks.setColorAt(i, _color);
+        stalks.setColorAt(rCount, _color);
 
-        if (i % 2 === 0 && headIdx < heads.count) {
+        if (rCount % 2 === 0 && headIdx < heads.count) {
           heads.setMatrixAt(headIdx++, _mat);
         }
+        rCount++;
       }
+      stalks.count = rCount;
+      heads.count = headIdx;
       stalks.computeBoundingSphere();
       heads.computeBoundingSphere();
       this.lakePropsGroup.add(stalks, heads);
     }
 
-    // 4. Notched Floating Lily Pads + Pale Pink/White Blossoms (placed in sheltered calm coves)
+    // 4. Notched Floating Lily Pads + Blossoms in calm shallow coves around all 360°
     if (pal.hasLilyPads) {
-      const padCount = 64;
+      const padCount = 78;
       const padGeo = new THREE.PlaneGeometry(0.75, 0.75);
       padGeo.rotateX(-Math.PI / 2);
       const padMat = new THREE.MeshStandardMaterial({
@@ -1802,38 +3006,44 @@ export class FishingWorld3D {
 
       const flowerGeo = new THREE.ConeGeometry(0.11, 0.1, 7);
       const flowerMat = new THREE.MeshStandardMaterial({ color: 0xf9e5ea, roughness: 0.45 });
-      const flowers = new THREE.InstancedMesh(flowerGeo, flowerMat, 14);
+      const flowers = new THREE.InstancedMesh(flowerGeo, flowerMat, 16);
       let fIdx = 0;
+      let pIdx = 0;
 
       for (let i = 0; i < padCount; i++) {
-        const cluster = i % 6;
-        const side = cluster % 2 === 0 ? -1 : 1;
-        const cx = side * (6.8 + hash01(cluster * 19.3) * 20);
-        // Sheltered near-shore coves (1.6m..7.8m offshore) where water waves stay calm & never submerge pads
-        const cz = shorelineZ(cx) - 2.2 - hash01(cluster * 11.7) * 5.2;
-        const x = cx + (hash01(i * 4.7) - 0.5) * 3.8;
-        const z = Math.min(shorelineZ(x) - 1.1, cz + (hash01(i * 6.9) - 0.5) * 3.2);
+        const cluster = i % 9;
+        const cTheta = hash01(cluster * 19.3) * Math.PI * 2;
+        const cR = lakeRadiusAtAngle(cTheta) - 2.6 - hash01(cluster * 11.7) * 5.2;
+        const cx = LAKE_CENTER_X + Math.cos(cTheta) * cR;
+        const cz = LAKE_CENTER_Z + Math.sin(cTheta) * cR;
+        const x = cx + (hash01(i * 4.7) - 0.5) * 4.0;
+        const z = cz + (hash01(i * 6.9) - 0.5) * 3.6;
+        if (!isPointOverWater(x, z, 1.4)) continue;
+        if (Math.abs(x) < 5.2 && z > -15) continue;
         const s = 0.65 + hash01(i * 8.1) * 0.72;
         _v1.set(x, 0.045, z);
         _quat.setFromAxisAngle(_v2.set(0, 1, 0), hash01(i * 3.3) * 6.28);
         _scale.set(s, 1, s);
         _mat.compose(_v1, _quat, _scale);
-        pads.setMatrixAt(i, _mat);
+        pads.setMatrixAt(pIdx, _mat);
 
-        if (i % 5 === 0 && fIdx < flowers.count) {
+        if (pIdx % 5 === 0 && fIdx < flowers.count) {
           _v1.set(x, 0.09, z);
           _scale.set(1, 1, 1);
           _mat.compose(_v1, _quat, _scale);
           flowers.setMatrixAt(fIdx++, _mat);
         }
+        pIdx++;
       }
+      pads.count = pIdx;
+      flowers.count = fIdx;
       pads.computeBoundingSphere();
       flowers.computeBoundingSphere();
       this.lakePropsGroup.add(pads, flowers);
     }
 
-    // 5. Sculpted Mossy Granite Boulders with photorealistic rock albedo + Sobel normal map
-    const rockCount = pal.hasRocks ? 42 : 18;
+    // 5. Sculpted Mossy Granite Boulders around the full 360° shoreline
+    const rockCount = pal.hasRocks ? 56 : 28;
     const rockMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: this.textures.rockMap,
@@ -1847,11 +3057,13 @@ export class FishingWorld3D {
     rocks.receiveShadow = true;
     let rIdx = 0;
     for (let i = 0; i < rockCount; i++) {
-      const side = i % 2 === 0 ? -1 : 1;
-      const x = side * (5.2 + hash01(i * 11.3) * 32);
-      const z = shorelineZ(x) + 1.8 - hash01(i * 7.1) * 3.6;
-      if (Math.hypot(x - -14.5, z - 11.8) < 5.0) continue;
-      if (Math.hypot(x - 11.0, z - 9.2) < 4.2) continue;
+      const theta = hash01(i * 11.3) * Math.PI * 2;
+      const r = lakeRadiusAtAngle(theta) + 2.2 - hash01(i * 7.1) * 3.4;
+      const x = LAKE_CENTER_X + Math.cos(theta) * r;
+      const z = LAKE_CENTER_Z + Math.sin(theta) * r;
+      if (Math.abs(x) < 5.5 && z > -12 && z < 7.5) continue;
+      if (Math.hypot(x - -14.5, z - 11.8) < 5.2) continue;
+      if (Math.hypot(x - 11.0, z - 9.2) < 4.5) continue;
       const s = 0.55 + hash01(i * 5.9) * 1.1;
       const rockY = Math.max(-0.18, shoreHeightAt(x, z) - 0.14 * s);
       _v1.set(x, rockY, z);
@@ -1860,8 +3072,7 @@ export class FishingWorld3D {
       _mat.compose(_v1, _quat, _scale);
       rocks.setMatrixAt(rIdx++, _mat);
 
-      // Register solid boulder collider for angler walking on shore
-      if (Math.abs(x) <= 21 && z >= shorelineZ(x) - 0.5 && z <= 17) {
+      if (lakeSignedLandDist(x, z) >= -0.4 && Math.hypot(x - LAKE_CENTER_X, z - LAKE_CENTER_Z) < WORLD_ROAM_RADIUS) {
         this.fishingObstacles.push({ kind: 'circle', x, z, radius: s * 0.95 });
       }
     }
@@ -1880,16 +3091,21 @@ export class FishingWorld3D {
         metalness: 0.08,
       });
       const ice = new THREE.InstancedMesh(iceGeo, iceMat, iceCount);
+      let iIdx = 0;
       for (let i = 0; i < iceCount; i++) {
-        const x = (hash01(i * 17.1) - 0.5) * 96;
-        const z = -20 - hash01(i * 13.7) * 78;
+        const theta = hash01(i * 17.1) * Math.PI * 2;
+        const r = 8 + hash01(i * 13.7) * 34;
+        const x = LAKE_CENTER_X + Math.cos(theta) * r;
+        const z = LAKE_CENTER_Z + Math.sin(theta) * r;
+        if (!isPointOverWater(x, z, 4.0)) continue;
         const s = 0.65 + hash01(i * 9.3) * 1.2;
         _v1.set(x, 0.08, z);
         _quat.setFromAxisAngle(_v2.set(0, 1, 0), i * 0.8);
         _scale.set(s * 1.3, 1, s);
         _mat.compose(_v1, _quat, _scale);
-        ice.setMatrixAt(i, _mat);
+        ice.setMatrixAt(iIdx++, _mat);
       }
+      ice.count = iIdx;
       ice.computeBoundingSphere();
       this.lakePropsGroup.add(ice);
     }
@@ -2062,12 +3278,14 @@ export class FishingWorld3D {
     this.waterMat.uniforms.uWaveAmp.value =
       0.08 + Math.min(0.3, weather.windSpeedMs * 0.025) + (weather.condition === 'storm' ? 0.14 : 0);
 
-    // Dusk & Night Practical Lights (Pier Lantern + Water Reflection + Cabin Windows + Vehicle Headlights + Fireflies)
+    // Dusk & Night Practical Lights (Pier Lantern + Water Reflection + Cabin Windows + Home + Vehicle Headlights)
     const nightGlow = THREE.MathUtils.clamp(nightFactor + goldenFactor * 0.28, 0, 1);
     this.pierRig.setNightGlow(nightGlow);
     this.cabinRig.setNightGlow(nightGlow);
+    this.homeCabinRig.setNightGlow(nightGlow);
     this.waterMat.uniforms.uLanternIntensity.value = nightGlow;
     this.parkedVehicleRig?.setNightLights(nightFactor * 0.55);
+    this.homeVehicleRig?.setNightLights(nightFactor * 0.48);
     this.activeVehicle?.setNightLights(nightGlow);
 
     // Ambient wildlife & subtle morning mist visibility
@@ -2239,6 +3457,7 @@ export class FishingWorld3D {
 
     this.angler.root.position.copy(this.anglerPos);
     this.angler.root.rotation.y = this.anglerYaw;
+    this.angler.rodAnchor.visible = this.rodEquipped;
 
     const fightTensionNorm = sync.fight ? sync.fight.lineTension / 100 : 0;
     this.angler.updateHumanPose(
@@ -2252,6 +3471,7 @@ export class FishingWorld3D {
       turnRate,
       strafeSpeed,
       this.landingNetAnim,
+      this.rodEquipped,
     );
 
     if (this.elapsed - this.lastDepthEmitTime > 0.45) {
@@ -2508,7 +3728,7 @@ export class FishingWorld3D {
       );
       const nearEye = this.camPosCurrent.distanceTo(_v2) < 0.85;
       this.angler.bodyGroup.visible = !nearEye;
-      this.angler.fpHandsGroup.visible = nearEye;
+      this.angler.fpHandsGroup.visible = nearEye && this.rodEquipped;
       this.angler.fpHandsGroup.rotation.x = THREE.MathUtils.damp(
         this.angler.fpHandsGroup.rotation.x,
         -this.anglerPitch * 0.42,
@@ -2547,125 +3767,381 @@ export class FishingWorld3D {
     this.camera.lookAt(this.camLookCurrent);
   }
 
+  private updateHomeScene(dt: number): void {
+    // 1. Title screen scenic framing of the fisherman's cozy house, yard & parked vehicle
+    if (this.shellState === 'title') {
+      const a = this.elapsed * 0.14;
+      this.camera.position.set(
+        2.5 + Math.sin(a) * 3.5,
+        3.2 + Math.sin(a * 1.1) * 0.25,
+        9.8 + Math.cos(a) * 2.5,
+      );
+      this.camera.lookAt(-1.5, 1.8, -1.5);
+      this.angler.bodyGroup.visible = true;
+      this.angler.fpHandsGroup.visible = false;
+      this.angler.updateHumanPose(dt, this.elapsed, 0, 'idle', 0, false, 0);
+      return;
+    }
+
+    // 2. Natural Human Walking & 360° Free Look around the Home Yard & Village Road
+    const prevYaw = this.anglerYaw;
+    if (Math.abs(this.input.aimDeltaX) > 0.0001) {
+      const nextOrient = stepCharacterOrientation(
+        this.anglerYaw,
+        this.anglerPitch,
+        this.input.aimDeltaX * 0.08,
+        0,
+        0.03,
+      );
+      this.anglerYaw = nextOrient.yaw;
+      this.input.aimDeltaX = 0;
+    }
+
+    const targetYawRate = Math.abs(this.input.lookX) > 0.001 ? this.input.lookX : 0;
+    this.anglerYawVel = THREE.MathUtils.damp(this.anglerYawVel, targetYawRate, 11, dt);
+    if (Math.abs(this.anglerYawVel) > 0.001 || Math.abs(this.input.lookY) > 0.001) {
+      const nextOrient = stepCharacterOrientation(
+        this.anglerYaw,
+        this.anglerPitch,
+        this.anglerYawVel,
+        this.input.lookY,
+        dt,
+      );
+      this.anglerYaw = nextOrient.yaw;
+      this.anglerPitch = nextOrient.pitch;
+    }
+
+    const moveSpeed = 3.8;
+    const prevX = this.anglerPos.x;
+    const prevZ = this.anglerPos.z;
+    const fX = Math.sin(this.anglerYaw);
+    const fZ = Math.cos(this.anglerYaw);
+    const rX = -fZ;
+    const rZ = fX;
+
+    let desiredVelX = 0;
+    let desiredVelZ = 0;
+    if (Math.abs(this.input.moveX) > 0.05 || Math.abs(this.input.moveY) > 0.05) {
+      const mag = Math.hypot(this.input.moveX, this.input.moveY);
+      const mx = mag > 1 ? this.input.moveX / mag : this.input.moveX;
+      const my = mag > 1 ? this.input.moveY / mag : this.input.moveY;
+      const speedMod = my < -0.1 ? 0.72 : Math.abs(mx) > 0.5 && Math.abs(my) < 0.2 ? 0.82 : 1.0;
+      desiredVelX = (rX * mx + fX * my) * moveSpeed * speedMod;
+      desiredVelZ = (rZ * mx + fZ * my) * moveSpeed * speedMod;
+    }
+
+    const accelK = desiredVelX === 0 && desiredVelZ === 0 ? 9.2 : 6.8;
+    this.anglerVelX = THREE.MathUtils.damp(this.anglerVelX, desiredVelX, accelK, dt);
+    this.anglerVelZ = THREE.MathUtils.damp(this.anglerVelZ, desiredVelZ, accelK, dt);
+    if (Math.hypot(this.anglerVelX, this.anglerVelZ) < 0.025 && desiredVelX === 0 && desiredVelZ === 0) {
+      this.anglerVelX = 0;
+      this.anglerVelZ = 0;
+    }
+
+    const resolved = resolveAnglerMovement(
+      prevX,
+      prevZ,
+      prevX + this.anglerVelX * dt,
+      prevZ + this.anglerVelZ * dt,
+      this.homeObstacles,
+      'home',
+    );
+    this.anglerPos.set(resolved.x, resolved.y, resolved.z);
+
+    const actualDx = this.anglerPos.x - prevX;
+    const actualDz = this.anglerPos.z - prevZ;
+    const walkSpeed = Math.hypot(actualDx, actualDz) / Math.max(0.001, dt);
+    const strafeSpeed = (actualDx * rX + actualDz * rZ) / Math.max(0.001, dt);
+    if (walkSpeed > 0.12) {
+      this.walkBobPhase += dt * (2.6 + THREE.MathUtils.clamp(walkSpeed / moveSpeed, 0, 1) * 5.8);
+    }
+
+    let rawYawDiff = this.anglerYaw - prevYaw;
+    if (rawYawDiff > Math.PI) rawYawDiff -= Math.PI * 2;
+    if (rawYawDiff < -Math.PI) rawYawDiff += Math.PI * 2;
+    const turnRate = THREE.MathUtils.clamp(rawYawDiff / Math.max(0.001, dt), -3.5, 3.5);
+
+    this.container.dataset.scene = 'home';
+    this.container.dataset.yaw = this.anglerYaw.toFixed(3);
+    this.container.dataset.pitch = this.anglerPitch.toFixed(3);
+    this.container.dataset.pos = `${this.anglerPos.x.toFixed(2)},${this.anglerPos.z.toFixed(2)}`;
+
+    this.angler.root.position.copy(this.anglerPos);
+    this.angler.root.rotation.y = this.anglerYaw;
+    this.angler.updateHumanPose(dt, this.elapsed, walkSpeed, 'idle', 0, false, 0, turnRate, strafeSpeed, 0);
+
+    // Emit car & workbench proximity so Home HUD highlights contextual actions
+    const nearCar = Math.hypot(this.anglerPos.x - 6.8, this.anglerPos.z - -4.2) < 5.8;
+    const nearBench = Math.hypot(this.anglerPos.x - -3.2, this.anglerPos.z - 6.2) < 3.5;
+    if (nearCar !== this.lastNearCar || nearBench !== this.lastNearBench) {
+      this.lastNearCar = nearCar;
+      this.lastNearBench = nearBench;
+      this.callbacks.onHomeProximityChange?.(nearCar, nearBench);
+    }
+
+    // 3. Natural First-Person or Third-Person Camera
+    const dampK = 10.5;
+    if (this.cameraMode === 'first_person') {
+      const lookDir = computeLookForward(this.anglerYaw, this.anglerPitch);
+      const speedFrac = THREE.MathUtils.clamp(walkSpeed / moveSpeed, 0, 1);
+      const headBobY = Math.sin(this.walkBobPhase * 2) * 0.024 * speedFrac;
+      const headSway = Math.sin(this.walkBobPhase) * 0.012 * speedFrac;
+      const rightX = -Math.cos(this.anglerYaw);
+      const rightZ = Math.sin(this.anglerYaw);
+      _v2.set(
+        this.anglerPos.x + rightX * headSway,
+        this.anglerPos.y + 1.66 + headBobY,
+        this.anglerPos.z + rightZ * headSway,
+      );
+      _v3.set(_v2.x + lookDir.x * 16, _v2.y + lookDir.y * 16, _v2.z + lookDir.z * 16);
+      const nearEye = this.camPosCurrent.distanceTo(_v2) < 0.85;
+      this.angler.bodyGroup.visible = !nearEye;
+      this.angler.fpHandsGroup.visible = false;
+    } else {
+      this.angler.bodyGroup.visible = true;
+      this.angler.fpHandsGroup.visible = false;
+      const viewFwdX = Math.sin(this.anglerYaw);
+      const viewFwdZ = Math.cos(this.anglerYaw);
+      const camDist = 4.25;
+      const horizDist = camDist * Math.cos(this.anglerPitch * 0.72);
+      const vertOffset = 2.2 - Math.sin(this.anglerPitch * 0.88) * 1.85;
+      const camX = this.anglerPos.x - viewFwdX * horizDist + viewFwdZ * 0.92;
+      const camZ = this.anglerPos.z - viewFwdZ * horizDist - viewFwdX * 0.92;
+      const camMinY = Math.max(0.85, homeGroundY(camX, camZ) + 0.75);
+      _v2.set(camX, Math.max(camMinY, this.anglerPos.y + vertOffset), camZ);
+      const lookDir = computeLookForward(this.anglerYaw, this.anglerPitch * 0.85);
+      _v3.set(
+        this.anglerPos.x + lookDir.x * 10,
+        this.anglerPos.y + 1.38 + lookDir.y * 6.5,
+        this.anglerPos.z + lookDir.z * 10,
+      );
+    }
+
+    const alpha = 1 - Math.exp(-dampK * dt);
+    this.camPosCurrent.lerp(_v2, alpha);
+    this.camLookCurrent.lerp(_v3, alpha);
+    this.camera.position.copy(this.camPosCurrent);
+    this.camera.lookAt(this.camLookCurrent);
+  }
+
   private updateDrivingScene(dt: number): void {
     if (!this.activeVehicle) return;
     const spec = VEHICLE_BY_ID[this.activeVehicleClass];
-    const maxSpeedMs = spec.maxSpeedKmh / 3.6;
 
-    let terrainGrip = 1.0;
-    if (this.driveTerrain === 'mud' && this.activeVehicleClass === 'sedan') terrainGrip = 0.55;
-    if (
-      this.driveTerrain === 'swamp' &&
-      this.activeVehicleClass !== 'swamp_buggy' &&
-      this.activeVehicleClass !== 'hovercraft'
-    ) {
-      terrainGrip = 0.42;
-    }
-
-    const accelInput = this.input.throttle - this.input.brake;
-    const accelForce = accelInput * (spec.acceleration * 0.72) * terrainGrip;
-    const dragForce = this.driveSpeedMs * (this.activeVehicleClass === 'hovercraft' ? 0.45 : 0.75);
-
-    this.driveSpeedMs += (accelForce - dragForce) * dt;
-    this.driveSpeedMs = THREE.MathUtils.clamp(this.driveSpeedMs, -maxSpeedMs * 0.3, maxSpeedMs * terrainGrip);
-    if (Math.abs(accelInput) < 0.05 && Math.abs(this.driveSpeedMs) < 0.35) {
-      this.driveSpeedMs = 0;
-    }
-
-    const steerEffectiveness = Math.min(1, Math.abs(this.driveSpeedMs) / 4.5 + 0.15);
-    const turnDir = this.driveSpeedMs >= -0.1 ? 1 : -1;
-    this.driveHeading -= this.input.steer * spec.handling * 0.85 * steerEffectiveness * turnDir * dt;
-    this.driveHeading = THREE.MathUtils.clamp(this.driveHeading, -0.78, 0.78);
-
-    const forwardX = -Math.sin(this.driveHeading);
-    const forwardZ = -Math.cos(this.driveHeading);
-
-    if (this.activeVehicleClass === 'hovercraft') {
-      const targetLat = forwardX * this.driveSpeedMs;
-      this.driveLateralVel = THREE.MathUtils.damp(this.driveLateralVel, targetLat, 2.6, dt);
-      this.drivePos.x += this.driveLateralVel * dt;
-    } else {
-      this.drivePos.x += forwardX * this.driveSpeedMs * dt;
-    }
-    this.drivePos.z += forwardZ * this.driveSpeedMs * dt;
-    this.drivePos.x = THREE.MathUtils.clamp(this.drivePos.x, -5.6, 5.6);
-    this.drivePos.z = Math.min(10, this.drivePos.z);
-
-    const speedFrac = Math.abs(this.driveSpeedMs) / Math.max(1, maxSpeedMs);
-    const bumpFreq = this.driveTerrain === 'asphalt' ? 14 : 18;
-    const bumpAmp =
-      this.driveTerrain === 'asphalt' ? 0.015 : this.activeVehicleClass === 'hovercraft' ? 0.045 : 0.06;
-    const bounce = Math.sin(this.elapsed * bumpFreq) * bumpAmp * speedFrac;
-
-    this.activeVehicle.root.position.set(this.drivePos.x, 0.04, this.drivePos.z);
-    this.activeVehicle.root.rotation.y = Math.PI + this.driveHeading;
-    this.activeVehicle.chassis.position.y = bounce + (this.activeVehicleClass === 'hovercraft' ? 0.08 : 0);
-    this.activeVehicle.chassis.rotation.z = THREE.MathUtils.damp(
-      this.activeVehicle.chassis.rotation.z,
-      this.input.steer * 0.065 * speedFrac,
-      8,
+    this.vehState = stepVehiclePhysics(
+      this.vehState,
+      {
+        steer: this.input.steer,
+        throttle: this.input.throttle,
+        brake: this.input.brake,
+      },
+      spec,
+      this.driveTerrain,
+      this.driveHazards,
+      this.driveTreeObstacles,
       dt,
-    );
-    this.activeVehicle.chassis.rotation.x = THREE.MathUtils.damp(
-      this.activeVehicle.chassis.rotation.x,
-      -accelInput * 0.035,
-      8,
-      dt,
+      this.driveOpenWorld,
     );
 
+    const veh = this.vehState;
+    this.drivePos.set(veh.x, veh.y, veh.z);
+    this.driveHeading = veh.heading;
+    this.driveSpeedMs = veh.speedMs;
+
+    const forwardX = -Math.sin(veh.heading);
+    const forwardZ = -Math.cos(veh.heading);
+    const maxSpeedMs = Math.max(1, spec.maxSpeedKmh / 3.6);
+    const speedFrac = Math.min(1, Math.abs(veh.speedMs) / maxSpeedMs);
+
+    // Apply natural 4-wheel suspension height, heading, pitch & roll!
+    this.activeVehicle.root.position.set(veh.x, veh.y + 0.04, veh.z);
+    this.activeVehicle.root.rotation.y = Math.PI + veh.heading;
+    this.activeVehicle.chassis.position.y =
+      veh.heave * 0.35 + (this.activeVehicleClass === 'hovercraft' ? 0.08 : 0);
+    this.activeVehicle.chassis.rotation.x = veh.pitch;
+    this.activeVehicle.chassis.rotation.z = veh.roll;
+
+    // Spin wheels naturally, turn front steering knuckles into curves, and track suspension heave!
+    const spinAngular = veh.isStuck && veh.wheelSpin > 0.1
+      ? veh.wheelSpin * 16.5 * dt
+      : (veh.speedMs * 2.2 + veh.wheelSpin * 6.5) * dt;
     for (const w of this.activeVehicle.wheels) {
-      w.rotation.x += this.driveSpeedMs * dt * 2.2;
+      w.rotation.x += spinAngular;
+    }
+    const { wheelKnuckles, wheelRestY, rudders } = this.activeVehicle;
+    for (let i = 0; i < wheelKnuckles.length; i++) {
+      // Front axle wheels (indices 0 & 1) pivot with steering angle
+      if (i < 2) {
+        wheelKnuckles[i].rotation.y = veh.steerAngle * 0.92;
+      }
+      const suspOffset = THREE.MathUtils.clamp(-veh.heave * 0.35, -0.09, 0.12);
+      wheelKnuckles[i].position.y = wheelRestY[i] + suspOffset;
+    }
+    for (const rudder of rudders) {
+      rudder.rotation.y = -veh.steerAngle * 0.95;
     }
     if (this.activeVehicle.propeller) {
       this.activeVehicle.propeller.rotation.z += (8 + speedFrac * 24) * dt;
     }
     this.activeVehicle.steeringWheel.rotation.z = THREE.MathUtils.damp(
       this.activeVehicle.steeringWheel.rotation.z,
-      -this.input.steer * 0.85,
+      -this.input.steer * 0.95,
       10,
       dt,
     );
     this.activeVehicle.setBraking?.(this.input.brake > 0.1);
 
+    // Mud & water splash bursts from rear tires in deep puddles or when spinning in mud
+    this.driveMudSprayTimer -= dt;
+    if (
+      this.driveMudSprayTimer <= 0 &&
+      (veh.wheelSpin > 0.28 || (veh.inPuddle && Math.abs(veh.speedMs) > 2.2))
+    ) {
+      this.driveMudSprayTimer = 0.14;
+      const rearX = veh.x - forwardX * 1.4;
+      const rearZ = veh.z - forwardZ * 1.4;
+      this.spawnSplashBurst(rearX, veh.y + 0.25, rearZ, 0.72 + veh.wheelSpin * 0.65);
+    }
+
     this.activeVehicle.root.updateMatrixWorld(true);
     if (this.cameraMode === 'first_person') {
       _v2.copy(this.activeVehicle.cockpitCameraPos).applyMatrix4(this.activeVehicle.root.matrixWorld);
       _v3.set(
-        this.drivePos.x + forwardX * 26,
-        this.activeVehicle.cockpitCameraPos.y - 0.15,
-        this.drivePos.z + forwardZ * 26,
+        veh.x + forwardX * 26,
+        veh.y + this.activeVehicle.cockpitCameraPos.y - 2.05 + Math.sin(veh.pitch) * 6,
+        veh.z + forwardZ * 26,
       );
       this.camera.position.copy(_v2);
       this.camera.lookAt(_v3);
       this.camPosCurrent.copy(_v2);
       this.camLookCurrent.copy(_v3);
+      this.driveCameraSnap = false;
     } else {
-      const chaseDist = this.activeVehicleClass === 'hovercraft' ? 8.2 : 6.4;
-      const chaseHeight = this.activeVehicleClass === 'swamp_buggy' ? 3.5 : 2.55;
-      _v2.set(this.drivePos.x - forwardX * chaseDist, chaseHeight, this.drivePos.z - forwardZ * chaseDist);
-      _v3.set(this.drivePos.x + forwardX * 12, 1.2, this.drivePos.z + forwardZ * 12);
-      const alpha = 1 - Math.exp(-8.5 * dt);
-      this.camPosCurrent.lerp(_v2, alpha);
-      this.camLookCurrent.lerp(_v3, alpha);
+      const chaseDist =
+        this.activeVehicleClass === 'hovercraft'
+          ? 8.6
+          : this.activeVehicleClass === 'swamp_buggy'
+            ? 7.8
+            : 7.0;
+      const chaseHeight = this.activeVehicleClass === 'swamp_buggy' ? 3.25 : 2.35;
+      const camX = veh.x - forwardX * chaseDist;
+      const camZ = veh.z - forwardZ * chaseDist;
+      const groundUnderCam = driveTerrainHeightAt(
+        camX,
+        camZ,
+        this.driveTerrain,
+        this.driveHazards,
+        this.driveOpenWorld,
+      );
+      _v2.set(camX, Math.max(groundUnderCam + 1.25, veh.y + chaseHeight), camZ);
+      _v3.set(veh.x + forwardX * 3.2, veh.y + 0.95, veh.z + forwardZ * 3.2);
+      if (this.driveCameraSnap) {
+        this.camPosCurrent.copy(_v2);
+        this.camLookCurrent.copy(_v3);
+        this.driveCameraSnap = false;
+      } else {
+        const alpha = 1 - Math.exp(-9.0 * dt);
+        this.camPosCurrent.lerp(_v2, alpha);
+        this.camLookCurrent.lerp(_v3, alpha);
+      }
       this.camera.position.copy(this.camPosCurrent);
       this.camera.lookAt(this.camLookCurrent);
     }
 
-    const distRem = Math.max(0, Math.round(this.driveTargetDistM + this.drivePos.z));
-    const progress = Math.min(1, Math.max(0, -this.drivePos.z / this.driveTargetDistM));
-    if (distRem <= 6 && !this.driveArrived) {
+    this.container.dataset.scene = 'driving';
+    this.container.dataset.drivePos = `${veh.x.toFixed(1)},${veh.z.toFixed(1)}`;
+    this.container.dataset.driveStuck = veh.isStuck ? '1' : '0';
+    this.container.dataset.driveBog = veh.bogLevel.toFixed(2);
+
+    if (this.driveOpenWorld) {
+      const navTargets = evaluateOpenWorldNavTargets(
+        veh.x,
+        veh.z,
+        veh.heading,
+        this.activeVehicleClass,
+        this.driveUnlockedWaterIds,
+        this.driveTargetWaterId,
+      );
+      const primary = navTargets.find((t) => t.isPrimaryTarget) ?? navTargets[0];
+      const distRem = primary?.distanceM ?? 0;
+      const progress = Math.min(1, Math.max(0, 1 - distRem / Math.max(1, this.driveTargetDistM)));
+      const bearing = primary?.relativeBearingRad ?? 0;
+
+      const arrivedNode =
+        !this.driveArrived && !veh.isStuck ? findArrivedWaterNode(veh.x, veh.z, 16) : null;
+      if (arrivedNode) {
+        this.driveArrived = true;
+        this.vehState.speedMs = 0;
+        this.callbacks.onDrivingArrived?.(arrivedNode.waterId);
+      }
+
+      if (this.elapsed - this.lastDriveEmitTime > 0.1) {
+        this.lastDriveEmitTime = this.elapsed;
+        const surf = sampleOpenWorldSurface(veh.x, veh.z);
+        const surfLabelMap: Record<TerrainType, string> = {
+          asphalt: 'Асфальт',
+          dirt: 'Грунтовка',
+          mud: 'Лесная грязь',
+          swamp: 'Болото и топь',
+          ice_water: 'Вода / лёд',
+        };
+        this.callbacks.onDrivingUpdate?.({
+          speedKmh: Math.round(Math.abs(veh.speedMs) * 3.6),
+          distanceRemainingM: distRem,
+          progress,
+          arrived: this.driveArrived,
+          isStuck: veh.isStuck,
+          canRockFree: veh.canRockFree,
+          stuckReason: veh.stuckReason,
+          bogLevel: veh.bogLevel,
+          activeHazardLabel: veh.activeHazardLabel,
+          offRoad: veh.offRoad,
+          compassBearingRad: bearing,
+          openWorld: true,
+          currentTerrainLabel: surfLabelMap[surf.terrain],
+          navTargets,
+        });
+      }
+      return;
+    }
+
+    // Linear Route mode (Work / Shop / Market)
+    const finishX = this.finishArch.position.x;
+    const finishZ = this.finishArch.position.z;
+    const dxToFinish = finishX - veh.x;
+    const dzToFinish = finishZ - veh.z;
+    const distRem = Math.max(0, Math.round(Math.hypot(dxToFinish, dzToFinish)));
+    const progress = Math.min(1, Math.max(0, 1 - distRem / Math.max(1, this.driveTargetDistM)));
+
+    // Compass bearing relative to vehicle forward heading (0 = straight ahead, + = right, - = left)
+    const targetHeading = Math.atan2(-dxToFinish, -dzToFinish);
+    let bearing = veh.heading - targetHeading;
+    while (bearing > Math.PI) bearing -= Math.PI * 2;
+    while (bearing < -Math.PI) bearing += Math.PI * 2;
+
+    if (distRem <= 12 && !this.driveArrived && !veh.isStuck) {
       this.driveArrived = true;
-      this.driveSpeedMs = 0;
+      this.vehState.speedMs = 0;
       this.callbacks.onDrivingArrived?.();
     }
 
     if (this.elapsed - this.lastDriveEmitTime > 0.1) {
       this.lastDriveEmitTime = this.elapsed;
       this.callbacks.onDrivingUpdate?.({
-        speedKmh: Math.round(Math.abs(this.driveSpeedMs) * 3.6),
+        speedKmh: Math.round(Math.abs(veh.speedMs) * 3.6),
         distanceRemainingM: distRem,
         progress,
         arrived: this.driveArrived,
+        isStuck: veh.isStuck,
+        canRockFree: veh.canRockFree,
+        stuckReason: veh.stuckReason,
+        bogLevel: veh.bogLevel,
+        activeHazardLabel: veh.activeHazardLabel,
+        offRoad: veh.offRoad,
+        compassBearingRad: bearing,
+        openWorld: false,
+        currentTerrainLabel: '',
+        navTargets: [],
       });
     }
   }
@@ -2787,13 +4263,16 @@ export class FishingWorld3D {
           }
         }
 
-        if (this.sceneMode === 'fishing') {
+        if (this.sceneMode === 'home') {
+          this.updateHomeScene(fixedDt);
+        } else if (this.sceneMode === 'fishing') {
           this.updateFishingScene(fixedDt);
           this.updateAmbientWildlife(fixedDt);
           this.updateSplashParticles(fixedDt);
           this.updateAmbientRings(fixedDt);
         } else {
           this.updateDrivingScene(fixedDt);
+          this.updateSplashParticles(fixedDt);
         }
         this.updateWeatherParticles(fixedDt);
       });
@@ -2829,6 +4308,11 @@ export class FishingWorld3D {
     this.bushGeo.dispose();
     this.grassTuftGeo.dispose();
     this.boulderGeo.dispose();
+    this.openWorldGroundGeo?.dispose();
+    for (const tex of this.openWorldSignTextures) {
+      tex.dispose();
+    }
+    this.openWorldSignTextures = [];
     this.ambientRingGeo.dispose();
     for (const slot of this.ambientRings) {
       (slot.mesh.material as THREE.Material).dispose();

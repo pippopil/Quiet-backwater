@@ -176,8 +176,8 @@ export function WorldHubModal({
   const canCraftNow = hasBase && hasAroma && hasAdditive;
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center p-2 sm:p-5 bg-black/75">
-      <div className="hud-panel rounded-2xl w-full max-w-5xl h-[92vh] sm:h-[86vh] flex flex-col overflow-hidden text-[#edf3ee]">
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-2 sm:p-4 bg-black/75">
+      <div className="hud-panel rounded-2xl w-full max-w-5xl h-[94dvh] sm:h-[88dvh] flex flex-col overflow-hidden text-[#edf3ee]">
         {/* Top Modal Header */}
         <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-white/10 bg-[#0d1712]">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -278,9 +278,9 @@ export function WorldHubModal({
                   const status = checkWaterUnlockStatus(save, water.id);
                   const isCurrent = save.currentWaterId === water.id;
                   const reqVehicle = VEHICLE_BY_ID[water.requiredVehicle];
-                  const bestOwnedVehicle =
-                    save.ownedVehicleIds.find((v) => canVehicleAccessWater(v, water)) ??
-                    save.selectedVehicleId;
+                  const activeVehicleId = save.selectedVehicleId;
+                  const activeVehicle = VEHICLE_BY_ID[activeVehicleId];
+                  const activeVehicleFits = canVehicleAccessWater(activeVehicleId, water);
 
                   return (
                     <div
@@ -303,7 +303,7 @@ export function WorldHubModal({
                           </h4>
                         </div>
                         {isCurrent && (
-                          <span className="text-xs font-bold text-[#e6be6c] shrink-0">Вы здесь</span>
+                          <span className="text-xs font-bold text-[#e6be6c] shrink-0">Выбрано</span>
                         )}
                       </div>
 
@@ -336,8 +336,13 @@ export function WorldHubModal({
                           </div>
                         )}
                         <div className="font-mono-num">
-                          Транспорт: <span className="text-[#e5c47c]">{reqVehicle.name}</span> · Путь: {water.travelDistanceM} м
+                          Рекомендуется: <span className="text-[#e5c47c]">{reqVehicle.name}</span> · Путь: {water.travelDistanceM} м
                         </div>
+                        {!activeVehicleFits && status.unlocked && (
+                          <div className="text-[#ff9c7a] font-semibold">
+                            Ваш «{activeVehicle.name}» может застрять в грязи — смените технику в Магазине → Техника!
+                          </div>
+                        )}
                       </div>
 
                       {status.unlocked ? (
@@ -353,36 +358,46 @@ export function WorldHubModal({
                                   subtitle: water.region,
                                   distanceM: water.travelDistanceM,
                                   terrain: water.roadTerrain,
-                                  requiredVehicle: bestOwnedVehicle,
+                                  requiredVehicle: activeVehicleId,
                                 },
                                 false,
                               )
                             }
-                            className="flex-1 py-2 px-3 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                            className={`flex-1 py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                              activeVehicleFits
+                                ? 'bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914]'
+                                : 'bg-[#8c3d26] hover:bg-[#a6492e] text-white'
+                            }`}
                           >
                             <Car className="w-4 h-4" />
-                            <span>Поехать ({VEHICLE_BY_ID[bestOwnedVehicle].name.split(' ')[0]})</span>
+                            <span>
+                              {activeVehicleFits
+                                ? `Поехать (${activeVehicle.name.split(' ')[0]})`
+                                : `Рискнуть на ${activeVehicle.name.split(' ')[0]}`}
+                            </span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onTravelToDestination(
-                                {
-                                  type: 'water',
-                                  id: water.id,
-                                  title: water.name,
-                                  subtitle: water.region,
-                                  distanceM: water.travelDistanceM,
-                                  terrain: water.roadTerrain,
-                                  requiredVehicle: bestOwnedVehicle,
-                                },
-                                true,
-                              )
-                            }
-                            className="py-2 px-3 rounded-xl bg-[#1e3228] hover:bg-[#284336] text-[#dce8de] font-semibold text-xs cursor-pointer whitespace-nowrap"
-                          >
-                            {isCurrent ? 'К воде' : 'Быстро'}
-                          </button>
+                          {activeVehicleFits && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onTravelToDestination(
+                                  {
+                                    type: 'water',
+                                    id: water.id,
+                                    title: water.name,
+                                    subtitle: water.region,
+                                    distanceM: water.travelDistanceM,
+                                    terrain: water.roadTerrain,
+                                    requiredVehicle: activeVehicleId,
+                                  },
+                                  true,
+                                )
+                              }
+                              className="py-2 px-3 rounded-xl bg-[#1e3228] hover:bg-[#284336] text-[#dce8de] font-semibold text-xs cursor-pointer whitespace-nowrap"
+                            >
+                              {isCurrent ? 'К воде' : 'Быстро'}
+                            </button>
+                          )}
                         </div>
                       ) : status.canUnlockNow ? (
                         <button

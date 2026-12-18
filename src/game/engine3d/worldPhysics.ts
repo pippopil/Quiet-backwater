@@ -1,6 +1,12 @@
 export const PIER_DECK_Y = 0.88;
 export const ANGLER_RADIUS = 0.42;
 
+// 360° Open-World Organic Lake Basin Geometry
+// Center sits at (0, -52) so the south cove shoreline passes right near z ≈ 0 (connecting cleanly to the wooden pier at z: -10.5..4.5)
+export const LAKE_CENTER_X = 0;
+export const LAKE_CENTER_Z = -52;
+export const WORLD_ROAM_RADIUS = 138;
+
 export interface CircleObstacle {
   kind: 'circle';
   x: number;
@@ -29,45 +35,92 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Exact natural cove shoreline Z coordinate for any world X.
- * Water lies at z < shorelineZ(x); dry land lies at z > shorelineZ(x).
- * Mirrored identically inside the GLSL water shader so shoreline foam & wave damping
- * align to the millimeter with zero water-through-terrain clipping.
+ * Organic radius of the 360° lake at polar angle `theta = atan2(z - LAKE_CENTER_Z, x - LAKE_CENTER_X)`.
+ * At south shore (theta = +PI/2, x = 0), radius ≈ 52.0m so the bank sits right at z ≈ 0.0m,
+ * matching the pier walkway, moored rowboat, lakeside cabin, and parked turnout seamlessly.
+ * Mirrored identically inside shaders.ts so water foam & depth align to the millimeter 360° around!
  */
-export function shorelineZ(x: number): number {
-  const absX = Math.abs(x);
-  const bayWrap = -Math.min(18.0, Math.pow(absX / 26.0, 1.85) * 9.5);
-  const coveWave = Math.sin(x * 0.085) * 1.1 + Math.cos(x * 0.19 + 0.65) * 0.42;
-  return bayWrap + coveWave;
+export function lakeRadiusAtAngle(theta: number): number {
+  // Subtle organic coves, peninsulas, and bays around the full perimeter
+  const cove =
+    Math.sin(theta * 2.0 - 0.35) * 4.2 +
+    Math.cos(theta * 3.0 + 0.8) * 3.1 +
+    Math.sin(theta * 5.0 + 1.4) * 1.45;
+  // Slightly wider east-west ellipse (x ~ 62m, z ~ 52m) with calibrated south shore at theta = PI/2
+  const ellipse = 52.0 + 9.5 * Math.cos(theta) * Math.cos(theta);
+  // Zero out harmonic offset right around south pier (theta = PI/2) so pier stays perfectly aligned
+  const southFactor = Math.sin(theta);
+  const pierCalm = 1.0 - smoothstep(0.92, 1.0, southFactor) * 0.82;
+  return ellipse + cove * pierCalm;
 }
 
 /**
- * Single source of truth for shoreline terrain height at world (x, z).
- * Strictly negative underwater (z < shorelineZ(x)) and strictly positive inland
- * (z > shorelineZ(x)), with gentle level pads for the pier approach, cabin, and parked car.
+ * Signed land distance from the 360° lake waterline at world (x, z):
+ * - Negative (< 0): underwater inside the lake (magnitude = distance offshore)
+ * - Zero (0): exact waterline
+ * - Positive (> 0): dry land surrounding the entire lake in all 360° directions!
+ */
+export function lakeSignedLandDist(x: number, z: number): number {
+  const dx = x - LAKE_CENTER_X;
+  const dz = z - LAKE_CENTER_Z;
+  const r = Math.hypot(dx, dz);
+  const theta = Math.atan2(dz, dx);
+  return r - lakeRadiusAtAngle(theta);
+}
+
+/**
+ * Exact south-cove shoreline Z coordinate for any world X near the south shore.
+ * Retained as a helper for south-bank props & legacy checks; aligned with the 360° lake edge.
+ */
+export function shorelineZ(x: number): number {
+  const dx = x - LAKE_CENTER_X;
+  const approxR = lakeRadiusAtAngle(Math.atan2(52, dx));
+  if (Math.abs(dx) >= approxR - 0.5) {
+    return LAKE_CENTER_Z;
+  }
+  return LAKE_CENTER_Z + Math.sqrt(Math.max(0, approxR * approxR - dx * dx));
+}
+
+/**
+ * Returns true if world point (x, z) lies strictly over open lake water (with optional margin from bank).
+ */
+export function isPointOverWater(x: number, z: number, marginM = 0.8): boolean {
+  return lakeSignedLandDist(x, z) < -marginM;
+}
+
+/**
+ * Returns the yaw angle (in Three.js angler convention: fwd = (sin(yaw), cos(yaw)))
+ * pointing directly from world (x, z) toward the open center of the lake.
+ */
+export function directionTowardLakeWater(x: number, z: number): number {
+  return Math.atan2(LAKE_CENTER_X - x, LAKE_CENTER_Z - z);
+}
+
+/**
+ * Single source of truth for open-world terrain height at world (x, z) around the 360° lake.
+ * Strictly negative underwater (d < 0) and strictly positive on dry land (d > 0),
+ * with gentle clearings for the pier approach, cabin, and parked vehicle.
  */
 export function shoreHeightAt(x: number, z: number): number {
-  const d = z - shorelineZ(x);
+  const d = lakeSignedLandDist(x, z);
 
   if (d <= 0) {
-    // Smooth underwater lakebed slope down to -3.8m
     const depth = -d;
-    return Math.max(-3.8, -depth * 0.34 - Math.pow(Math.min(1, depth / 10), 1.4) * 0.45);
+    return Math.max(-4.5, -depth * 0.34 - Math.pow(Math.min(1, depth / 12), 1.4) * 0.52);
   }
 
-  // Bank rise from waterline (0.0m) up to dry grassy meadow (+0.54m) over first 2.4m
-  const bankRise = smoothstep(0, 2.4, d) * 0.54;
-  // Gentle backshore hills rising further inland — always non-negative so water never pokes through!
-  const hillBase = d > 2.4 ? Math.min(9.5, Math.pow((d - 2.4) * 0.082, 1.32) * 1.75) : 0;
+  // Bank rise from waterline (0.0m) up to dry grassy shoreline (+0.54m) over first 2.5m
+  const bankRise = smoothstep(0, 2.5, d) * 0.54;
+  // Gentle backshore rolling hills rising further inland in ALL 360° directions
+  const hillBase = d > 2.5 ? Math.min(11.5, Math.pow((d - 2.5) * 0.068, 1.32) * 1.75) : 0;
   const rollingUndulation =
-    smoothstep(3.0, 11.0, d) *
-    (0.5 + 0.5 * Math.sin(x * 0.055) * Math.cos(z * 0.068)) *
-    1.15;
-  const microBump = smoothstep(1.2, 5.0, d) * (0.5 + 0.5 * Math.sin(x * 0.18 + z * 0.15)) * 0.18;
+    smoothstep(3.0, 14.0, d) *
+    (0.5 + 0.5 * Math.sin(x * 0.048) * Math.cos(z * 0.056)) *
+    1.35;
+  const microBump = smoothstep(1.2, 5.5, d) * (0.5 + 0.5 * Math.sin(x * 0.16 + z * 0.14)) * 0.16;
 
   let y = bankRise + hillBase + rollingUndulation + microBump;
 
-  // Natural gentle flat clearings so pier ramp, cabin foundation, and parked vehicle sit flush
   const blendPad = (px: number, pz: number, rInner: number, rOuter: number, targetY: number) => {
     const dist = Math.hypot(x - px, z - pz);
     if (dist < rOuter) {
@@ -77,7 +130,7 @@ export function shoreHeightAt(x: number, z: number): number {
   };
 
   // Pier entrance clearing
-  blendPad(0, 4.8, 2.6, 6.2, 0.56);
+  blendPad(0, 4.8, 2.8, 6.6, 0.56);
   // Lakeside timber cabin terrace
   blendPad(-14.5, 11.8, 4.6, 8.2, 0.92);
   // Parked vehicle lakeside turnout
@@ -98,7 +151,7 @@ export function isOnPierFootprint(x: number, z: number): boolean {
 
 /**
  * Exact vertical standing height (Y) for the angler at world (x, z),
- * seamlessly transitioning from the pier T-head -> walkway -> sloped ramp -> shore terrain.
+ * seamlessly transitioning from the pier T-head -> walkway -> sloped ramp -> 360° shore terrain.
  */
 export function anglerGroundY(x: number, z: number): number {
   const terrainY = shoreHeightAt(x, z);
@@ -118,24 +171,68 @@ export function anglerGroundY(x: number, z: number): number {
 }
 
 /**
- * Checks if a candidate angler center position (x, z) lies strictly inside
- * the connected walkable zone (pier T-head + pier walkway/ramp + dry shore meadow).
+ * Open-world walkability check around the ENTIRE 360° lake territory!
+ * Zero invisible box fences around the pier: the angler can walk off the pier,
+ * stroll completely around all 360° of the lake shoreline, explore the backwoods,
+ * and cast from any bank facing the water. Only deep water and distant horizon cliffs stop you.
  */
 export function isInsideWalkableZone(x: number, z: number): boolean {
-  // 1. Pier T-head platform (inset by angler radius from all outer edges)
+  // 1. Pier T-head platform (inset by angler radius from outer drop-offs)
   if (z >= -10.05 && z <= -7.0 && x >= -2.85 && x <= 2.85) {
     return true;
   }
-  // 2. Pier main walkway & shore entry ramp (keeps safe margin from left handrail at x = -1.96 & right edge at +2.1)
+  // 2. Pier main walkway & shore entry ramp (keeps safe margin from left handrail & right edge)
   if (z >= -7.35 && z <= 4.7 && x >= -1.46 && x <= 1.62) {
     return true;
   }
-  // 3. Dry shoreline meadow (strictly inland of water's edge by >= 1.45m)
-  const minShoreZ = shorelineZ(x) + 1.45;
-  if (x >= -19.5 && x <= 19.5 && z >= minShoreZ && z <= 16.5) {
+  // 3. Unrestricted 360° open shoreline & surrounding woodland all around the entire lake!
+  const landDist = lakeSignedLandDist(x, z);
+  const distFromLakeCenter = Math.hypot(x - LAKE_CENTER_X, z - LAKE_CENTER_Z);
+  if (landDist >= 0.75 && distFromLakeCenter <= WORLD_ROAM_RADIUS) {
     return true;
   }
   return false;
+}
+
+/**
+ * Ground height for the Angler's Home Yard & Village Lane («Дом рыбака»).
+ */
+export function homeGroundY(x: number, z: number): number {
+  const distYard = Math.hypot(x, z);
+  const outer = smoothstep(14, 48, distYard);
+  const hills =
+    outer *
+    (1.1 + 0.75 * Math.sin(x * 0.075) * Math.cos(z * 0.068) + Math.pow(Math.max(0, distYard - 22) * 0.05, 1.35));
+  // Keep courtyard and dirt lane leading out toward forest road smoothly flat
+  const laneMask = smoothstep(5.5, 11.0, Math.abs(x)) * (z < -8 ? 1 : 0);
+  return hills * (z < -8 ? Math.max(0.15, laneMask) : 1.0);
+}
+
+/**
+ * Open-world walkability in the Fisherman's Home Yard & Village Road (radius 48m).
+ */
+export function isInsideHomeWalkableZone(x: number, z: number): boolean {
+  return Math.hypot(x, z) <= 46;
+}
+
+/**
+ * Default solid colliders inside the Home Yard (fisherman's house, parked car, workbench, fence posts).
+ */
+export function createHomeObstacles(): WorldObstacle[] {
+  return [
+    // Fisherman's log house (centered at (-8.5, 4.5), porch facing +X/+Z toward yard)
+    { kind: 'obb', x: -8.5, z: 4.5, halfW: 3.65, halfD: 3.7, yaw: 0.14 },
+    // Parked player vehicle in the yard driveway at (6.8, -4.2)
+    { kind: 'obb', x: 6.8, z: -4.2, halfW: 1.4, halfD: 2.7, yaw: -0.35 },
+    // Tackle workbench & wooden crate near porch
+    { kind: 'circle', x: -3.2, z: 6.2, radius: 0.95 },
+    // Firewood shed / stack
+    { kind: 'obb', x: -11.8, z: -4.8, halfW: 1.5, halfD: 2.2, yaw: 0.1 },
+    // Expedition steel fuel drum & spare tire beside firewood shed
+    { kind: 'circle', x: -9.8, z: -5.4, radius: 0.65 },
+    // Galvanized single-axle utility & boat gear trailer along east fence
+    { kind: 'obb', x: 12.4, z: 4.8, halfW: 1.15, halfD: 2.05, yaw: -0.18 },
+  ];
 }
 
 /**
@@ -164,8 +261,7 @@ function pushOutOfObstacle(
     return { x, z, hit: false };
   }
 
-  // Oriented bounding box matching Three.js right-handed rotation.y = obs.yaw:
-  // World = (lx*cos + lz*sin, -lx*sin + lz*cos) => Local = (rx*cos - rz*sin, rx*sin + rz*cos)
+  // Oriented bounding box matching Three.js right-handed rotation.y = obs.yaw
   const cos = Math.cos(obs.yaw);
   const sin = Math.sin(obs.yaw);
   const relX = x - obs.x;
@@ -190,7 +286,6 @@ function pushOutOfObstacle(
     pushLocalX = closestX + (diffX / dist) * radius;
     pushLocalZ = closestZ + (diffZ / dist) * radius;
   } else {
-    // Center is inside the box; push out along shortest axis
     const penX = obs.halfW - Math.abs(localX);
     const penZ = obs.halfD - Math.abs(localZ);
     if (penX < penZ) {
@@ -200,7 +295,6 @@ function pushOutOfObstacle(
     }
   }
 
-  // Transform back from OBB local frame to Three.js world space
   return {
     x: obs.x + pushLocalX * cos + pushLocalZ * sin,
     z: obs.z - pushLocalX * sin + pushLocalZ * cos,
@@ -209,7 +303,7 @@ function pushOutOfObstacle(
 }
 
 /**
- * Default static colliders on the pier, cabin, and parked vehicle.
+ * Default static colliders on the pier, cabin, and parked vehicle at the lake.
  * Dynamic trees and shoreline boulders are appended to this list per water body.
  */
 export function createBaseFishingObstacles(): WorldObstacle[] {
@@ -240,8 +334,11 @@ export function resolveAnglerMovement(
   targetX: number,
   targetZ: number,
   obstacles: readonly WorldObstacle[],
+  mode: 'fishing' | 'home' = 'fishing',
 ): { x: number; y: number; z: number } {
-  // Sub-step large moves so the angler can never tunnel through thin railings or props
+  const checkWalkable = mode === 'home' ? isInsideHomeWalkableZone : isInsideWalkableZone;
+  const getGroundY = mode === 'home' ? homeGroundY : anglerGroundY;
+
   const totalDx = targetX - prevX;
   const totalDz = targetZ - prevZ;
   const totalDist = Math.hypot(totalDx, totalDz);
@@ -254,20 +351,40 @@ export function resolveAnglerMovement(
     const stepTargetX = curX + totalDx / steps;
     const stepTargetZ = curZ + totalDz / steps;
 
-    // Try full move, then X-slide, then Z-slide against walkable zone
     let candX = stepTargetX;
     let candZ = stepTargetZ;
 
-    if (!isInsideWalkableZone(candX, candZ)) {
-      if (isInsideWalkableZone(stepTargetX, curZ)) {
+    if (!checkWalkable(candX, candZ)) {
+      if (checkWalkable(stepTargetX, curZ)) {
         candX = stepTargetX;
         candZ = curZ;
-      } else if (isInsideWalkableZone(curX, stepTargetZ)) {
+      } else if (checkWalkable(curX, stepTargetZ)) {
         candX = curX;
         candZ = stepTargetZ;
       } else {
-        candX = curX;
-        candZ = curZ;
+        // Slide tangentially along curved lake shoreline instead of sticking!
+        if (mode === 'fishing') {
+          const dx = curX - LAKE_CENTER_X;
+          const dz = curZ - LAKE_CENTER_Z;
+          const len = Math.hypot(dx, dz) || 1;
+          const tx = -dz / len;
+          const tz = dx / len;
+          const stepDx = stepTargetX - curX;
+          const stepDz = stepTargetZ - curZ;
+          const proj = stepDx * tx + stepDz * tz;
+          const slideX = curX + tx * proj;
+          const slideZ = curZ + tz * proj;
+          if (checkWalkable(slideX, slideZ)) {
+            candX = slideX;
+            candZ = slideZ;
+          } else {
+            candX = curX;
+            candZ = curZ;
+          }
+        } else {
+          candX = curX;
+          candZ = curZ;
+        }
       }
     }
 
@@ -285,8 +402,7 @@ export function resolveAnglerMovement(
       if (!anyHit) break;
     }
 
-    // Ensure obstacle push-out never shoves the angler into water or off the pier
-    if (isInsideWalkableZone(candX, candZ)) {
+    if (checkWalkable(candX, candZ)) {
       curX = candX;
       curZ = candZ;
     }
@@ -294,7 +410,7 @@ export function resolveAnglerMovement(
 
   return {
     x: curX,
-    y: anglerGroundY(curX, curZ),
+    y: getGroundY(curX, curZ),
     z: curZ,
   };
 }

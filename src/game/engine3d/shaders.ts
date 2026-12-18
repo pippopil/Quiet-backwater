@@ -206,19 +206,28 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
         );
       }
 
-      // Exact natural cove shoreline Z curve (identical to worldPhysics.ts shorelineZ)
-      float shorelineZ(float x) {
-        float absX = abs(x);
-        float bayWrap = -min(18.0, pow(absX / 26.0, 1.85) * 9.5);
-        float coveWave = sin(x * 0.085) * 1.1 + cos(x * 0.19 + 0.65) * 0.42;
-        return bayWrap + coveWave;
+      // Exact 360° organic lake basin (identical to worldPhysics.ts lakeRadiusAtAngle / lakeSignedLandDist)
+      float lakeRadiusAtAngle(float theta) {
+        float cove = sin(theta * 2.0 - 0.35) * 4.2 + cos(theta * 3.0 + 0.8) * 3.1 + sin(theta * 5.0 + 1.4) * 1.45;
+        float ct = cos(theta);
+        float ellipse = 52.0 + 9.5 * ct * ct;
+        float southFactor = sin(theta);
+        float pierCalm = 1.0 - smoothstep(0.92, 1.0, southFactor) * 0.82;
+        return ellipse + cove * pierCalm;
+      }
+
+      float lakeWaterDist(vec2 wp) {
+        vec2 rel = wp - vec2(0.0, -52.0);
+        float r = length(rel);
+        float theta = atan(rel.y, rel.x);
+        return lakeRadiusAtAngle(theta) - r;
       }
 
       void main() {
         vec4 worldBase = modelMatrix * vec4(position, 1.0);
         vec2 wp = worldBase.xz;
 
-        float shoreDist = shorelineZ(wp.x) - wp.y;
+        float shoreDist = lakeWaterDist(wp);
         float shoreDamp = smoothstep(0.35, 9.5, shoreDist);
         float ampScale = uWaveAmp * shoreDamp;
         float speedScale = 0.52 + uWindSpeed * 0.075;
@@ -268,11 +277,20 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
       varying vec3 vWaveNormal;
       varying float vCrest;
 
-      float shorelineZ(float x) {
-        float absX = abs(x);
-        float bayWrap = -min(18.0, pow(absX / 26.0, 1.85) * 9.5);
-        float coveWave = sin(x * 0.085) * 1.1 + cos(x * 0.19 + 0.65) * 0.42;
-        return bayWrap + coveWave;
+      float lakeRadiusAtAngle(float theta) {
+        float cove = sin(theta * 2.0 - 0.35) * 4.2 + cos(theta * 3.0 + 0.8) * 3.1 + sin(theta * 5.0 + 1.4) * 1.45;
+        float ct = cos(theta);
+        float ellipse = 52.0 + 9.5 * ct * ct;
+        float southFactor = sin(theta);
+        float pierCalm = 1.0 - smoothstep(0.92, 1.0, southFactor) * 0.82;
+        return ellipse + cove * pierCalm;
+      }
+
+      float lakeWaterDist(vec2 wp) {
+        vec2 rel = wp - vec2(0.0, -52.0);
+        float r = length(rel);
+        float theta = atan(rel.y, rel.x);
+        return lakeRadiusAtAngle(theta) - r;
       }
 
       float hash21(vec2 p) {
@@ -306,7 +324,7 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
 
       void main() {
         vec2 wp = vWorldPos.xz;
-        float shoreDist = shorelineZ(wp.x) - wp.y;
+        float shoreDist = lakeWaterDist(wp);
         if (shoreDist < -0.45) discard;
 
         float drift = 0.026 + uWindSpeed * 0.008;
@@ -407,7 +425,7 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
                                + 0.028 * (1.0 - abs(sin(azim * 11.2 - 0.9 - waveDistort * 1.4)));
         float treeJagged = 0.045 + 0.026 * sin(azim * 34.0 + waveDistort * 3.5) * 0.5
                                  + 0.018 * vnoise(vec2(azim * 26.0, uTime * 0.15));
-        float lakeOpen = smoothstep(8.0, 82.0, -wp.y + 18.0) * smoothstep(0.22, -0.35, R.z);
+        float lakeOpen = smoothstep(3.0, 26.0, shoreDist);
 
         float mtnMask = smoothstep(mtnRidge + 0.025, mtnRidge - 0.018, reflY) * lakeOpen;
         vec3 mtnReflCol = mix(vec3(0.24, 0.31, 0.33), vec3(0.14, 0.23, 0.17), smoothstep(mtnRidge, 0.03, reflY)) * max(0.32, uSunIntensity * 0.48);

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArtifactModal } from './components/ArtifactModal';
 import { CatchModal } from './components/CatchModal';
 import { DrivingHud } from './components/DrivingHud';
-import { FishingHud } from './components/FishingHud';
+import { FishingHud, type TackleConfirmPayload } from './components/FishingHud';
+import { HomeHud } from './components/HomeHud';
 import { PauseModal } from './components/PauseModal';
 import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 import { TitleScreen } from './components/TitleScreen';
@@ -85,16 +86,25 @@ export default function App() {
   const [shellState, setShellState] = useState<AppShellState>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1') return 'playing';
+      if (params.get('autostart') === '1' || params.get('autostart') === 'lake') return 'playing';
     }
     return 'title';
   });
-  const [sceneMode, setSceneMode] = useState<SceneMode>('fishing');
+  const [sceneMode, setSceneMode] = useState<SceneMode>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autostart') === 'lake') return 'fishing';
+    }
+    return 'home';
+  });
   const [hubTab, setHubTab] = useState<HubTab | null>(null);
   const [muted, setMuted] = useState(false);
   const [photoMode, setPhotoMode] = useState(false);
   const [photoFocusM, setPhotoFocusM] = useState(12);
   const [photoBlur, setPhotoBlur] = useState(35);
+  const [homeNearCar, setHomeNearCar] = useState(false);
+  const [homeNearBench, setHomeNearBench] = useState(false);
+  const [rodEquipped, setRodEquipped] = useState(true);
 
   // Live fishing state
   const [phase, setPhase] = useState<FishingPhase>('idle');
@@ -119,6 +129,16 @@ export default function App() {
     distanceRemainingM: 0,
     progress: 0,
     arrived: false,
+    isStuck: false,
+    canRockFree: true,
+    stuckReason: null,
+    bogLevel: 0,
+    activeHazardLabel: null,
+    offRoad: false,
+    compassBearingRad: 0,
+    openWorld: false,
+    currentTerrainLabel: '',
+    navTargets: [],
   });
 
   // Refs for stable WebGL & 60Hz fishing loop without remounting Three.js canvas
@@ -146,6 +166,7 @@ export default function App() {
   const lastSpotEvalMsRef = useRef(0);
   const nettingInProgressRef = useRef(false);
   const nettingTimerRef = useRef<number | null>(null);
+  const rodEquippedRef = useRef(rodEquipped);
 
   // Input flags
   const primaryHeldRef = useRef(false);
@@ -170,6 +191,7 @@ export default function App() {
   pendingArtifactRef.current = pendingArtifact;
   drivingDestRef.current = drivingDest;
   spotActivityRef.current = spotActivity;
+  rodEquippedRef.current = rodEquipped;
 
   const currentWater = WATER_BY_ID[save.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
 
@@ -222,20 +244,40 @@ export default function App() {
     worldRef.current?.setPhotoMode(photoMode, photoFocusM, aperture);
   }, [photoMode, photoFocusM, photoBlur]);
 
+  useEffect(() => {
+    worldRef.current?.setRodEquipped(rodEquipped);
+  }, [rodEquipped]);
+
+  const handleToggleRodEquipped = useCallback(() => {
+    if (phaseRef.current !== 'idle') return;
+    setRodEquipped((prev) => {
+      const next = !prev;
+      worldRef.current?.setRodEquipped(next);
+      showToast(next ? 'Удочка в руках — можно забрасывать.' : 'Удочка убрана (нажмите R или «Удочка»).', 1600);
+      return next;
+    });
+  }, [showToast]);
+
   const handleArrival = useCallback(
-    (dest: DrivingDestination) => {
+    (dest: DrivingDestination, reachedWaterId?: string) => {
       soundEngine.stopEngine();
       setSceneMode('fishing');
       worldRef.current?.setSceneMode('fishing');
       setDrivingDest(null);
 
       if (dest.type === 'water') {
+        const arrivedWater = (reachedWaterId && WATER_BY_ID[reachedWaterId]) || WATER_BY_ID[dest.id];
+        const arrivedId = arrivedWater ? arrivedWater.id : dest.id;
+        const arrivedTitle = arrivedWater ? arrivedWater.name : dest.title;
         setSave((prev) => ({
           ...prev,
-          currentWaterId: dest.id,
+          currentWaterId: arrivedId,
+          unlockedWaterIds: prev.unlockedWaterIds.includes(arrivedId)
+            ? prev.unlockedWaterIds
+            : [...prev.unlockedWaterIds, arrivedId],
           selectedVehicleId: dest.requiredVehicle,
         }));
-        showToast(`Вы прибыли на водоём «${dest.title}». Ни хвоста, ни чешуи!`);
+        showToast(`Вы прибыли на водоём «${arrivedTitle}». Ни хвоста, ни чешуи!`);
       } else if (dest.type === 'work' && dest.jobId) {
         const job = WORK_JOBS.find((j) => j.id === dest.jobId);
         if (job) {
@@ -288,12 +330,16 @@ export default function App() {
             saveRef.current.selectedVehicleId,
           );
         },
-        onDrivingArrived: () => {
+        onDrivingArrived: (reachedWaterId) => {
           const dest = drivingDestRef.current;
-          if (dest) handleArrival(dest);
+          if (dest) handleArrival(dest, reachedWaterId);
         },
         onAnglerPositionChange: (depthM) => {
           setCastDepthM(depthM);
+        },
+        onHomeProximityChange: (nearCar, nearBench) => {
+          setHomeNearCar(nearCar);
+          setHomeNearBench(nearBench);
         },
         onTimeUpdate: (timeHours, timeOfDay) => {
           setSave((prev) => {
@@ -317,6 +363,7 @@ export default function App() {
 
     world.setShellState(shellStateRef.current);
     world.setCameraMode(initial.cameraMode);
+    world.setSceneMode(sceneModeRef.current);
     worldRef.current = world;
 
     return () => {
@@ -514,6 +561,10 @@ export default function App() {
     worldRef.current?.setInputState({ reeling: p === 'waiting' || p === 'fighting' });
 
     if (p === 'idle') {
+      if (!rodEquippedRef.current) {
+        setRodEquipped(true);
+        worldRef.current?.setRodEquipped(true);
+      }
       setCastPower(0.25);
       setPhase('charging');
     } else if (p === 'biting') {
@@ -950,16 +1001,28 @@ export default function App() {
         handleToggleCamera();
         return;
       }
-      if (e.code === 'KeyM' && !e.repeat && sceneModeRef.current === 'fishing') {
+      if (
+        e.code === 'KeyM' &&
+        !e.repeat &&
+        (sceneModeRef.current === 'fishing' || sceneModeRef.current === 'home')
+      ) {
         setHubTab((prev) => (prev === 'waters' ? null : 'waters'));
         return;
       }
-      if (e.code === 'KeyJ' && !e.repeat && sceneModeRef.current === 'fishing') {
+      if (
+        e.code === 'KeyJ' &&
+        !e.repeat &&
+        (sceneModeRef.current === 'fishing' || sceneModeRef.current === 'home')
+      ) {
         setHubTab((prev) => (prev === 'diary' ? null : 'diary'));
         return;
       }
       if (e.code === 'KeyG' && !e.repeat && sceneModeRef.current === 'fishing') {
         handleUseLandingNet();
+        return;
+      }
+      if (e.code === 'KeyR' && !e.repeat && sceneModeRef.current === 'fishing') {
+        handleToggleRodEquipped();
         return;
       }
       if (e.code === 'Space' && !e.repeat && sceneModeRef.current === 'fishing') {
@@ -1003,7 +1066,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [startGame, handleToggleCamera, handlePrimaryActionDown, handlePrimaryActionUp, handleUseLandingNet]);
+  }, [startGame, handleToggleCamera, handlePrimaryActionDown, handlePrimaryActionUp, handleUseLandingNet, handleToggleRodEquipped]);
 
   // Catch handling (Keep vs Release, with keepnet capacity check)
   const handleFinalizeCatch = (keep: boolean) => {
@@ -1036,48 +1099,109 @@ export default function App() {
     setPendingArtifact(null);
   };
 
-  // Live Tackle Switcher
-  const handleEquipTackle = (field: 'rodId' | 'reelId' | 'lineId' | 'baitId', id: string) => {
+  // Atomic Tackle + Groundbait Confirm Handler (used by FishingHud & HomeHud «Подтвердить» button)
+  const handleConfirmTackle = (payload: TackleConfirmPayload) => {
+    const chosenBatch =
+      payload.groundbaitAction === 'apply' && payload.groundbaitBatchId
+        ? save.groundbaitBatches.find((b) => b.id === payload.groundbaitBatchId)
+        : null;
+    const hadActiveGb = Boolean(save.activeGroundbait);
+
     setSave((prev) => {
-      const nextEq = { ...prev.equipped, [field]: id };
-      // If user switches rod type, automatically pick a compatible owned bait so fishing works seamlessly
-      if (field === 'rodId') {
-        const newRod = ROD_BY_ID[id];
-        const currBait = BAIT_BY_ID[nextEq.baitId];
-        if (newRod && (!currBait || !currBait.rigTypes.includes(newRod.rigType))) {
-          const match = Object.entries(prev.baitInventory).find(
-            ([bId, qty]) => qty > 0 && BAIT_BY_ID[bId]?.rigTypes.includes(newRod.rigType),
-          );
-          if (match) nextEq.baitId = match[0];
-        }
+      const nextEq = {
+        ...prev.equipped,
+        rodId: payload.rodId,
+        reelId: payload.reelId,
+        lineId: payload.lineId,
+        baitId: payload.baitId,
+      };
+      const newRod = ROD_BY_ID[nextEq.rodId];
+      const currBait = BAIT_BY_ID[nextEq.baitId];
+      if (newRod && (!currBait || !currBait.rigTypes.includes(newRod.rigType))) {
+        const match = Object.entries(prev.baitInventory).find(
+          ([bId, qty]) => qty > 0 && BAIT_BY_ID[bId]?.rigTypes.includes(newRod.rigType),
+        );
+        if (match) nextEq.baitId = match[0];
       }
-      return { ...prev, equipped: nextEq };
+
+      let nextState: PlayerSaveState = { ...prev, equipped: nextEq };
+      if (payload.groundbaitAction === 'clear') {
+        nextState = clearGroundbaitInSave(nextState);
+      } else if (payload.groundbaitAction === 'apply' && payload.groundbaitBatchId) {
+        nextState = applyGroundbaitBatchInSave(nextState, payload.groundbaitBatchId);
+      }
+      return nextState;
     });
-    showToast('Снасть обновлена.', 1400);
+
+    if (payload.groundbaitAction === 'clear') {
+      activeGroundbaitPosRef.current = null;
+      showToast('Снасти подтверждены · прикормка убрана.', 2200);
+    } else if (chosenBatch) {
+      if (sceneModeRef.current === 'fishing') {
+        const pan = worldRef.current?.getLureStereoPan() ?? 0;
+        soundEngine.playPlop(pan);
+        worldRef.current?.triggerWaterSplash(0.8);
+        activeGroundbaitPosRef.current = worldRef.current?.getAimedCastPosition(13) ?? { x: 0, z: -18 };
+      }
+      showToast(
+        hadActiveGb
+          ? `Снасти подтверждены · прикормка сменена на «${chosenBatch.name}» (+${Math.round(chosenBatch.attractBonus * 100)}%)!`
+          : `Снасти подтверждены · прикормка «${chosenBatch.name}» активирована (+${Math.round(chosenBatch.attractBonus * 100)}%)!`,
+        2800,
+      );
+    } else {
+      showToast('Снасти подтверждены и собраны.', 1800);
+    }
   };
 
   const handleThrowGroundbait = (batchId: string) => {
     const batch = save.groundbaitBatches.find((b) => b.id === batchId);
     if (!batch) return;
     const wasActive = Boolean(save.activeGroundbait);
-    const pan = worldRef.current?.getLureStereoPan() ?? 0;
-    soundEngine.playPlop(pan);
-    worldRef.current?.triggerWaterSplash(0.8);
-    activeGroundbaitPosRef.current = worldRef.current?.getAimedCastPosition(13) ?? { x: 0, z: -18 };
+    if (sceneModeRef.current === 'fishing') {
+      const pan = worldRef.current?.getLureStereoPan() ?? 0;
+      soundEngine.playPlop(pan);
+      worldRef.current?.triggerWaterSplash(0.8);
+      activeGroundbaitPosRef.current = worldRef.current?.getAimedCastPosition(13) ?? { x: 0, z: -18 };
+    }
     setSave((prev) => applyGroundbaitBatchInSave(prev, batchId));
     showToast(
       wasActive
         ? `Прикормка сменена на «${batch.name}» (+${Math.round(batch.attractBonus * 100)}% на 5 забр.)!`
-        : `Точка закормлена: «${batch.name}» (+${Math.round(batch.attractBonus * 100)}% на 5 забр.)!`,
+        : `Прикормка «${batch.name}» готова (+${Math.round(batch.attractBonus * 100)}% на 5 забр.)!`,
     );
   };
 
-  const handleClearGroundbait = () => {
-    if (!save.activeGroundbait) return;
-    activeGroundbaitPosRef.current = null;
-    setSave((prev) => clearGroundbaitInSave(prev));
-    showToast('Прикормка убрана с точки.', 1600);
-  };
+  const handleGoHome = useCallback(() => {
+    if (nettingTimerRef.current) {
+      window.clearTimeout(nettingTimerRef.current);
+      nettingTimerRef.current = null;
+    }
+    nettingInProgressRef.current = false;
+    primaryHeldRef.current = false;
+    worldRef.current?.setInputState({ reeling: false, throttle: 0, brake: 0, steer: 0 });
+    soundEngine.stopEngine();
+    setDrivingDest(null);
+    setFight(null);
+    setPhase('idle');
+    setHubTab(null);
+    setPhotoMode(false);
+    setSceneMode('home');
+    worldRef.current?.setSceneMode('home');
+    showToast('Вы вернулись домой к гаражу.', 2200);
+  }, [showToast]);
+
+  const handleRescueToHome = useCallback(() => {
+    soundEngine.stopEngine();
+    worldRef.current?.setInputState({ throttle: 0, brake: 0, steer: 0 });
+    setDrivingDest(null);
+    setSceneMode('home');
+    worldRef.current?.setSceneMode('home');
+    showToast(
+      'Эвакуатор вернул машину домой. Для этой дороги купите или выберите внедорожник в Магазине → Техника!',
+      4200,
+    );
+  }, [showToast]);
 
   // Economy & Hub handlers
   const handleUnlockWater = (waterId: string) => {
@@ -1102,14 +1226,47 @@ export default function App() {
       return;
     }
     setDrivingDest(dest);
+    const isWaterTrip = dest.type === 'water';
     setDrivingTelemetry({
       speedKmh: 0,
-      distanceRemainingM: Math.round(dest.distanceM * 0.42),
+      distanceRemainingM: Math.max(120, Math.min(720, Math.round(dest.distanceM * 0.36))),
       progress: 0,
       arrived: false,
+      isStuck: false,
+      canRockFree: true,
+      stuckReason: null,
+      bogLevel: 0,
+      activeHazardLabel: null,
+      offRoad: false,
+      compassBearingRad: 0,
+      openWorld: isWaterTrip,
+      currentTerrainLabel: isWaterTrip ? 'Асфальт' : '',
+      navTargets: [],
     });
     setSceneMode('driving');
-    worldRef.current?.startDrivingRoute(dest.distanceM, dest.terrain, dest.requiredVehicle);
+    worldRef.current?.startDrivingRoute(
+      dest.distanceM,
+      dest.terrain,
+      dest.requiredVehicle,
+      isWaterTrip,
+      dest.id,
+      save.unlockedWaterIds,
+    );
+  };
+
+  const handleDriveFromHomeToCurrentWater = () => {
+    handleTravelToDestination(
+      {
+        type: 'water',
+        id: currentWater.id,
+        title: currentWater.name,
+        subtitle: currentWater.region,
+        distanceM: currentWater.travelDistanceM,
+        terrain: currentWater.roadTerrain,
+        requiredVehicle: save.selectedVehicleId,
+      },
+      false,
+    );
   };
 
   const handleBuyRod = (rodId: string) => {
@@ -1370,8 +1527,8 @@ export default function App() {
     setFight(null);
     setPendingCatch(null);
     setHubTab(null);
-    setSceneMode('fishing');
-    worldRef.current?.setSceneMode('fishing');
+    setSceneMode('home');
+    worldRef.current?.setSceneMode('home');
     setShellState('title');
   };
 
@@ -1412,6 +1569,31 @@ export default function App() {
         />
       )}
 
+      {/* Playing: Home Courtyard HUD (Adventure starts right from Home!) */}
+      {shellState === 'playing' && sceneMode === 'home' && !hubTab && !photoMode && (
+        <HomeHud
+          save={save}
+          currentWater={currentWater}
+          nearCar={homeNearCar}
+          nearBench={homeNearBench}
+          statusMessage={statusMessage}
+          cameraMode={save.cameraMode}
+          muted={muted}
+          onToggleCamera={handleToggleCamera}
+          onToggleMute={handleToggleMute}
+          onOpenPause={() => setShellState('paused')}
+          onOpenHub={(t) => setHubTab(t ?? 'waters')}
+          onDriveToCurrentWater={handleDriveFromHomeToCurrentWater}
+          onConfirmTackle={handleConfirmTackle}
+          onToggleHardcore={handleToggleHardcore}
+          onAdvanceTime={() =>
+            setSave((prev) => ({ ...prev, weather: advanceTimeOfDay(prev.weather) }))
+          }
+          onMoveInput={(x, y) => worldRef.current?.setInputState({ moveX: x, moveY: y })}
+          onLookInput={(lookX, lookY) => worldRef.current?.setInputState({ lookX, lookY })}
+        />
+      )}
+
       {/* Playing: Fishing HUD (hidden during Photo Mode for clean composition) */}
       {shellState === 'playing' && sceneMode === 'fishing' && !hubTab && !photoMode && (
         <FishingHud
@@ -1425,11 +1607,14 @@ export default function App() {
           statusMessage={statusMessage}
           cameraMode={save.cameraMode}
           muted={muted}
+          rodEquipped={rodEquipped}
           onToggleCamera={handleToggleCamera}
           onToggleMute={handleToggleMute}
+          onToggleRodEquipped={handleToggleRodEquipped}
           onOpenPhotoMode={() => setPhotoMode(true)}
           onOpenPause={() => setShellState('paused')}
           onOpenHub={(t) => setHubTab(t ?? 'waters')}
+          onGoHome={handleGoHome}
           onMoveInput={(x, y) => worldRef.current?.setInputState({ moveX: x, moveY: y })}
           onLookInput={(lookX, lookY) => worldRef.current?.setInputState({ lookX, lookY })}
           onPrimaryActionDown={handlePrimaryActionDown}
@@ -1438,9 +1623,7 @@ export default function App() {
           onUseLandingNet={handleUseLandingNet}
           onRetrieveLine={handleRetrieveLine}
           onChangeDrag={(drag) => setFight((prev) => (prev ? { ...prev, dragSetting: drag } : null))}
-          onEquipTackle={handleEquipTackle}
-          onThrowGroundbait={handleThrowGroundbait}
-          onClearGroundbait={handleClearGroundbait}
+          onConfirmTackle={handleConfirmTackle}
           onToggleHardcore={handleToggleHardcore}
           onAdvanceTime={() =>
             setSave((prev) => ({ ...prev, weather: advanceTimeOfDay(prev.weather) }))
@@ -1484,12 +1667,8 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onDriveInput={(patch) => worldRef.current?.setInputState(patch)}
           onInstantArrive={() => handleArrival(drivingDest)}
-          onCancelTrip={() => {
-            soundEngine.stopEngine();
-            setDrivingDest(null);
-            setSceneMode('fishing');
-            worldRef.current?.setSceneMode('fishing');
-          }}
+          onRescueToHome={handleRescueToHome}
+          onCancelTrip={handleGoHome}
         />
       )}
 

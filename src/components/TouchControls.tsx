@@ -112,10 +112,10 @@ export function MovementDpad({ disabled = false, onMoveChange }: MovementDpadPro
   const armActive = 'bg-[#d49a38] text-[#111914] border-[#ffe3a6] shadow-[0_0_14px_rgba(212,154,56,0.45)]';
 
   return (
-    <div className="flex flex-col items-center gap-1 select-none touch-none">
+    <div className="flex flex-col items-center gap-0.5 sm:gap-1 select-none touch-none">
       <div
         aria-hidden="true"
-        className="pointer-events-none text-[10px] font-semibold tracking-wider uppercase text-[#d5e3d6] hud-text-shadow whitespace-nowrap"
+        className="hud-compact-hide-label pointer-events-none text-[10px] font-semibold tracking-wider uppercase text-[#d5e3d6] hud-text-shadow whitespace-nowrap"
       >
         Ход
       </div>
@@ -128,7 +128,7 @@ export function MovementDpad({ disabled = false, onMoveChange }: MovementDpadPro
         onPointerMove={handleContainerPointerMove}
         onPointerUp={handleContainerPointerUp}
         onPointerCancel={handleContainerPointerUp}
-        className={`relative w-[122px] h-[122px] sm:w-[138px] sm:h-[138px] select-none touch-none ${
+        className={`hud-compact-dpad relative w-[104px] h-[104px] sm:w-[134px] sm:h-[134px] select-none touch-none ${
           disabled ? 'opacity-45 pointer-events-none' : ''
         }`}
       >
@@ -288,10 +288,10 @@ export function LookJoystick({ onLookChange }: LookJoystickProps) {
   };
 
   return (
-    <div className="flex flex-col items-center gap-1 select-none touch-none">
+    <div className="flex flex-col items-center gap-0.5 sm:gap-1 select-none touch-none">
       <div
         aria-hidden="true"
-        className="pointer-events-none text-[10px] font-semibold tracking-wider uppercase text-[#d5e3d6] hud-text-shadow whitespace-nowrap"
+        className="hud-compact-hide-label pointer-events-none text-[10px] font-semibold tracking-wider uppercase text-[#d5e3d6] hud-text-shadow whitespace-nowrap"
       >
         Обзор 360°
       </div>
@@ -309,7 +309,7 @@ export function LookJoystick({ onLookChange }: LookJoystickProps) {
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        className={`relative w-[122px] h-[122px] sm:w-[138px] sm:h-[138px] rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing select-none touch-none transition-colors ${
+        className={`hud-compact-joystick relative w-[104px] h-[104px] sm:w-[134px] sm:h-[134px] rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing select-none touch-none transition-colors ${
           engaged
             ? 'bg-[#122019]/92 border-2 border-[#d4a853]/75 shadow-[0_0_24px_rgba(212,168,83,0.28)]'
             : 'bg-[#0e1914]/86 border border-[#c8dac9]/25 shadow-[0_8px_22px_rgba(0,0,0,0.48)]'
@@ -351,7 +351,7 @@ export function LookJoystick({ onLookChange }: LookJoystickProps) {
           style={{
             transform: `translate3d(${knobOffset.x.toFixed(1)}px, ${knobOffset.y.toFixed(1)}px, 0)`,
           }}
-          className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full pointer-events-none flex items-center justify-center transition-shadow ${
+          className={`hud-compact-knob w-10 h-10 sm:w-14 sm:h-14 rounded-full pointer-events-none flex items-center justify-center transition-shadow ${
             engaged
               ? 'bg-[#d49a38] border-2 border-[#fff0c4] text-[#111914] shadow-[0_4px_16px_rgba(212,154,56,0.55)]'
               : 'bg-[#1f3429] border-2 border-[#d4a853]/65 text-[#f0d38c] shadow-[0_4px_14px_rgba(0,0,0,0.55)]'

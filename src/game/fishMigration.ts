@@ -1,4 +1,5 @@
 import { FISH_BY_ID } from './data/fishCatalog';
+import { LAKE_CENTER_X, LAKE_CENTER_Z, isPointOverWater } from './engine3d/worldPhysics';
 import type { WaterBody } from './types';
 
 export interface FishSchool {
@@ -40,11 +41,18 @@ export interface SpotActivityEvaluation {
   nearestSchoolDistM: number;
 }
 
-// Open-water patrol bounds in front of the pier/shore (pier head sits around x: -3..3, z: -10.5)
-const WATER_MIN_X = -26;
-const WATER_MAX_X = 26;
-const WATER_NEAR_Z = -13.5;
-const WATER_FAR_Z = -42;
+// 360° lake migration bounds (keeps schools strictly inside open water with >= 6m bank clearance)
+function clampIntoLakeWater(x: number, z: number): { x: number; z: number } {
+  if (isPointOverWater(x, z, 5.5)) return { x, z };
+  const dx = x - LAKE_CENTER_X;
+  const dz = z - LAKE_CENTER_Z;
+  const dist = Math.hypot(dx, dz) || 1;
+  const maxR = 38;
+  return {
+    x: LAKE_CENTER_X + (dx / dist) * Math.min(dist, maxR),
+    z: LAKE_CENTER_Z + (dz / dist) * Math.min(dist, maxR),
+  };
+}
 
 function pickPatrolWaypoint(
   kind: 'peaceful' | 'predator',
@@ -52,18 +60,25 @@ function pickPatrolWaypoint(
   avoidX?: number,
   avoidZ?: number,
 ): { x: number; z: number } {
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const x = WATER_MIN_X + rng() * (WATER_MAX_X - WATER_MIN_X);
-    const zMin = kind === 'predator' ? WATER_FAR_Z : -34;
-    const zMax = kind === 'predator' ? -17 : WATER_NEAR_Z;
-    const z = zMin + rng() * (zMax - zMin);
-    if (avoidX === undefined || avoidZ === undefined || Math.hypot(x - avoidX, z - avoidZ) > 12) {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    // 55% of waypoints stay in the lively southern half near the pier/coves, 45% roam the whole 360° lake
+    const angle =
+      rng() < 0.55
+        ? Math.PI * 0.22 + rng() * Math.PI * 0.56
+        : rng() * Math.PI * 2;
+    const minR = kind === 'predator' ? 10 : 14;
+    const maxR = kind === 'predator' ? 36 : 41;
+    const r = minR + rng() * (maxR - minR);
+    const x = LAKE_CENTER_X + Math.cos(angle) * r;
+    const z = LAKE_CENTER_Z + Math.sin(angle) * r;
+    if (!isPointOverWater(x, z, 6.0)) continue;
+    if (avoidX === undefined || avoidZ === undefined || Math.hypot(x - avoidX, z - avoidZ) > 14) {
       return { x, z };
     }
   }
   return {
-    x: (rng() - 0.5) * 40,
-    z: -16 - rng() * 22,
+    x: LAKE_CENTER_X + (rng() - 0.5) * 44,
+    z: LAKE_CENTER_Z + (rng() - 0.25) * 32,
   };
 }
 
@@ -74,21 +89,28 @@ export function createLakeMigrationState(
   const hasPredators = water.speciesIds.some((id) => Boolean(FISH_BY_ID[id]?.predator));
   const schools: FishSchool[] = [];
 
-  // 3 migrating peaceful fish schools spread across left, center, and right sectors
-  const peacefulSectors = [-16, 2, 16];
-  for (let i = 0; i < peacefulSectors.length; i++) {
-    const startX = peacefulSectors[i] + (rng() - 0.5) * 7;
-    const startZ = -16 - rng() * 16;
-    const wp = pickPatrolWaypoint('peaceful', rng, startX, startZ);
+  // 4 migrating peaceful fish schools: 2 near south cove/pier, 2 roaming east/west/north banks
+  const initialSeeds: Array<[number, number]> = [
+    [-16, -22],
+    [14, -24],
+    [-28, -56],
+    [24, -70],
+  ];
+  for (let i = 0; i < initialSeeds.length; i++) {
+    const start = clampIntoLakeWater(
+      initialSeeds[i][0] + (rng() - 0.5) * 6,
+      initialSeeds[i][1] + (rng() - 0.5) * 6,
+    );
+    const wp = pickPatrolWaypoint('peaceful', rng, start.x, start.z);
     schools.push({
       id: `school_peace_${i}`,
       kind: 'peaceful',
-      x: startX,
-      z: startZ,
+      x: start.x,
+      z: start.z,
       targetX: wp.x,
       targetZ: wp.z,
-      speed: 0.72 + rng() * 0.42,
-      radius: 8.5,
+      speed: 0.78 + rng() * 0.44,
+      radius: 9.0,
       activityTimer: 1.4 + rng() * 2.4,
     });
   }
@@ -97,18 +119,20 @@ export function createLakeMigrationState(
   if (hasPredators) {
     const predatorCount = water.featurePredatorBoost ? 2 : 1;
     for (let i = 0; i < predatorCount; i++) {
-      const startX = (i === 0 ? -10 : 12) + (rng() - 0.5) * 8;
-      const startZ = -20 - rng() * 15;
-      const wp = pickPatrolWaypoint('predator', rng, startX, startZ);
+      const start = clampIntoLakeWater(
+        (i === 0 ? -12 : 18) + (rng() - 0.5) * 8,
+        (i === 0 ? -28 : -64) + (rng() - 0.5) * 8,
+      );
+      const wp = pickPatrolWaypoint('predator', rng, start.x, start.z);
       schools.push({
         id: `school_pred_${i}`,
         kind: 'predator',
-        x: startX,
-        z: startZ,
+        x: start.x,
+        z: start.z,
         targetX: wp.x,
         targetZ: wp.z,
-        speed: 1.05 + rng() * 0.48,
-        radius: 9.5,
+        speed: 1.12 + rng() * 0.48,
+        radius: 9.8,
         activityTimer: 4.0 + rng() * 5.0,
       });
     }
@@ -146,7 +170,7 @@ export function stepLakeMigration(
     // Groundbait gently pulls the nearest peaceful school closer while not heavily depleted
     if (sc.kind === 'peaceful' && groundbaitPos) {
       const distGb = Math.hypot(groundbaitPos.x - x, groundbaitPos.z - z);
-      if (distGb < 18 && distGb > 3.2) {
+      if (distGb < 22 && distGb > 3.2) {
         targetX = targetX * 0.92 + groundbaitPos.x * 0.08;
         targetZ = targetZ * 0.92 + groundbaitPos.z * 0.08;
       }
@@ -155,7 +179,7 @@ export function stepLakeMigration(
     const dx = targetX - x;
     const dz = targetZ - z;
     const dist = Math.hypot(dx, dz);
-    if (dist < 1.6) {
+    if (dist < 1.8) {
       const wp = pickPatrolWaypoint(sc.kind, rng, x, z);
       targetX = wp.x;
       targetZ = wp.z;
@@ -165,16 +189,20 @@ export function stepLakeMigration(
       z += (dz / dist) * step;
     }
 
-    // Clamp cleanly inside open water bounds
-    x = Math.max(WATER_MIN_X, Math.min(WATER_MAX_X, x));
-    z = Math.max(WATER_FAR_Z, Math.min(WATER_NEAR_Z, z));
+    const clamped = clampIntoLakeWater(x, z);
+    x = clamped.x;
+    z = clamped.z;
 
     // Periodic visible surface feeding rings or predator hunting splashes
     activityTimer -= clampedDt;
     if (activityTimer <= 0) {
       const spread = sc.kind === 'predator' ? 2.6 : 3.2;
-      const ex = Math.max(WATER_MIN_X, Math.min(WATER_MAX_X, x + (rng() - 0.5) * spread * 2));
-      const ez = Math.max(WATER_FAR_Z, Math.min(WATER_NEAR_Z, z + (rng() - 0.5) * spread * 2));
+      const evPos = clampIntoLakeWater(
+        x + (rng() - 0.5) * spread * 2,
+        z + (rng() - 0.5) * spread * 2,
+      );
+      const ex = evPos.x;
+      const ez = evPos.z;
       if (sc.kind === 'predator') {
         events.push({
           kind: 'predator_splash',

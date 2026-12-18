@@ -14,9 +14,9 @@ export function ArtifactModal({ artifact, onKeep, onSellNow }: ArtifactModalProp
   const rarityMeta = ARTIFACT_RARITY_LABELS[artifact.rarity];
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/70">
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/70">
       <div
-        className={`hud-panel-warm rounded-2xl max-w-md w-full p-5 sm:p-6 text-[#edf3ee] border ${rarityMeta.border}`}
+        className={`hud-panel-warm rounded-2xl max-w-md w-full max-h-[calc(100dvh-24px)] overflow-y-auto custom-scroll p-4 sm:p-6 text-[#edf3ee] border ${rarityMeta.border}`}
       >
         <div className="flex items-start justify-between gap-2 mb-3">
           <div>

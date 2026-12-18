@@ -1,3 +1,10 @@
+import { useEffect, useRef, useState } from 'react';
+import fishPhotoCatfish from '../assets/images/fish_photo_catfish_1797593435236.jpg';
+import fishPhotoCrucian from '../assets/images/fish_photo_crucian_1797593438353.jpg';
+import fishPhotoPerch from '../assets/images/fish_photo_perch_1797593434802.jpg';
+import fishPhotoPike from '../assets/images/fish_photo_pike_1797593443432.jpg';
+import fishPhotoSturgeon from '../assets/images/fish_photo_sturgeon_1797593433574.jpg';
+import fishPhotoTrout from '../assets/images/fish_photo_trout_1797593435517.jpg';
 import type { FishSpecies } from '../game/types';
 
 interface FishIllustrationProps {
@@ -5,268 +12,729 @@ interface FishIllustrationProps {
   className?: string;
 }
 
+const REAL_FISH_PHOTOS: Record<string, string> = {
+  crucian: fishPhotoCrucian,
+  pike: fishPhotoPike,
+  perch: fishPhotoPerch,
+  trout: fishPhotoTrout,
+  catfish: fishPhotoCatfish,
+  sturgeon: fishPhotoSturgeon,
+};
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const r = parseInt(full.slice(0, 2), 16) || 120;
+  const g = parseInt(full.slice(2, 4), 16) || 120;
+  const b = parseInt(full.slice(4, 6), 16) || 120;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 /**
- * Anatomically structured SVG renderer for all 20 Eurasian fish species
- * using real body shapes (carp/bream, pike/salmonid, perch, catfish, sturgeon),
- * fins, lateral lines, gill covers, and realistic scale/stripe/spot markings.
+ * Draws a rayed translucent fin polygon with organic spine lines and soft dark webbing.
+ */
+function drawRayedFin(
+  ctx: CanvasRenderingContext2D,
+  basePts: Array<[number, number]>,
+  rayOrigin: [number, number],
+  rayTargets: Array<[number, number]>,
+  finColor: string,
+  alpha = 0.84,
+) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(basePts[0][0], basePts[0][1]);
+  for (let i = 1; i < basePts.length; i++) {
+    ctx.lineTo(basePts[i][0], basePts[i][1]);
+  }
+  ctx.closePath();
+
+  const grad = ctx.createLinearGradient(
+    rayOrigin[0],
+    rayOrigin[1],
+    rayTargets[Math.floor(rayTargets.length / 2)][0],
+    rayTargets[Math.floor(rayTargets.length / 2)][1],
+  );
+  grad.addColorStop(0, hexToRgba(finColor, Math.min(1, alpha + 0.1)));
+  grad.addColorStop(0.65, hexToRgba(finColor, alpha * 0.78));
+  grad.addColorStop(1, 'rgba(22, 26, 22, 0.45)');
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(18, 22, 18, 0.35)';
+  ctx.lineWidth = 1.6;
+  for (const [tx, ty] of rayTargets) {
+    ctx.beginPath();
+    ctx.moveTo(rayOrigin[0], rayOrigin[1]);
+    ctx.lineTo(tx, ty);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(255, 250, 232, 0.18)';
+  ctx.lineWidth = 0.9;
+  for (let i = 0; i < rayTargets.length; i += 2) {
+    const [tx, ty] = rayTargets[i];
+    ctx.beginPath();
+    ctx.moveTo(rayOrigin[0], rayOrigin[1]);
+    ctx.lineTo(tx, ty);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function buildFishBodyPath(ctx: CanvasRenderingContext2D, species: FishSpecies) {
+  ctx.beginPath();
+  if (species.bodyShape === 'deep') {
+    ctx.moveTo(500, 124);
+    ctx.bezierCurveTo(464, 60, 356, 32, 256, 40);
+    ctx.bezierCurveTo(172, 48, 108, 88, 68, 124);
+    ctx.bezierCurveTo(108, 168, 184, 208, 272, 210);
+    ctx.bezierCurveTo(368, 212, 464, 180, 500, 124);
+  } else if (species.bodyShape === 'fusiform') {
+    ctx.moveTo(516, 124);
+    ctx.bezierCurveTo(472, 76, 372, 56, 272, 60);
+    ctx.bezierCurveTo(180, 64, 108, 94, 64, 124);
+    ctx.bezierCurveTo(108, 156, 184, 184, 276, 188);
+    ctx.bezierCurveTo(376, 192, 472, 168, 516, 124);
+  } else if (species.bodyShape === 'elongated') {
+    ctx.moveTo(536, 124);
+    ctx.bezierCurveTo(484, 84, 396, 70, 292, 74);
+    ctx.bezierCurveTo(192, 78, 116, 96, 60, 124);
+    ctx.bezierCurveTo(116, 152, 196, 172, 296, 174);
+    ctx.bezierCurveTo(400, 176, 488, 160, 536, 124);
+  } else if (species.bodyShape === 'perch') {
+    ctx.moveTo(508, 126);
+    ctx.bezierCurveTo(460, 68, 372, 44, 288, 52);
+    ctx.bezierCurveTo(192, 60, 112, 92, 68, 126);
+    ctx.bezierCurveTo(112, 160, 192, 192, 284, 194);
+    ctx.bezierCurveTo(380, 196, 468, 172, 508, 126);
+  } else if (species.bodyShape === 'catfish') {
+    ctx.moveTo(528, 120);
+    ctx.bezierCurveTo(484, 72, 408, 68, 324, 80);
+    ctx.bezierCurveTo(220, 94, 124, 104, 40, 124);
+    ctx.bezierCurveTo(124, 148, 220, 168, 332, 172);
+    ctx.bezierCurveTo(420, 176, 492, 164, 528, 120);
+  } else {
+    // sturgeon
+    ctx.moveTo(548, 128);
+    ctx.bezierCurveTo(508, 96, 428, 80, 328, 80);
+    ctx.bezierCurveTo(220, 80, 124, 100, 48, 126);
+    ctx.bezierCurveTo(124, 152, 224, 164, 336, 164);
+    ctx.bezierCurveTo(436, 164, 508, 152, 548, 128);
+  }
+  ctx.closePath();
+}
+
+function paintPhotorealFishCanvas(canvas: HTMLCanvasElement, species: FishSpecies) {
+  const W = 572;
+  const H = 248;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  // 1. Dark wet slate river stone studio backdrop (matching macro photo specimens)
+  const bg = ctx.createRadialGradient(W * 0.5, H * 0.45, 28, W * 0.5, H * 0.5, W * 0.65);
+  bg.addColorStop(0, '#222d28');
+  bg.addColorStop(0.55, '#131b18');
+  bg.addColorStop(1, '#090f0c');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Organic wet stone grain & subtle damp sheen patches
+  for (let i = 0; i < 420; i++) {
+    const s = Math.sin(i * 19.7 + species.id.length * 7.3) * 43758.54;
+    const fx = (s - Math.floor(s)) * W;
+    const fy = (Math.sin(i * 31.1) * 0.5 + 0.5) * H;
+    const r = 1 + (i % 4) * 1.4;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(210, 230, 220, 0.045)' : 'rgba(4, 8, 6, 0.16)';
+    ctx.beginPath();
+    ctx.arc(fx, fy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ground contact shadow beneath the wet fish
+  ctx.save();
+  const sh = ctx.createRadialGradient(W * 0.52, H * 0.72, 16, W * 0.52, H * 0.72, W * 0.44);
+  sh.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+  sh.addColorStop(0.7, 'rgba(0, 0, 0, 0.34)');
+  sh.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = sh;
+  ctx.beginPath();
+  ctx.ellipse(W * 0.52, H * 0.74, W * 0.4, 34, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 2. Caudal, Dorsal, Adipose, Anal & Pelvic rayed fins
+  if (species.bodyShape === 'catfish') {
+    drawRayedFin(
+      ctx,
+      [
+        [68, 124],
+        [32, 96],
+        [14, 110],
+        [12, 126],
+        [24, 146],
+        [68, 124],
+      ],
+      [64, 124],
+      [
+        [30, 100],
+        [18, 112],
+        [16, 125],
+        [22, 138],
+        [32, 144],
+      ],
+      species.finColor,
+      0.9,
+    );
+    drawRayedFin(
+      ctx,
+      [
+        [356, 78],
+        [372, 52],
+        [398, 56],
+        [404, 76],
+      ],
+      [378, 78],
+      [
+        [374, 56],
+        [386, 56],
+        [398, 62],
+      ],
+      species.finColor,
+    );
+    drawRayedFin(
+      ctx,
+      [
+        [84, 136],
+        [164, 188],
+        [292, 196],
+        [364, 168],
+      ],
+      [220, 164],
+      Array.from({ length: 12 }, (_, k) => [105 + k * 22, 188]),
+      species.finColor,
+      0.86,
+    );
+  } else if (species.bodyShape === 'sturgeon') {
+    drawRayedFin(
+      ctx,
+      [
+        [68, 126],
+        [8, 48],
+        [28, 96],
+        [32, 128],
+        [24, 168],
+        [68, 126],
+      ],
+      [62, 126],
+      [
+        [16, 58],
+        [22, 86],
+        [28, 114],
+        [30, 142],
+        [26, 162],
+      ],
+      species.finColor,
+      0.92,
+    );
+    drawRayedFin(
+      ctx,
+      [
+        [144, 92],
+        [168, 56],
+        [204, 60],
+        [216, 88],
+      ],
+      [176, 90],
+      [
+        [170, 58],
+        [182, 58],
+        [194, 60],
+        [204, 64],
+      ],
+      species.finColor,
+    );
+    drawRayedFin(
+      ctx,
+      [
+        [144, 164],
+        [168, 208],
+        [216, 208],
+        [228, 172],
+      ],
+      [186, 168],
+      [
+        [170, 204],
+        [188, 208],
+        [208, 204],
+      ],
+      species.finColor,
+    );
+  } else {
+    // Classic forked caudal fin
+    drawRayedFin(
+      ctx,
+      [
+        [76, 124],
+        [16, 62],
+        [32, 102],
+        [34, 124],
+        [32, 148],
+        [16, 186],
+      ],
+      [72, 124],
+      [
+        [20, 68],
+        [24, 86],
+        [28, 104],
+        [32, 124],
+        [28, 144],
+        [24, 162],
+        [20, 180],
+      ],
+      species.finColor,
+      0.88,
+    );
+
+    // Dorsal fin
+    const dorsalPts: Array<[number, number]> =
+      species.id === 'grayling'
+        ? [
+            [192, 76],
+            [244, 10],
+            [348, 10],
+            [376, 74],
+          ]
+        : species.id === 'rare_black_pike' || species.id === 'pike'
+          ? [
+              [128, 92],
+              [156, 56],
+              [200, 56],
+              [216, 84],
+            ]
+          : species.bodyShape === 'perch'
+            ? [
+                [204, 62],
+                [240, 20],
+                [300, 20],
+                [328, 52],
+                [348, 24],
+                [380, 24],
+                [416, 64],
+              ]
+            : [
+                [240, 54],
+                [276, 14],
+                [338, 18],
+                [362, 58],
+              ];
+    drawRayedFin(
+      ctx,
+      dorsalPts,
+      [dorsalPts[0][0] + 60, dorsalPts[0][1] + 4],
+      Array.from({ length: 8 }, (_, k) => [
+        dorsalPts[1][0] + (k / 7) * (dorsalPts[dorsalPts.length - 1][0] - dorsalPts[1][0]),
+        dorsalPts[1][1] + 6,
+      ]),
+      species.finColor,
+      0.86,
+    );
+
+    if (species.hasAdiposeFin) {
+      drawRayedFin(
+        ctx,
+        [
+          [136, 90],
+          [148, 68],
+          [172, 70],
+          [176, 90],
+        ],
+        [156, 90],
+        [[154, 72], [164, 72]],
+        species.backColor,
+        0.92,
+      );
+    }
+
+    // Anal & pelvic fins
+    drawRayedFin(
+      ctx,
+      [
+        [144, 164],
+        [168, 208],
+        [216, 208],
+        [228, 172],
+      ],
+      [186, 168],
+      [
+        [170, 204],
+        [188, 208],
+        [208, 204],
+      ],
+      species.finColor,
+      0.85,
+    );
+    drawRayedFin(
+      ctx,
+      [
+        [284, 172],
+        [304, 214],
+        [348, 210],
+        [356, 176],
+      ],
+      [320, 174],
+      [
+        [308, 210],
+        [324, 212],
+        [340, 208],
+      ],
+      species.finColor,
+      0.86,
+    );
+  }
+
+  // 3. Main 3D-shaded wet fish body
+  ctx.save();
+  buildFishBodyPath(ctx, species);
+  const bodyGrad = ctx.createLinearGradient(0, 40, 0, 206);
+  bodyGrad.addColorStop(0, species.backColor);
+  bodyGrad.addColorStop(0.26, species.backColor);
+  bodyGrad.addColorStop(0.52, species.flankColor);
+  bodyGrad.addColorStop(0.82, species.bellyColor);
+  bodyGrad.addColorStop(1, hexToRgba(species.bellyColor, 0.94));
+  ctx.fillStyle = bodyGrad;
+  ctx.fill();
+
+  ctx.clip();
+
+  // Horizontal head-to-tail ambient volume shading & natural dorsal shadow falloff
+  const horizShade = ctx.createLinearGradient(56, 0, 530, 0);
+  horizShade.addColorStop(0, 'rgba(6, 10, 8, 0.28)');
+  horizShade.addColorStop(0.2, 'rgba(0, 0, 0, 0.04)');
+  horizShade.addColorStop(0.75, 'rgba(255, 250, 235, 0.06)');
+  horizShade.addColorStop(1, 'rgba(8, 12, 10, 0.22)');
+  ctx.fillStyle = horizShade;
+  ctx.fillRect(40, 20, 520, 210);
+
+  // Soft 3D cylindrical rib shading (upper highlight + lower belly shadow occlusion)
+  const specBand = ctx.createLinearGradient(0, 54, 0, 175);
+  specBand.addColorStop(0, 'rgba(0, 0, 0, 0.22)');
+  specBand.addColorStop(0.32, 'rgba(255, 255, 255, 0.22)');
+  specBand.addColorStop(0.52, 'rgba(255, 252, 240, 0.06)');
+  specBand.addColorStop(0.82, 'rgba(0, 0, 0, 0.26)');
+  specBand.addColorStop(1, 'rgba(0, 0, 0, 0.52)');
+  ctx.fillStyle = specBand;
+  ctx.fillRect(40, 20, 520, 210);
+
+  // Subtle organic skin mottling / micro-grain so flank never looks flat or plastic
+  for (let m = 0; m < 130; m++) {
+    const s1 = Math.sin(m * 14.3 + species.id.length * 3.7) * 43758.54;
+    const s2 = Math.sin(m * 29.1 + 4.2) * 43758.54;
+    const mx = 75 + (s1 - Math.floor(s1)) * 395;
+    const my = 48 + (s2 - Math.floor(s2)) * 124;
+    const mr = 3 + (m % 6) * 2.2;
+    ctx.fillStyle = m % 2 === 0 ? 'rgba(18, 22, 14, 0.07)' : 'rgba(255, 248, 225, 0.055)';
+    ctx.beginPath();
+    ctx.ellipse(mx, my, mr * 1.4, mr * 0.75, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Species markings: vertical bars, spots, marbling, bony scutes, or shimmering diamond scales!
+  if (species.pattern === 'scales') {
+    const scaleW = species.bodyShape === 'deep' ? 13 : 10.5;
+    const scaleH = species.bodyShape === 'deep' ? 12 : 9.5;
+    for (let row = 0; row < 16; row++) {
+      const sy = 36 + row * scaleH;
+      const xOffset = (row % 2) * (scaleW * 0.5);
+      for (let col = 0; col < 36; col++) {
+        const sx = 64 + col * scaleW + xOffset;
+        if (sx > 428) continue;
+        // Scale pocket shadow + pearlescent edge reflection
+        ctx.beginPath();
+        ctx.arc(sx, sy, scaleW * 0.54, -Math.PI * 0.45, Math.PI * 0.45);
+        ctx.strokeStyle = 'rgba(14, 18, 14, 0.34)';
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(sx - 1.3, sy - 1.0, scaleW * 0.42, -Math.PI * 0.35, Math.PI * 0.28);
+        ctx.strokeStyle = 'rgba(255, 248, 225, 0.32)';
+        ctx.lineWidth = 1.0;
+        ctx.stroke();
+      }
+    }
+  } else if (species.pattern === 'stripes') {
+    for (const bx of [164, 208, 252, 296, 340, 384, 420]) {
+      ctx.beginPath();
+      ctx.moveTo(bx, 34);
+      ctx.quadraticCurveTo(bx - 10, 96, bx + 6, 152);
+      ctx.strokeStyle = 'rgba(18, 24, 16, 0.44)';
+      ctx.lineWidth = 14;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+  } else if (species.pattern === 'spots') {
+    for (let i = 0; i < 56; i++) {
+      const h1 = Math.sin(i * 12.7 + species.id.length * 5.1) * 43758.54;
+      const h2 = Math.sin(i * 23.3 + 9.4) * 43758.54;
+      const px = 86 + (h1 - Math.floor(h1)) * 348;
+      const py = 54 + (h2 - Math.floor(h2)) * 88;
+      const pr = 2.0 + (i % 4) * 1.1;
+      if (species.id === 'trout' || species.id === 'rare_onega_salmon' || species.id === 'rare_polar_salmon') {
+        if (i % 4 === 0 && py > 88) {
+          ctx.fillStyle = 'rgba(255, 245, 235, 0.65)';
+          ctx.beginPath();
+          ctx.arc(px, py, pr + 1.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(218, 62, 42, 0.9)';
+          ctx.beginPath();
+          ctx.arc(px, py, pr * 0.95, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = 'rgba(24, 24, 22, 0.72)';
+          ctx.beginPath();
+          ctx.arc(px, py, pr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (species.id === 'rare_black_pike' || species.id === 'pike') {
+        ctx.fillStyle = species.id === 'rare_black_pike' ? 'rgba(232, 198, 92, 0.72)' : 'rgba(222, 230, 168, 0.66)';
+        ctx.beginPath();
+        ctx.ellipse(px, py, pr * 1.5, pr * 0.85, 0.25, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = species.id === 'arctic_char' ? 'rgba(250, 214, 178, 0.78)' : 'rgba(28, 24, 22, 0.66)';
+        ctx.beginPath();
+        ctx.arc(px, py, pr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (species.pattern === 'marbled') {
+    for (let i = 0; i < 24; i++) {
+      const mx = 88 + i * 16;
+      const my = 96 + Math.sin(i * 1.9) * 28;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(14, 18, 12, 0.32)' : 'rgba(128, 118, 86, 0.22)';
+      ctx.beginPath();
+      ctx.ellipse(mx, my, 20, 11, 0.4 + (i % 3) * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (species.pattern === 'plates') {
+    for (let x = 136; x <= 424; x += 26) {
+      for (const [sy, size] of [
+        [82, 8],
+        [124, 9.5],
+      ] as Array<[number, number]>) {
+        ctx.beginPath();
+        ctx.moveTo(x - size, sy);
+        ctx.lineTo(x + 2, sy - size * 0.7);
+        ctx.lineTo(x + size, sy);
+        ctx.lineTo(x + 2, sy + size * 0.5);
+        ctx.closePath();
+        ctx.fillStyle = '#d4d8cc';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(24, 28, 24, 0.55)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Wet glistening lateral mucus highlight + faint anatomical lateral line
+  ctx.beginPath();
+  ctx.moveTo(92, 124);
+  ctx.quadraticCurveTo(272, 112, 420, 118);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  const gloss = ctx.createLinearGradient(110, 68, 430, 95);
+  gloss.addColorStop(0, 'rgba(255, 255, 255, 0)');
+  gloss.addColorStop(0.5, 'rgba(255, 255, 255, 0.34)');
+  gloss.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.strokeStyle = gloss;
+  ctx.lineWidth = 8.5;
+  ctx.beginPath();
+  ctx.moveTo(124, 84);
+  ctx.quadraticCurveTo(300, 56, 456, 90);
+  ctx.stroke();
+
+  // Sharp studio rim-light along dorsal crest
+  ctx.strokeStyle = 'rgba(245, 252, 245, 0.22)';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(100, 98);
+  ctx.quadraticCurveTo(275, 42, 465, 86);
+  ctx.stroke();
+  ctx.restore();
+
+  // Soft natural body outline (avoid cartoon ink stroke)
+  ctx.save();
+  buildFishBodyPath(ctx, species);
+  ctx.strokeStyle = 'rgba(8, 12, 10, 0.62)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  ctx.restore();
+
+  // 4. Sculpted 3D Operculum (Gill Plate) + Cheek Shading + Pectoral Fin + Barbels + Glassy Eye
+  const eyeX = species.bodyShape === 'sturgeon' ? 472 : species.bodyShape === 'elongated' ? 468 : 448;
+  const eyeY = species.bodyShape === 'catfish' ? 112 : 110;
+
+  ctx.save();
+  const gillGrad = ctx.createRadialGradient(eyeX - 18, eyeY + 8, 4, eyeX - 18, eyeY + 8, 44);
+  gillGrad.addColorStop(0, 'rgba(255, 250, 235, 0.16)');
+  gillGrad.addColorStop(0.75, 'rgba(18, 24, 18, 0.12)');
+  gillGrad.addColorStop(1, 'rgba(8, 12, 10, 0.42)');
+  ctx.fillStyle = gillGrad;
+  ctx.beginPath();
+  ctx.ellipse(eyeX - 24, eyeY + 12, 24, 34, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(eyeX - 36, 84);
+  ctx.bezierCurveTo(eyeX - 56, 112, eyeX - 52, 144, eyeX - 28, 164);
+  ctx.strokeStyle = 'rgba(12, 16, 14, 0.82)';
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255, 250, 232, 0.28)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  ctx.restore();
+
+  // Pectoral fin right behind gill cover
+  drawRayedFin(
+    ctx,
+    [
+      [eyeX - 44, 144],
+      [eyeX - 88, 168],
+      [eyeX - 86, 194],
+      [eyeX - 38, 174],
+    ],
+    [eyeX - 44, 152],
+    [
+      [eyeX - 84, 172],
+      [eyeX - 84, 182],
+      [eyeX - 78, 190],
+    ],
+    species.finColor,
+    0.9,
+  );
+
+  // Whiskers / barbels
+  if (species.hasBarbels) {
+    ctx.save();
+    ctx.strokeStyle = species.id === 'rare_albino_catfish' ? '#e6cfc0' : '#3a3c32';
+    ctx.lineWidth = species.bodyShape === 'catfish' ? 3.4 : 2.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (species.bodyShape === 'catfish') {
+      ctx.moveTo(512, 128);
+      ctx.bezierCurveTo(544, 156, 552, 192, 532, 224);
+      ctx.moveTo(504, 136);
+      ctx.bezierCurveTo(524, 164, 520, 188, 496, 204);
+    } else {
+      ctx.moveTo(496, 136);
+      ctx.bezierCurveTo(508, 152, 512, 164, 500, 172);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Mouth jaw ridge
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(eyeX + 36, 128);
+  ctx.quadraticCurveTo(eyeX + 16, 136, eyeX + 4, 132);
+  ctx.strokeStyle = 'rgba(12, 16, 14, 0.85)';
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+  ctx.restore();
+
+  // Multi-ring photographic glassy eye
+  ctx.save();
+  const irisGrad = ctx.createRadialGradient(eyeX - 2, eyeY - 2, 2, eyeX, eyeY, 11.5);
+  irisGrad.addColorStop(0, species.id === 'roach' ? '#e86832' : '#f2df96');
+  irisGrad.addColorStop(0.7, species.id === 'roach' ? '#a63318' : '#b29b4e');
+  irisGrad.addColorStop(1, '#1a1e1c');
+  ctx.fillStyle = irisGrad;
+  ctx.beginPath();
+  ctx.arc(eyeX, eyeY, 11.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#0e1210';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+
+  ctx.fillStyle = '#0a0c0c';
+  ctx.beginPath();
+  ctx.arc(eyeX + 1.4, eyeY, 6.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+  ctx.beginPath();
+  ctx.arc(eyeX + 3.4, eyeY - 2.8, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.48)';
+  ctx.beginPath();
+  ctx.arc(eyeX - 2.2, eyeY + 3.0, 1.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/**
+ * Photorealistic Wildlife Specimen Renderer for all 30 Eurasian & rare fish species:
+ * pairs real macro studio specimen photographs with a HiDPI procedural scale-shader canvas
+ * so every catch reveal & diary card looks genuinely lifelike on wet dark river stone.
  */
 export function FishIllustration({ species, className = 'w-full h-24' }: FishIllustrationProps) {
-  const gradId = `fish-grad-${species.id}`;
-  const clipId = `fish-clip-${species.id}`;
+  const realPhoto = REAL_FISH_PHOTOS[species.id];
+  const [imgFailed, setImgFailed] = useState(false);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Tailored body silhouettes per ichthyological bodyShape
-  const bodyPathByShape = {
-    deep: 'M 250 62 C 232 30, 178 16, 128 20 C 86 24, 54 44, 34 62 C 54 84, 92 104, 136 105 C 184 106, 232 90, 250 62 Z',
-    fusiform:
-      'M 258 62 C 236 38, 186 28, 136 30 C 90 32, 54 47, 32 62 C 54 78, 92 92, 138 94 C 188 96, 236 84, 258 62 Z',
-    elongated:
-      'M 268 62 C 242 42, 198 35, 146 37 C 96 39, 58 48, 30 62 C 58 76, 98 86, 148 87 C 200 88, 244 80, 268 62 Z',
-    perch:
-      'M 254 63 C 230 34, 186 22, 144 26 C 96 30, 56 46, 34 63 C 56 80, 96 96, 142 97 C 190 98, 234 86, 254 63 Z',
-    catfish:
-      'M 264 60 C 242 36, 204 34, 162 40 C 110 47, 62 52, 20 62 C 62 74, 110 84, 166 86 C 210 88, 246 82, 264 60 Z',
-    sturgeon:
-      'M 274 64 C 254 48, 214 40, 164 40 C 110 40, 62 50, 24 63 C 62 76, 112 82, 168 82 C 218 82, 254 76, 274 64 Z',
-  };
+  const showPhoto = Boolean(realPhoto && !imgFailed);
 
-  const tailPathByShape = {
-    deep: 'M 40 62 L 8 30 C 18 50, 18 74, 8 94 Z',
-    fusiform: 'M 38 62 L 6 32 C 18 52, 18 72, 6 92 Z',
-    elongated: 'M 36 62 L 6 34 C 16 52, 16 72, 6 90 Z',
-    perch: 'M 40 63 L 8 36 C 18 52, 18 74, 8 90 Z',
-    catfish: 'M 34 62 C 16 48, 8 54, 6 62 C 8 72, 18 78, 34 62 Z',
-    sturgeon: 'M 34 63 L 4 24 C 14 48, 16 64, 12 84 Z', // heterocercal shark-like tail
-  };
+  useEffect(() => {
+    if (showPhoto) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    paintPhotorealFishCanvas(canvas, species);
+  }, [species, showPhoto]);
 
-  const dorsalPathByShape = {
-    deep: 'M 118 22 C 138 6, 174 8, 186 24 L 122 28 Z',
-    fusiform: 'M 122 31 C 138 14, 164 16, 172 32 Z',
-    elongated:
-      species.id === 'grayling'
-        ? 'M 96 38 C 122 4, 174 4, 188 37 Z' // signature sail fin of grayling
-        : species.id === 'pike'
-          ? 'M 64 46 C 78 28, 100 28, 108 42 Z' // rear-set dorsal fin of pike
-          : 'M 122 37 C 138 19, 166 20, 174 38 Z',
-    perch: 'M 102 31 C 120 10, 150 10, 164 26 L 174 12 C 190 12, 204 20, 208 32 Z', // spiky double dorsal
-    catfish: 'M 178 39 C 186 26, 198 28, 202 38 Z',
-    sturgeon: 'M 72 46 C 84 28, 102 30, 108 44 Z',
-  };
-
-  const eyeX = species.bodyShape === 'sturgeon' ? 236 : species.bodyShape === 'elongated' ? 234 : 224;
-  const eyeY = species.bodyShape === 'catfish' ? 56 : 55;
+  if (showPhoto && realPhoto) {
+    return (
+      <div
+        className={`relative overflow-hidden rounded-lg bg-[#0c1410] ${className}`}
+        role="img"
+        aria-label={`${species.name} (${species.latinName})`}
+      >
+        <img
+          src={realPhoto}
+          alt={species.name}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-cover object-center select-none"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 shadow-[inset_0_0_22px_rgba(9,15,12,0.85)]"
+        />
+      </div>
+    );
+  }
 
   return (
-    <svg
-      viewBox="0 0 286 124"
-      className={className}
+    <div
+      className={`relative overflow-hidden rounded-lg bg-[#0c1410] ${className}`}
       role="img"
       aria-label={`${species.name} (${species.latinName})`}
     >
-      <defs>
-        <linearGradient id={gradId} x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stopColor={species.backColor} />
-          <stop offset="52%" stopColor={species.flankColor} />
-          <stop offset="100%" stopColor={species.bellyColor} />
-        </linearGradient>
-        <clipPath id={clipId}>
-          <path d={bodyPathByShape[species.bodyShape]} />
-        </clipPath>
-      </defs>
-
-      {/* Caudal (Tail) Fin */}
-      <path
-        d={tailPathByShape[species.bodyShape]}
-        fill={species.finColor}
-        stroke="#131916"
-        strokeWidth="1.6"
-        opacity="0.92"
+      <canvas
+        ref={canvasRef}
+        className="w-full h-full object-cover object-center block"
       />
-
-      {/* Dorsal Fin */}
-      <path
-        d={dorsalPathByShape[species.bodyShape]}
-        fill={species.finColor}
-        stroke="#131916"
-        strokeWidth="1.5"
-        opacity="0.92"
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 shadow-[inset_0_0_22px_rgba(9,15,12,0.85)]"
       />
-
-      {/* Adipose Fin for Salmonids (Trout, Grayling, Taimen, Arctic Char) */}
-      {species.hasAdiposeFin && (
-        <path
-          d="M 68 45 C 74 34, 86 35, 88 45 Z"
-          fill={species.backColor}
-          stroke="#131916"
-          strokeWidth="1.2"
-        />
-      )}
-
-      {/* Anal & Pelvic Fins */}
-      <path
-        d={
-          species.bodyShape === 'catfish'
-            ? 'M 42 68 C 82 94, 146 98, 182 84 Z'
-            : 'M 72 82 C 84 104, 108 104, 114 86 Z'
-        }
-        fill={species.finColor}
-        stroke="#131916"
-        strokeWidth="1.4"
-        opacity="0.88"
-      />
-      <path
-        d="M 142 86 C 152 108, 174 106, 178 88 Z"
-        fill={species.finColor}
-        stroke="#131916"
-        strokeWidth="1.4"
-        opacity="0.9"
-      />
-
-      {/* Main Fish Body */}
-      <path
-        d={bodyPathByShape[species.bodyShape]}
-        fill={`url(#${gradId})`}
-        stroke="#121714"
-        strokeWidth="1.8"
-      />
-
-      {/* Species-authentic Markings clipped inside body */}
-      <g clipPath={`url(#${clipId})`}>
-        {species.pattern === 'stripes' &&
-          [92, 114, 136, 158, 180, 200].map((x) => (
-            <path
-              key={x}
-              d={`M ${x} 16 C ${x - 4} 42, ${x + 5} 62, ${x - 2} 80`}
-              stroke="#1b2618"
-              strokeWidth="8"
-              strokeLinecap="round"
-              opacity="0.34"
-              fill="none"
-            />
-          ))}
-
-        {species.pattern === 'spots' &&
-          [
-            [86, 52], [104, 46], [116, 62], [130, 48], [144, 58],
-            [158, 45], [170, 60], [184, 48], [198, 56], [124, 70], [152, 68],
-          ].map(([cx, cy], idx) => (
-            <circle
-              key={idx}
-              cx={cx}
-              cy={cy}
-              r={idx % 3 === 0 ? 3.2 : 2.3}
-              fill={species.id === 'arctic_char' ? '#f6d2b0' : species.id === 'pike' ? '#d8e0a8' : '#251e1b'}
-              opacity={species.id === 'pike' ? 0.55 : 0.65}
-            />
-          ))}
-
-        {species.pattern === 'marbled' &&
-          [74, 108, 142, 174, 206].map((x, idx) => (
-            <ellipse
-              key={x}
-              cx={x}
-              cy={50 + (idx % 2) * 18}
-              rx={16}
-              ry={10}
-              fill="#1b1f16"
-              opacity="0.28"
-            />
-          ))}
-
-        {species.pattern === 'plates' &&
-          [72, 92, 112, 132, 152, 172, 192, 210].map((x) => (
-            <g key={x}>
-              <polygon points={`${x},41 ${x + 6},45 ${x},49 ${x - 6},45`} fill="#c9ccc0" opacity="0.72" />
-              <polygon points={`${x},59 ${x + 6},63 ${x},67 ${x - 6},63`} fill="#d5d8cc" opacity="0.65" />
-            </g>
-          ))}
-
-        {species.pattern === 'scales' && (
-          <path
-            d="M 75 44 Q 145 36 210 46 M 70 58 Q 145 50 212 60 M 78 72 Q 145 66 208 74"
-            stroke="#ffffff"
-            strokeWidth="1.2"
-            strokeDasharray="4 6"
-            opacity="0.24"
-            fill="none"
-          />
-        )}
-
-        {/* Lateral line */}
-        <path
-          d="M 46 62 Q 136 56 210 59"
-          stroke="#ffffff"
-          strokeWidth="1.1"
-          opacity="0.34"
-          fill="none"
-        />
-
-        {/* Subtle dorsal specular highlight */}
-        <path
-          d="M 62 42 Q 150 26 232 45"
-          stroke="#ffffff"
-          strokeWidth="3"
-          opacity="0.14"
-          fill="none"
-        />
-      </g>
-
-      {/* Gill Cover (Operculum) */}
-      <path
-        d={`M ${eyeX - 18} 42 C ${eyeX - 28} 56, ${eyeX - 26} 72, ${eyeX - 14} 82`}
-        stroke="#1a211d"
-        strokeWidth="2"
-        fill="none"
-        opacity="0.7"
-      />
-
-      {/* Pectoral Fin */}
-      <path
-        d={`M ${eyeX - 22} 72 C ${eyeX - 42} 84, ${eyeX - 44} 96, ${eyeX - 20} 88 Z`}
-        fill={species.finColor}
-        stroke="#131916"
-        strokeWidth="1.3"
-        opacity="0.88"
-      />
-
-      {/* Barbels / Whiskers for Catfish, Carp, Tench, Burbot, Sturgeon */}
-      {species.hasBarbels && (
-        <g stroke="#2a2d24" strokeWidth={species.id === 'catfish' ? '2.2' : '1.4'} fill="none">
-          <path
-            d={
-              species.id === 'catfish'
-                ? 'M 256 64 C 272 78, 276 96, 266 112'
-                : 'M 248 68 C 254 76, 256 82, 250 86'
-            }
-          />
-          <path
-            d={
-              species.id === 'catfish'
-                ? 'M 252 68 C 262 82, 260 94, 248 102'
-                : 'M 242 70 C 246 78, 245 83, 240 86'
-            }
-          />
-        </g>
-      )}
-
-      {/* Mouth line */}
-      <path
-        d={`M ${eyeX + 18} 64 Q ${eyeX + 8} 68 ${eyeX + 2} 66`}
-        stroke="#161b18"
-        strokeWidth="1.8"
-        fill="none"
-      />
-
-      {/* Realistic Eye */}
-      <circle
-        cx={eyeX}
-        cy={eyeY}
-        r="5.6"
-        fill={species.id === 'roach' ? '#d9582e' : '#e5d58c'}
-        stroke="#121714"
-        strokeWidth="1.3"
-      />
-      <circle cx={eyeX + 0.8} cy={eyeY} r="3.1" fill="#0d1110" />
-      <circle cx={eyeX + 1.8} cy={eyeY - 1.4} r="1.2" fill="#ffffff" />
-    </svg>
+    </div>
   );
 }

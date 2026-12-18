@@ -12,6 +12,7 @@
   #root {
     width: 100%;
     height: 100%;
+    height: 100dvh;
     margin: 0;
     padding: 0;
     overflow: hidden;
@@ -20,6 +21,128 @@
     color: #edf2ec;
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
+  }
+}
+
+.hud-safe-inset {
+  padding-top: max(8px, env(safe-area-inset-top));
+  padding-right: max(10px, env(safe-area-inset-right));
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+  padding-left: max(10px, env(safe-area-inset-left));
+}
+
+@media (min-width: 640px) and (min-height: 541px) {
+  .hud-safe-inset {
+    padding-top: max(16px, env(safe-area-inset-top));
+    padding-right: max(16px, env(safe-area-inset-right));
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
+    padding-left: max(16px, env(safe-area-inset-left));
+  }
+}
+
+/* Mobile landscape optimization (short viewport height <= 540px even when width >= 640px) */
+@media (max-height: 540px) {
+  .hud-safe-inset {
+    padding-top: max(6px, env(safe-area-inset-top)) !important;
+    padding-right: max(8px, env(safe-area-inset-right)) !important;
+    padding-bottom: max(6px, env(safe-area-inset-bottom)) !important;
+    padding-left: max(8px, env(safe-area-inset-left)) !important;
+  }
+  .hud-compact-hide-label {
+    display: none !important;
+  }
+  .hud-compact-topcard {
+    padding: 4px 10px !important;
+    max-width: 52vw !important;
+  }
+  .hud-compact-dpad,
+  .hud-compact-joystick {
+    width: 86px !important;
+    height: 86px !important;
+  }
+  .hud-compact-knob {
+    width: 34px !important;
+    height: 34px !important;
+  }
+  .hud-compact-action-row {
+    flex-direction: row !important;
+    align-items: flex-end !important;
+    gap: 6px !important;
+  }
+  .hud-compact-action-cluster {
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 6px !important;
+  }
+  .hud-compact-action-btn {
+    height: 38px !important;
+    min-width: 98px !important;
+    padding-left: 10px !important;
+    padding-right: 10px !important;
+    font-size: 0.82rem !important;
+    border-radius: 0.75rem !important;
+  }
+  .hud-compact-utility-btn {
+    height: 34px !important;
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+  .hud-compact-utility-icon {
+    width: 34px !important;
+    height: 34px !important;
+  }
+  .hud-compact-drive-btn {
+    width: 46px !important;
+    height: 46px !important;
+    font-size: 0.72rem !important;
+    border-radius: 0.75rem !important;
+  }
+  .hud-compact-drive-gas {
+    width: 54px !important;
+    height: 54px !important;
+    font-size: 0.82rem !important;
+    border-radius: 0.85rem !important;
+  }
+  .hud-compact-speedo {
+    padding: 4px 8px !important;
+    min-width: 52px !important;
+    border-radius: 0.75rem !important;
+  }
+  .hud-compact-fight {
+    padding: 7px 12px !important;
+    width: min(300px, 48vw) !important;
+  }
+  .hud-compact-navstrip {
+    padding: 3px 6px !important;
+  }
+}
+
+@media (max-height: 410px) {
+  .hud-compact-dpad,
+  .hud-compact-joystick {
+    width: 74px !important;
+    height: 74px !important;
+  }
+  .hud-compact-knob {
+    width: 30px !important;
+    height: 30px !important;
+  }
+  .hud-compact-action-btn {
+    height: 36px !important;
+    min-width: 88px !important;
+    padding-left: 9px !important;
+    padding-right: 9px !important;
+    font-size: 0.78rem !important;
+  }
+  .hud-compact-drive-btn {
+    width: 42px !important;
+    height: 42px !important;
+    font-size: 0.68rem !important;
+  }
+  .hud-compact-drive-gas {
+    width: 50px !important;
+    height: 48px !important;
+    font-size: 0.76rem !important;
   }
 }
 

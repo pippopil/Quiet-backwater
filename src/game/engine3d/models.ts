@@ -38,6 +38,7 @@ export interface AnglerRig {
     turnRate?: number,
     strafeSpeed?: number,
     landingNetDip?: number,
+    rodEquipped?: boolean,
   ) => void;
 }
 
@@ -800,6 +801,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     turnRate = 0,
     strafeSpeed = 0,
     landingNetDip = 0,
+    rodEquipped = true,
   ) => {
     // Smooth biomechanical gait blend (no abrupt start/stop snaps)
     const speedNorm = phase === 'idle' ? THREE.MathUtils.clamp(walkSpeed / 3.9, 0, 1) : 0;
@@ -834,8 +836,8 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     let targetTorsoRoll =
       THREE.MathUtils.clamp(-turnRate * 0.055 - strafeSpeed * 0.024, -0.14, 0.14) -
       s * 0.035 * gaitBlend;
-    let targetRightArmX = -0.18 - s * 0.18 * gaitBlend;
-    let targetLeftArmX = -0.15 + s * 0.34 * gaitBlend;
+    let targetRightArmX = rodEquipped ? -0.18 - s * 0.18 * gaitBlend : 0.06 + s * 0.36 * gaitBlend;
+    let targetLeftArmX = rodEquipped ? -0.15 + s * 0.34 * gaitBlend : 0.06 - s * 0.36 * gaitBlend;
 
     if (phase === 'charging') {
       targetTorsoPitch = -0.13 - castPower * 0.2;
@@ -1764,9 +1766,18 @@ export function createMooredRowboat(
     boat.add(bench);
   });
 
-  // Painted gunwale rub-rail trim + metal oarlocks + pair of weathered wooden oars resting inside
+  // Slatted wooden floorboards («слани») along the bilge bottom
+  for (let i = -2; i <= 2; i++) {
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.025, 2.45), hullWoodMat);
+    slat.position.set(i * 0.145, 0.06, -0.08);
+    slat.receiveShadow = true;
+    boat.add(slat);
+  }
+
+  // Painted gunwale rub-rail trim + brass oarlocks + pair of weathered wooden oars resting inside
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xb69148, roughness: 0.3, metalness: 0.85 });
   [-1, 1].forEach((side) => {
-    const oarlock = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.008, 6, 10, Math.PI * 1.4), ironMat);
+    const oarlock = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.008, 6, 10, Math.PI * 1.4), brassMat);
     oarlock.rotation.z = Math.PI * 0.8;
     oarlock.position.set(side * 0.72, 0.54, 0.12);
     boat.add(oarlock);
@@ -1782,6 +1793,45 @@ export function createMooredRowboat(
     oar.add(shaft, blade);
     boat.add(oar);
   });
+
+  // Compact Russian 2-stroke outboard motor («Ветерок») clamped to stern transom
+  const motor = new THREE.Group();
+  motor.position.set(0, 0.45, -hullLen * 0.5 - 0.04);
+  const motorPaintMat = new THREE.MeshPhysicalMaterial({
+    color: 0x2c566b,
+    roughness: 0.32,
+    metalness: 0.42,
+    clearcoat: 0.8,
+  });
+  const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.16), ironMat);
+  clamp.position.set(0, -0.02, 0.02);
+  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.58, 0.13), ironMat);
+  leg.position.set(0, -0.28, -0.08);
+  const cavPlate = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.018, 0.24), ironMat);
+  cavPlate.position.set(0, -0.45, -0.1);
+  const gearPod = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.16, 4, 8), ironMat);
+  gearPod.rotation.x = Math.PI / 2;
+  gearPod.position.set(0, -0.54, -0.09);
+  const cowl = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.18, 6, 12), motorPaintMat);
+  cowl.rotation.x = Math.PI / 2;
+  cowl.scale.set(0.95, 1.0, 1.15);
+  cowl.position.set(0, 0.2, -0.08);
+  const cowlCap = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.08, 12), ironMat);
+  cowlCap.position.set(0, 0.34, -0.08);
+  const tillerArm = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, 0.48, 8), ironMat);
+  tillerArm.rotation.x = Math.PI / 2 - 0.35;
+  tillerArm.position.set(-0.08, 0.24, 0.2);
+  // 3-blade propeller behind gear pod
+  for (let b = 0; b < 3; b++) {
+    const ba = (b / 3) * Math.PI * 2;
+    const propBlade = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.12, 0.012), brassMat);
+    propBlade.position.set(Math.cos(ba) * 0.055, -0.54 + Math.sin(ba) * 0.055, -0.2);
+    propBlade.rotation.z = ba - Math.PI / 2;
+    propBlade.rotation.y = 0.35;
+    motor.add(propBlade);
+  }
+  motor.add(clamp, leg, cavPlate, gearPod, cowl, cowlCap, tillerArm);
+  boat.add(motor);
 
   // Mooring iron bow ring
   const bowRing = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.009, 6, 12), ironMat);

@@ -40,6 +40,14 @@ export interface TextureBundle {
   fabricMap: THREE.Texture;
   fabricNormal: THREE.CanvasTexture;
   galvanizedMap: THREE.CanvasTexture;
+  tireTreadMap: THREE.CanvasTexture;
+  tireTreadNormal: THREE.CanvasTexture;
+  vehicleGrilleMap: THREE.CanvasTexture;
+  vehicleGrilleNormal: THREE.CanvasTexture;
+  headlightLensMap: THREE.CanvasTexture;
+  taillightLensMap: THREE.CanvasTexture;
+  licensePlateMap: THREE.CanvasTexture;
+  dashboardClusterMap: THREE.CanvasTexture;
   contactShadowMap: THREE.CanvasTexture;
   glowOrbMap: THREE.CanvasTexture;
   mistPuffMap: THREE.CanvasTexture;
@@ -250,6 +258,347 @@ function makeGalvanizedMetalTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/**
+ * Generates realistic vulcanized rubber tire tread texture + baked Sobel normal map
+ * (circumferential rain grooves, shoulder lugs, and fine rubber grain).
+ */
+function makeTireTreadTextures(): { map: THREE.CanvasTexture; normal: THREE.CanvasTexture } {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = createSeededRand(8801);
+
+  ctx.fillStyle = '#151718';
+  ctx.fillRect(0, 0, size, size);
+
+  // Micro rubber grain
+  for (let i = 0; i < 1800; i++) {
+    const v = 18 + Math.floor(rand() * 20);
+    ctx.fillStyle = `rgb(${v},${v + 1},${v + 2})`;
+    ctx.fillRect(rand() * size, rand() * size, 2, 2);
+  }
+
+  // Deep circumferential water channels (Y = cylinder axis, X = circumference)
+  ctx.fillStyle = '#090a0b';
+  [54, 108, 148, 202].forEach((gy) => {
+    ctx.fillRect(0, gy - 4, size, 8);
+  });
+
+  // Angled shoulder tread blocks + herringbone center ribs
+  const step = 32;
+  for (let x = 0; x < size; x += step) {
+    // Outer left & right shoulder lugs
+    ctx.fillStyle = '#242729';
+    ctx.fillRect(x + 3, 6, step - 7, 42);
+    ctx.fillRect(x + 3, size - 48, step - 7, 42);
+    ctx.fillStyle = '#0a0b0c';
+    ctx.fillRect(x + step - 4, 0, 5, 52);
+    ctx.fillRect(x + step - 4, size - 52, 5, 52);
+
+    // Center angled sipes
+    ctx.strokeStyle = '#08090a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(x + 2, 60);
+    ctx.lineTo(x + 16, 104);
+    ctx.moveTo(x + 16, 152);
+    ctx.lineTo(x + 2, 196);
+    ctx.stroke();
+
+    ctx.fillStyle = '#212426';
+    ctx.fillRect(x + 4, 116, step - 9, 24);
+  }
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(4, 1);
+
+  const normCanvas = document.createElement('canvas');
+  normCanvas.width = size;
+  normCanvas.height = size;
+  const normal = new THREE.CanvasTexture(normCanvas);
+  normal.wrapS = THREE.RepeatWrapping;
+  normal.wrapT = THREE.RepeatWrapping;
+  normal.repeat.set(4, 1);
+  bakeNormalMapFromImage(canvas, normCanvas, 3.8, normal);
+
+  return { map, normal };
+}
+
+/**
+ * Generates dark perforated honeycomb / slatted automotive radiator grille map + Sobel normal map.
+ */
+function makeVehicleGrilleTextures(): { map: THREE.CanvasTexture; normal: THREE.CanvasTexture } {
+  const w = 256;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#0b0d0e';
+  ctx.fillRect(0, 0, w, h);
+
+  // Horizontal brushed metallic ribs + vertical mesh backing
+  for (let x = 0; x < w; x += 12) {
+    ctx.fillStyle = '#262b2e';
+    ctx.fillRect(x, 0, 3, h);
+  }
+  for (let y = 6; y < h; y += 16) {
+    const grad = ctx.createLinearGradient(0, y, 0, y + 6);
+    grad.addColorStop(0, '#4f565b');
+    grad.addColorStop(0.5, '#2b3033');
+    grad.addColorStop(1, '#121517');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, y, w, 6);
+  }
+
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+
+  const normCanvas = document.createElement('canvas');
+  normCanvas.width = w;
+  normCanvas.height = h;
+  const normal = new THREE.CanvasTexture(normCanvas);
+  normal.wrapS = THREE.RepeatWrapping;
+  normal.wrapT = THREE.RepeatWrapping;
+  bakeNormalMapFromImage(canvas, normCanvas, 3.4, normal);
+
+  return { map, normal };
+}
+
+/**
+ * Generates realistic fluted glass & parabolic chrome reflector texture for automotive headlights.
+ */
+function makeHeadlightLensTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  const rad = ctx.createRadialGradient(128, 128, 12, 128, 128, 126);
+  rad.addColorStop(0, '#fffef2');
+  rad.addColorStop(0.28, '#f0f2ea');
+  rad.addColorStop(0.68, '#b8c3ca');
+  rad.addColorStop(0.92, '#7d8890');
+  rad.addColorStop(1, '#32383d');
+  ctx.fillStyle = rad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Concentric fresnel rings
+  ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+  ctx.lineWidth = 2;
+  for (let r = 24; r <= 112; r += 18) {
+    ctx.beginPath();
+    ctx.arc(128, 128, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Vertical glass lens fluting ribs
+  for (let x = 8; x < size; x += 12) {
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.fillRect(x, 0, 3, size);
+    ctx.fillStyle = 'rgba(30,40,48,0.16)';
+    ctx.fillRect(x + 4, 0, 2, size);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Generates segmented multi-chamber taillight lens (ruby brake/tail, amber turn, white reverse).
+ */
+function makeTaillightLensTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#141517';
+  ctx.fillRect(0, 0, w, h);
+
+  // Upper ruby-red tail/brake chamber
+  const redGrad = ctx.createLinearGradient(0, 6, 0, 68);
+  redGrad.addColorStop(0, '#c81d18');
+  redGrad.addColorStop(0.5, '#ef3428');
+  redGrad.addColorStop(1, '#8c110e');
+  ctx.fillStyle = redGrad;
+  ctx.fillRect(6, 6, w - 12, 60);
+
+  // Lower-left amber turn signal chamber
+  const ambGrad = ctx.createLinearGradient(0, 72, 0, 122);
+  ambGrad.addColorStop(0, '#f2991b');
+  ambGrad.addColorStop(1, '#b86209');
+  ctx.fillStyle = ambGrad;
+  ctx.fillRect(6, 72, 118, 50);
+
+  // Lower-right white reverse lamp chamber
+  ctx.fillStyle = '#dde4e8';
+  ctx.fillRect(130, 72, 120, 50);
+
+  // Prismatic micro-grid lines
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5;
+  for (let x = 12; x < w - 6; x += 12) {
+    ctx.beginPath();
+    ctx.moveTo(x, 6);
+    ctx.lineTo(x, h - 6);
+    ctx.stroke();
+  }
+  for (let y = 16; y < h - 6; y += 14) {
+    ctx.beginPath();
+    ctx.moveTo(6, y);
+    ctx.lineTo(w - 6, y);
+    ctx.stroke();
+  }
+
+  // Crisp black chamber divider
+  ctx.fillStyle = '#141517';
+  ctx.fillRect(0, 66, w, 6);
+  ctx.fillRect(124, 66, 6, 62);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Generates authentic Russian license plate («Р 418 КТ | 76 RUS»).
+ */
+function makeLicensePlateTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#eff2f4';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = '#181b1d';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(3, 3, w - 6, h - 6);
+
+  // Divider before region code
+  ctx.fillStyle = '#181b1d';
+  ctx.fillRect(188, 3, 3, h - 6);
+
+  // Registration alphanumeric
+  ctx.font = 'bold 36px monospace';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#15181a';
+  ctx.fillText('Р418КТ', 96, 35);
+
+  // Region code 76 + RUS + miniature flag
+  ctx.font = 'bold 24px monospace';
+  ctx.fillText('76', 220, 22);
+  ctx.font = 'bold 11px sans-serif';
+  ctx.fillText('RUS', 210, 48);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(228, 41, 16, 4);
+  ctx.fillStyle = '#1f5cc9';
+  ctx.fillRect(228, 45, 16, 4);
+  ctx.fillStyle = '#d12a24';
+  ctx.fillRect(228, 49, 16, 4);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Generates detailed automotive instrument cluster & center fascia texture for cockpit view.
+ */
+function makeDashboardClusterTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 160;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  // Dark textured matte vinyl base
+  ctx.fillStyle = '#171a1c';
+  ctx.fillRect(0, 0, w, h);
+
+  const drawDial = (cx: number, cy: number, r: number, label: string, needleAngle: number, redline = false) => {
+    ctx.fillStyle = '#0c0e10';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#606870';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Tick marks around arc
+    for (let i = 0; i <= 10; i++) {
+      const a = Math.PI * 0.78 + (i / 10) * Math.PI * 1.44;
+      const isRed = redline && i >= 8;
+      ctx.strokeStyle = isRed ? '#e64234' : '#d8e0e6';
+      ctx.lineWidth = i % 2 === 0 ? 2.5 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * (r - 12), cy + Math.sin(a) * (r - 12));
+      ctx.lineTo(cx + Math.cos(a) * (r - 5), cy + Math.sin(a) * (r - 5));
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#9aa6b0';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, cx, cy + r * 0.56);
+
+    // Orange dial needle
+    ctx.strokeStyle = '#f26a2e';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(needleAngle) * (r - 10), cy + Math.sin(needleAngle) * (r - 10));
+    ctx.stroke();
+    ctx.fillStyle = '#2c3135';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  // Left: Tachometer, Center-left: Fuel & Temp, Right: Speedometer (in driver's RHD/LHD view)
+  drawDial(108, 80, 56, 'ОБ/МИН', Math.PI * 1.05, true);
+  drawDial(236, 80, 56, 'КМ/Ч', Math.PI * 0.88, false);
+  drawDial(322, 54, 24, 'Т°', Math.PI * 1.45, false);
+  drawDial(322, 108, 24, 'БЕНЗ', Math.PI * 1.65, false);
+
+  // Center air vents + radio display
+  ctx.fillStyle = '#0e1012';
+  ctx.fillRect(368, 22, 120, 42);
+  ctx.fillStyle = '#252a2e';
+  for (let y = 28; y <= 56; y += 7) {
+    ctx.fillRect(374, y, 50, 3);
+    ctx.fillRect(432, y, 50, 3);
+  }
+  ctx.fillStyle = '#12221c';
+  ctx.fillRect(376, 82, 104, 34);
+  ctx.fillStyle = '#62d18f';
+  ctx.font = 'bold 13px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('FM 102.4', 428, 104);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -1157,6 +1506,26 @@ export function createTextureBundle(renderer: THREE.WebGLRenderer): TextureBundl
   const galvanizedMap = makeGalvanizedMetalTexture();
   galvanizedMap.anisotropy = maxAniso;
 
+  const { map: tireTreadMap, normal: tireTreadNormal } = makeTireTreadTextures();
+  tireTreadMap.anisotropy = maxAniso;
+  tireTreadNormal.anisotropy = maxAniso;
+
+  const { map: vehicleGrilleMap, normal: vehicleGrilleNormal } = makeVehicleGrilleTextures();
+  vehicleGrilleMap.anisotropy = maxAniso;
+  vehicleGrilleNormal.anisotropy = maxAniso;
+
+  const headlightLensMap = makeHeadlightLensTexture();
+  headlightLensMap.anisotropy = maxAniso;
+
+  const taillightLensMap = makeTaillightLensTexture();
+  taillightLensMap.anisotropy = maxAniso;
+
+  const licensePlateMap = makeLicensePlateTexture();
+  licensePlateMap.anisotropy = maxAniso;
+
+  const dashboardClusterMap = makeDashboardClusterTexture();
+  dashboardClusterMap.anisotropy = maxAniso;
+
   const contactShadowMap = makeContactShadowTexture();
   const glowOrbMap = makeGlowOrbTexture();
   const mistPuffMap = makeMistPuffTexture();
@@ -1221,6 +1590,14 @@ export function createTextureBundle(renderer: THREE.WebGLRenderer): TextureBundl
     fabricMap,
     fabricNormal: fabricNormHolder.tex,
     galvanizedMap,
+    tireTreadMap,
+    tireTreadNormal,
+    vehicleGrilleMap,
+    vehicleGrilleNormal,
+    headlightLensMap,
+    taillightLensMap,
+    licensePlateMap,
+    dashboardClusterMap,
     contactShadowMap,
     glowOrbMap,
     mistPuffMap,
@@ -1253,6 +1630,14 @@ export function createTextureBundle(renderer: THREE.WebGLRenderer): TextureBundl
       fabricMap.dispose();
       fabricNormHolder.tex.dispose();
       galvanizedMap.dispose();
+      tireTreadMap.dispose();
+      tireTreadNormal.dispose();
+      vehicleGrilleMap.dispose();
+      vehicleGrilleNormal.dispose();
+      headlightLensMap.dispose();
+      taillightLensMap.dispose();
+      licensePlateMap.dispose();
+      dashboardClusterMap.dispose();
       contactShadowMap.dispose();
       glowOrbMap.dispose();
       mistPuffMap.dispose();

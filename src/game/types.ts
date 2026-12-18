@@ -7,7 +7,7 @@ export type VehicleClass = 'sedan' | 'offroad' | 'swamp_buggy' | 'hovercraft';
 export type TerrainType = 'asphalt' | 'dirt' | 'mud' | 'swamp' | 'ice_water';
 
 export type CameraMode = 'first_person' | 'third_person';
-export type SceneMode = 'fishing' | 'driving';
+export type SceneMode = 'home' | 'fishing' | 'driving';
 export type AppShellState = 'title' | 'playing' | 'paused';
 
 export type FishingPhase =

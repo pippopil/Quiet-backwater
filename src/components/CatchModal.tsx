@@ -26,9 +26,9 @@ export function CatchModal({ caught, keepnetStatus, onKeep, onRelease }: CatchMo
   const fillPct = Math.round(Math.max(keepnetStatus.weightRatio, keepnetStatus.countRatio) * 100);
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/65">
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/65">
       <div
-        className={`hud-panel-warm rounded-2xl max-w-md w-full p-5 sm:p-6 text-[#edf3ee] ${
+        className={`hud-panel-warm rounded-2xl max-w-md w-full max-h-[calc(100dvh-24px)] overflow-y-auto custom-scroll p-4 sm:p-6 text-[#edf3ee] ${
           isRare ? 'ring-2 ring-[#f0c05a]/80' : ''
         }`}
       >

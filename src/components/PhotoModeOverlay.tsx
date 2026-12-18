@@ -36,7 +36,7 @@ export function PhotoModeOverlay({
   return (
     <div
       data-testid="photo-mode-overlay"
-      className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between p-3 sm:p-4"
+      className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between hud-safe-inset overflow-hidden"
     >
       {/* Subtle Top Corner Label + Exit Button (Unobstructed Center Viewport) */}
       <div className="flex items-start justify-between gap-2">

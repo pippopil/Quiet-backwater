@@ -24,8 +24,8 @@ export function PauseModal({
   onResetSave,
 }: PauseModalProps) {
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-black/65">
-      <div className="hud-panel-warm rounded-2xl max-w-md w-full p-6 text-[#edf3ee]">
+    <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/65">
+      <div className="hud-panel-warm rounded-2xl max-w-md w-full max-h-[calc(100dvh-24px)] overflow-y-auto custom-scroll p-5 sm:p-6 text-[#edf3ee]">
         <h2 className="font-display text-2xl font-bold tracking-wide text-[#f7faf7] mb-1">
           Пауза
         </h2>

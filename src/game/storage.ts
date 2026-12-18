@@ -92,7 +92,13 @@ export function loadSaveState(): PlayerSaveState {
       keepnet: Array.isArray(parsed.keepnet) ? parsed.keepnet : [],
       artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : [],
       foundArtifactIds: Array.isArray(parsed.foundArtifactIds) ? parsed.foundArtifactIds : [],
-      groundbaitBatches: Array.isArray(parsed.groundbaitBatches) ? parsed.groundbaitBatches : [],
+      groundbaitBatches:
+        Array.isArray(parsed.groundbaitBatches) &&
+        (parsed.groundbaitBatches.length > 0 ||
+          (parsed.totalFishCaught ?? 0) > 0 ||
+          Boolean(parsed.activeGroundbait))
+          ? parsed.groundbaitBatches
+          : initial.groundbaitBatches,
       unlockedWaterIds:
         Array.isArray(parsed.unlockedWaterIds) && parsed.unlockedWaterIds.length > 0
           ? parsed.unlockedWaterIds
