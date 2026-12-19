@@ -1,13 +1,17 @@
-import { Home, Play, RotateCcw } from 'lucide-react';
+import { Home, Play, RotateCcw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { SEASONS, SEASON_LABELS, TIMES_OF_DAY, TIME_LABELS } from '../game/fishingEngine';
-import type { Season, TimeOfDay, WeatherState } from '../game/types';
+import type { GraphicsQuality, Season, TimeOfDay, WeatherState } from '../game/types';
 
 interface PauseModalProps {
   weather: WeatherState;
   hardcoreMode: boolean;
   touchSensitivity: number;
+  muted: boolean;
+  graphicsQuality: GraphicsQuality;
   onChangeTouchSensitivity: (val: number) => void;
   onToggleHardcore: () => void;
+  onToggleMute: () => void;
+  onChangeGraphicsQuality: (q: GraphicsQuality) => void;
   onResume: () => void;
   onChangeSeason: (season: Season) => void;
   onChangeTime: (time: TimeOfDay) => void;
@@ -19,8 +23,12 @@ export function PauseModal({
   weather,
   hardcoreMode,
   touchSensitivity,
+  muted,
+  graphicsQuality,
   onChangeTouchSensitivity,
   onToggleHardcore,
+  onToggleMute,
+  onChangeGraphicsQuality,
   onResume,
   onChangeSeason,
   onChangeTime,
@@ -32,56 +40,43 @@ export function PauseModal({
     <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/65">
       <div className="hud-panel-warm rounded-2xl max-w-md w-full max-h-[calc(100dvh-24px)] overflow-y-auto custom-scroll p-5 sm:p-6 text-[#edf3ee]">
         <h2 className="font-display text-2xl font-bold tracking-wide text-[#f7faf7] mb-1">
-          Пауза
+          Пауза и настройки
         </h2>
-        <p className="text-xs text-[#a5b9a8] mb-5">
+        <p className="text-xs text-[#a5b9a8] mb-4">
           День {weather.dayNumber} · Давление {weather.pressureMmHg} мм рт. ст.
         </p>
 
-        {/* Season & Time of Day Selector */}
-        <div className="space-y-4 mb-6">
-          <div>
-            <div className="text-xs font-semibold text-[#c5d6c8] mb-2">Время года</div>
-            <div className="grid grid-cols-4 gap-1.5">
-              {SEASONS.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => onChangeSeason(s)}
-                  className={`py-2 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                    weather.season === s
-                      ? 'bg-[#d49a38] text-[#111914]'
-                      : 'bg-[#121e19] text-[#bfd1c2] hover:bg-[#1b2c25]'
-                  }`}
-                >
-                  {SEASON_LABELS[s]}
-                </button>
-              ))}
-            </div>
+        {/* Dedicated Settings Section */}
+        <div
+          data-testid="pause-settings-section"
+          className="space-y-4 mb-5 p-3.5 rounded-xl bg-[#0e1914]/90 border border-white/10"
+        >
+          <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#e8bc5c]">
+            <Settings className="w-3.5 h-3.5" />
+            <span>Настройки</span>
           </div>
 
-          <div>
-            <div className="text-xs font-semibold text-[#c5d6c8] mb-2">Время суток</div>
-            <div className="grid grid-cols-4 gap-1.5">
-              {TIMES_OF_DAY.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => onChangeTime(t)}
-                  className={`py-2 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
-                    weather.timeOfDay === t
-                      ? 'bg-[#d49a38] text-[#111914]'
-                      : 'bg-[#121e19] text-[#bfd1c2] hover:bg-[#1b2c25]'
-                  }`}
-                >
-                  {TIME_LABELS[t]}
-                </button>
-              ))}
-            </div>
+          {/* Sound Toggle */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#c5d6c8]">Звук и эффекты</span>
+            <button
+              type="button"
+              data-testid="pause-sound-toggle"
+              onClick={onToggleMute}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                !muted
+                  ? 'bg-[#2a6b4e] text-white'
+                  : 'bg-[#2b1e1c] text-[#f0a595] border border-[#f0a595]/30'
+              }`}
+            >
+              {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+              <span>{muted ? 'Выключен' : 'Включён'}</span>
+            </button>
           </div>
 
+          {/* Fishing Mode */}
           <div>
-            <div className="text-xs font-semibold text-[#c5d6c8] mb-2">Режим ловли</div>
+            <div className="text-xs font-semibold text-[#c5d6c8] mb-1.5">Режим ловли</div>
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -114,13 +109,14 @@ export function PauseModal({
             </div>
             <p className="text-[11px] text-[#9bb1a0] mt-1.5 leading-snug">
               {hardcoreMode
-                ? 'Кнопка «Подсечь» и подсказки отключены. Следите за движениями поплавка, а на спиннинге реагируйте на вибрацию при подмотке (подсечка: касание экрана или повторная подмотка). +25% XP и +15% к цене улова.'
-                : 'Стандартный режим с отдельной кнопкой «Подсечь» и звуковым колокольчиком при поклёвке.'}
+                ? 'Кнопка «Подсечь» скрыта. Следите за поплавком или вибрацией при подмотке (+25% XP, +15% цена).'
+                : 'Стандартный режим с кнопкой «Подсечь» и колокольчиком при поклёвке.'}
             </p>
           </div>
 
+          {/* Touch Sensitivity */}
           <div>
-            <div className="flex items-center justify-between text-xs font-semibold text-[#c5d6c8] mb-1.5">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#c5d6c8] mb-1">
               <label htmlFor="pause-sens-slider">Чувствительность сенсора</label>
               <span className="font-mono-num text-[#e8bc5c]">{sensPct}%</span>
             </div>
@@ -138,7 +134,7 @@ export function PauseModal({
             <div className="grid grid-cols-3 gap-1.5 mt-1.5">
               {[
                 { label: 'Плавно 45%', val: 0.45 },
-                { label: 'Комфорт 65%', val: 0.65 },
+                { label: 'Норма 65%', val: 0.65 },
                 { label: 'Быстро 100%', val: 1.0 },
               ].map((preset) => (
                 <button
@@ -152,6 +148,86 @@ export function PauseModal({
                   }`}
                 >
                   {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Graphics / Thermal Eco Mode */}
+          <div>
+            <div className="text-xs font-semibold text-[#c5d6c8] mb-1.5">
+              Графика и охлаждение телефона
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'eco', label: 'Эко' },
+                  { id: 'balanced', label: 'Средняя' },
+                  { id: 'high', label: 'Высокая' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`pause-graphics-${opt.id}`}
+                  onClick={() => onChangeGraphicsQuality(opt.id)}
+                  className={`py-2 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                    graphicsQuality === opt.id
+                      ? 'bg-[#d49a38] text-[#111914]'
+                      : 'bg-[#121e19] text-[#bfd1c2] hover:bg-[#1b2c25]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-[#9bb1a0] mt-1 leading-snug">
+              {graphicsQuality === 'eco'
+                ? 'Щадящий режим 30 FPS без тяжёлой постобработки — телефон почти не греется и дольше держит заряд.'
+                : graphicsQuality === 'balanced'
+                  ? 'Баланс чёткости и нагрузки на батарею (45 FPS, тени 1024px).'
+                  : 'Максимальное качество сглаживания, свечения и теней (60 FPS).'}
+            </p>
+          </div>
+        </div>
+
+        {/* Season & Time of Day Selector */}
+        <div className="space-y-3 mb-5">
+          <div>
+            <div className="text-xs font-semibold text-[#c5d6c8] mb-1.5">Время года</div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {SEASONS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => onChangeSeason(s)}
+                  className={`py-2 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                    weather.season === s
+                      ? 'bg-[#d49a38] text-[#111914]'
+                      : 'bg-[#121e19] text-[#bfd1c2] hover:bg-[#1b2c25]'
+                  }`}
+                >
+                  {SEASON_LABELS[s]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold text-[#c5d6c8] mb-1.5">Время суток</div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {TIMES_OF_DAY.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => onChangeTime(t)}
+                  className={`py-2 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                    weather.timeOfDay === t
+                      ? 'bg-[#d49a38] text-[#111914]'
+                      : 'bg-[#121e19] text-[#bfd1c2] hover:bg-[#1b2c25]'
+                  }`}
+                >
+                  {TIME_LABELS[t]}
                 </button>
               ))}
             </div>

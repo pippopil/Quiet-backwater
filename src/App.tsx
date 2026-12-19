@@ -1,26 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArtifactAuctionModal } from './components/ArtifactAuctionModal';
 import { ArtifactModal } from './components/ArtifactModal';
 import { CatchModal } from './components/CatchModal';
 import { DrivingHud } from './components/DrivingHud';
+import { FishDiaryModal } from './components/FishDiaryModal';
 import { FishingHud, type TackleConfirmPayload } from './components/FishingHud';
 import { HomeHud } from './components/HomeHud';
 import { PauseModal } from './components/PauseModal';
 import { PhotoModeOverlay } from './components/PhotoModeOverlay';
+import { SpearfishingHud } from './components/SpearfishingHud';
 import { TitleScreen } from './components/TitleScreen';
 import { WorldHubModal, type HubTab } from './components/WorldHubModal';
 import { ARTIFACT_BY_ID } from './game/data/artifacts';
 import {
   BAIT_BY_ID,
+  BOAT_RENTAL_COST,
   INGREDIENT_BY_ID,
   KEEPNET_BY_ID,
   LANDING_NET_BY_ID,
   LINE_BY_ID,
   REEL_BY_ID,
   ROD_BY_ID,
+  SPEARFISHING_GEAR_PRICE,
   VEHICLE_BY_ID,
   WORK_JOBS,
 } from './game/data/catalog';
 import { WATER_BY_ID } from './game/data/waters';
+import { createDeliveryJobState } from './game/deliveryJobs';
 import {
   FishingWorld3D,
   timeOfDayToDefaultHour,
@@ -58,13 +64,21 @@ import {
 import {
   createLakeMigrationState,
   evaluateCastSpotActivity,
+  evaluateWaterZoneBite,
   registerCatchPressure,
   stepLakeMigration,
   type LakeMigrationState,
   type SpotActivityEvaluation,
+  type WaterZoneEvaluation,
 } from './game/fishMigration';
 import { haptics } from './game/haptics';
 import { soundEngine } from './game/soundEngine';
+import {
+  canAccessSpearfishing,
+  createSpearfishingCatch,
+  stepOxygenLevel,
+  type SpearfishingTargetSpec,
+} from './game/spearfishing';
 import {
   clearSaveState,
   createInitialSaveState,
@@ -77,8 +91,10 @@ import type {
   AppShellState,
   CaughtArtifact,
   CaughtFish,
+  DeliveryJobState,
   DrivingDestination,
   FishingPhase,
+  GraphicsQuality,
   PlayerSaveState,
   SceneMode,
   Season,
@@ -105,13 +121,24 @@ export default function App() {
     return 'home';
   });
   const [hubTab, setHubTab] = useState<HubTab | null>(null);
-  const [muted, setMuted] = useState(false);
+  const [diaryOpen, setDiaryOpen] = useState(false);
+  const [auctionArtifact, setAuctionArtifact] = useState<CaughtArtifact | null>(null);
+  const [muted, setMuted] = useState(() => Boolean(save.soundMuted));
   const [photoMode, setPhotoMode] = useState(false);
   const [photoFocusM, setPhotoFocusM] = useState(12);
   const [photoBlur, setPhotoBlur] = useState(35);
   const [homeNearCar, setHomeNearCar] = useState(false);
   const [homeNearBench, setHomeNearBench] = useState(false);
   const [rodEquipped, setRodEquipped] = useState(true);
+  const [inBoat, setInBoat] = useState(false);
+  const [boatAnchored, setBoatAnchored] = useState(false);
+
+  // Live spearfishing state
+  const [spearOxygen, setSpearOxygen] = useState(100);
+  const [spearDepthM, setSpearDepthM] = useState(1.8);
+  const [spearTargetName, setSpearTargetName] = useState<string | null>(null);
+  const [spearMsg, setSpearMsg] = useState<string | null>(null);
+  const [spearCaughtCount, setSpearCaughtCount] = useState(0);
 
   // Live fishing state
   const [phase, setPhase] = useState<FishingPhase>('idle');
@@ -126,12 +153,18 @@ export default function App() {
   const [pendingCatch, setPendingCatch] = useState<CaughtFish | null>(null);
   const [pendingArtifact, setPendingArtifact] = useState<CaughtArtifact | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [waterZone, setWaterZone] = useState<WaterZoneEvaluation>(() =>
+    evaluateWaterZoneBite(0, -14),
+  );
   const [spotActivity, setSpotActivity] = useState<SpotActivityEvaluation>({
     multiplier: 1.0,
     status: 'normal',
     label: 'Рыба перемещается по водоёму',
     nearestSchoolDistM: 12,
   });
+
+  // 2-step cargo delivery job state
+  const [deliveryJob, setDeliveryJob] = useState<DeliveryJobState | null>(null);
 
   // Driving state
   const [drivingDest, setDrivingDest] = useState<DrivingDestination | null>(null);
@@ -169,12 +202,16 @@ export default function App() {
   const lureDepthRef = useRef(lureDepthM);
   const spinningStyleRef = useRef(spinningStyle);
   const hubOpenRef = useRef(false);
+  const diaryOpenRef = useRef(false);
+  const auctionOpenRef = useRef(false);
   const photoModeRef = useRef(false);
   const pendingCatchRef = useRef<CaughtFish | null>(null);
   const pendingArtifactRef = useRef<CaughtArtifact | null>(null);
   const pendingArtifactPriceRef = useRef<number>(0);
   const drivingDestRef = useRef<DrivingDestination | null>(null);
+  const deliveryJobRef = useRef<DeliveryJobState | null>(null);
   const spotActivityRef = useRef<SpotActivityEvaluation>(spotActivity);
+  const waterZoneRef = useRef<WaterZoneEvaluation | undefined>(waterZone);
   const migrationRef = useRef<LakeMigrationState>(
     createLakeMigrationState(WATER_BY_ID[save.currentWaterId] ?? WATER_BY_ID['zarechye_pond']),
   );
@@ -183,6 +220,11 @@ export default function App() {
   const nettingInProgressRef = useRef(false);
   const nettingTimerRef = useRef<number | null>(null);
   const rodEquippedRef = useRef(rodEquipped);
+  const inBoatRef = useRef(inBoat);
+  const boatAnchoredRef = useRef(boatAnchored);
+  const spearLastTickMsRef = useRef(0);
+  const spearMsgTimerRef = useRef<number | null>(null);
+  const spearOxygenRef = useRef(100);
 
   // Input flags
   const primaryHeldRef = useRef(false);
@@ -206,14 +248,26 @@ export default function App() {
   lureDepthRef.current = lureDepthM;
   spinningStyleRef.current = spinningStyle;
   hubOpenRef.current = hubTab !== null;
+  diaryOpenRef.current = diaryOpen;
+  auctionOpenRef.current = auctionArtifact !== null;
   photoModeRef.current = photoMode;
   pendingCatchRef.current = pendingCatch;
   pendingArtifactRef.current = pendingArtifact;
   drivingDestRef.current = drivingDest;
+  deliveryJobRef.current = deliveryJob;
   spotActivityRef.current = spotActivity;
+  waterZoneRef.current = waterZone;
   rodEquippedRef.current = rodEquipped;
+  inBoatRef.current = inBoat;
+  boatAnchoredRef.current = boatAnchored;
+  spearOxygenRef.current = spearOxygen;
 
   const currentWater = WATER_BY_ID[save.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
+  const boatRented =
+    (save.boatRentalExpiresDay?.[currentWater.id] ?? -1) === save.weather.dayNumber ||
+    (save.rentedBoatWaterIds ?? []).includes(currentWater.id) &&
+      (save.boatRentalExpiresDay?.[currentWater.id] ?? -1) >= save.weather.dayNumber;
+  const graphicsQuality: GraphicsQuality = save.graphicsQuality ?? 'balanced';
 
   const showToast = useCallback((msg: string, durationMs = 2800) => {
     setStatusMessage(msg);
@@ -239,6 +293,9 @@ export default function App() {
     worldRef.current?.setWaterBody(currentWater);
     migrationRef.current = createLakeMigrationState(currentWater);
     activeGroundbaitPosRef.current = null;
+    setInBoat(false);
+    setBoatAnchored(false);
+    worldRef.current?.setBoatState(false, false);
     setSpotActivity({
       multiplier: 1.0,
       status: 'normal',
@@ -275,10 +332,53 @@ export default function App() {
     worldRef.current?.setTouchSensitivity(save.touchSensitivity ?? 0.65);
   }, [save.touchSensitivity]);
 
+  useEffect(() => {
+    const shouldMute = Boolean(save.soundMuted);
+    soundEngine.setMuted(shouldMute);
+    setMuted(shouldMute);
+  }, [save.soundMuted]);
+
+  useEffect(() => {
+    worldRef.current?.setGraphicsQuality(graphicsQuality);
+  }, [graphicsQuality]);
+
+  useEffect(() => {
+    const hasBlockingModal = Boolean(
+      hubTab ||
+        diaryOpen ||
+        auctionArtifact ||
+        pendingCatch ||
+        pendingArtifact ||
+        shellState === 'paused',
+    );
+    worldRef.current?.setRenderPaused(hasBlockingModal);
+  }, [hubTab, diaryOpen, auctionArtifact, pendingCatch, pendingArtifact, shellState]);
+
+  useEffect(() => {
+    if (sceneMode === 'fishing') {
+      worldRef.current?.setBoatState(inBoat, boatAnchored);
+    }
+  }, [sceneMode, inBoat, boatAnchored]);
+
   const handleChangeTouchSensitivity = useCallback((val: number) => {
     const clamped = Math.round(Math.max(0.25, Math.min(1.6, val)) * 100) / 100;
     setSave((prev) => ({ ...prev, touchSensitivity: clamped }));
   }, []);
+
+  const handleChangeGraphicsQuality = useCallback(
+    (q: GraphicsQuality) => {
+      setSave((prev) => ({ ...prev, graphicsQuality: q }));
+      worldRef.current?.setGraphicsQuality(q);
+      const label =
+        q === 'eco'
+          ? 'Эко (30 FPS, меньше нагрев)'
+          : q === 'balanced'
+            ? 'Баланс (оптимально)'
+            : 'Высокое (максимум графики)';
+      showToast(`Качество графики: ${label}.`, 2000);
+    },
+    [showToast],
+  );
 
   const handleToggleRodEquipped = useCallback(() => {
     if (phaseRef.current !== 'idle') return;
@@ -293,6 +393,8 @@ export default function App() {
   const handleArrival = useCallback(
     (dest: DrivingDestination, reachedWaterId?: string) => {
       soundEngine.stopEngine();
+      worldRef.current?.setDeliveryJob(false);
+      setDeliveryJob(null);
       setSceneMode('fishing');
       worldRef.current?.setSceneMode('fishing');
       setDrivingDest(null);
@@ -327,7 +429,7 @@ export default function App() {
               weather: advanceTimeOfDay(prev.weather),
             };
           });
-          showToast(`Рейс завершён! Получено ${job.payRubles.toLocaleString('ru-RU')} ₽ и +${job.xpReward} XP.`);
+          showToast(`Груз доставлен и разгружен! Получено ${job.payRubles.toLocaleString('ru-RU')} ₽ и +${job.xpReward} XP.`);
         }
       } else if (dest.type === 'shop') {
         setHubTab('shop');
@@ -427,6 +529,56 @@ export default function App() {
         onAnglerPositionChange: (depthM) => {
           setCastDepthM(depthM);
         },
+        onWaterZoneChange: (zone) => {
+          setWaterZone(zone);
+        },
+        onDeliveryProgress: (stage, progress) => {
+          setDeliveryJob((prev) => {
+            if (!prev) return prev;
+            if (stage === 'to_dropoff' && prev.stage !== 'to_dropoff') {
+              showToast(`Груз загружен (${prev.cargoWeightKg} кг)! Везите к зелёной арке разгрузки.`, 2800);
+            }
+            return { ...prev, stage, progress };
+          });
+        },
+        onSpearfishingTelemetry: (depthM, targetName, swimmingFast) => {
+          const now = performance.now();
+          const dt = spearLastTickMsRef.current > 0 ? Math.min(0.25, (now - spearLastTickMsRef.current) / 1000) : 0.14;
+          spearLastTickMsRef.current = now;
+          setSpearDepthM(depthM);
+          setSpearTargetName(targetName);
+          const nextO2 = stepOxygenLevel(spearOxygenRef.current, dt, depthM > 0.35, swimmingFast);
+          spearOxygenRef.current = nextO2;
+          setSpearOxygen(nextO2);
+          if (nextO2 <= 0 && sceneModeRef.current === 'spearfishing') {
+            setSceneMode('fishing');
+            worldRef.current?.setSceneMode('fishing');
+            showToast('Закончился воздух — вы экстренно всплыли на берег!', 3200);
+          }
+        },
+        onSpearfishingHit: (target: SpearfishingTargetSpec) => {
+          const water = WATER_BY_ID[saveRef.current.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
+          const prevRec = saveRef.current.diary[target.speciesId]?.maxWeightKg ?? 0;
+          const caught = createSpearfishingCatch(
+            target,
+            water,
+            saveRef.current.weather.dayNumber,
+            prevRec,
+          );
+          const cap = evaluateKeepnetCapacity(saveRef.current, caught.weightKg);
+          if (cap.canFitIncoming) {
+            setSave((prev) => recordCatchInSave(prev, caught, true));
+            setSpearCaughtCount((c) => c + 1);
+            soundEngine.playCatchFanfare(caught.trophyRank === 'trophy' || caught.trophyRank === 'legendary');
+            haptics.pulseCatch(false);
+            setSpearMsg(`Точный выстрел! ${caught.speciesName} ${caught.weightKg.toFixed(2)} кг в садке.`);
+          } else {
+            soundEngine.playPlop(0);
+            setSpearMsg(`Попали в ${caught.speciesName} (${caught.weightKg.toFixed(2)} кг), но садок полон!`);
+          }
+          if (spearMsgTimerRef.current) window.clearTimeout(spearMsgTimerRef.current);
+          spearMsgTimerRef.current = window.setTimeout(() => setSpearMsg(null), 2800);
+        },
         onHomeProximityChange: (nearCar, nearBench) => {
           setHomeNearCar(nearCar);
           setHomeNearBench(nearBench);
@@ -453,6 +605,7 @@ export default function App() {
 
     world.setShellState(shellStateRef.current);
     world.setCameraMode(initial.cameraMode);
+    world.setGraphicsQuality(initial.graphicsQuality ?? 'balanced');
     world.setSceneMode(sceneModeRef.current);
     world.setTouchSensitivity(initial.touchSensitivity ?? 0.65);
     world.setVehicleDamage(
@@ -462,11 +615,12 @@ export default function App() {
 
     return () => {
       if (nettingTimerRef.current) window.clearTimeout(nettingTimerRef.current);
+      if (spearMsgTimerRef.current) window.clearTimeout(spearMsgTimerRef.current);
       soundEngine.stopEngine();
       world.dispose();
       worldRef.current = null;
     };
-  }, [handleArrival]);
+  }, [handleArrival, showToast]);
 
   // Sync visual fishing state into Three.js
   useEffect(() => {
@@ -505,6 +659,7 @@ export default function App() {
   const handleToggleMute = useCallback(() => {
     const nowMuted = soundEngine.toggleMute();
     setMuted(nowMuted);
+    setSave((prev) => ({ ...prev, soundMuted: nowMuted }));
   }, []);
 
   const handleToggleHardcore = useCallback(() => {
@@ -597,14 +752,15 @@ export default function App() {
       lureDepthRef.current = initialBaitDepth;
       setLureDepthM(Math.round(initialBaitDepth * 10) / 10);
 
+      const zoneMult = waterZoneRef.current?.biteMultiplier ?? 1.0;
       const forecast = evaluateBiteForecast(
         water,
         saveRef.current.weather,
         saveRef.current.equipped,
         saveRef.current.activeGroundbait,
         castDepthRef.current,
-        spot.multiplier,
-        spot.label,
+        spot.multiplier * zoneMult,
+        waterZoneRef.current ? `${waterZoneRef.current.name} · ${spot.label}` : spot.label,
         spinningStyleRef.current,
         initialBaitDepth,
       );
@@ -679,7 +835,21 @@ export default function App() {
 
   const handlePrimaryActionDown = useCallback(() => {
     if (shellStateRef.current !== 'playing' || sceneModeRef.current !== 'fishing') return;
-    if (hubOpenRef.current || photoModeRef.current || pendingCatchRef.current || pendingArtifactRef.current) return;
+    if (
+      hubOpenRef.current ||
+      diaryOpenRef.current ||
+      auctionOpenRef.current ||
+      photoModeRef.current ||
+      pendingCatchRef.current ||
+      pendingArtifactRef.current
+    ) {
+      return;
+    }
+
+    if (inBoatRef.current && !boatAnchoredRef.current) {
+      showToast('Встаньте на якорь, чтобы забрасывать удочку.', 2000);
+      return;
+    }
 
     const p = phaseRef.current;
     primaryHeldRef.current = true;
@@ -695,7 +865,7 @@ export default function App() {
     } else if (p === 'biting') {
       attemptHookSet();
     }
-  }, [attemptHookSet]);
+  }, [attemptHookSet, showToast]);
 
   const handlePrimaryActionUp = useCallback(() => {
     primaryHeldRef.current = false;
@@ -890,6 +1060,8 @@ export default function App() {
         shellStateRef.current !== 'playing' ||
         sceneModeRef.current !== 'fishing' ||
         hubOpenRef.current ||
+        diaryOpenRef.current ||
+        auctionOpenRef.current ||
         photoModeRef.current ||
         pendingCatchRef.current ||
         pendingArtifactRef.current
@@ -1005,7 +1177,7 @@ export default function App() {
               saveRef.current.equipped,
               saveRef.current.activeGroundbait,
               castDepthRef.current,
-              spotActivityRef.current.multiplier,
+              spotActivityRef.current.multiplier * (waterZoneRef.current?.biteMultiplier ?? 1.0),
               spotActivityRef.current.label,
               spinningStyleRef.current,
               activeWaitBaitDepth,
@@ -1059,7 +1231,7 @@ export default function App() {
             saveRef.current.equipped,
             saveRef.current.activeGroundbait,
             castDepthRef.current,
-            spotActivityRef.current.multiplier,
+            spotActivityRef.current.multiplier * (waterZoneRef.current?.biteMultiplier ?? 1.0),
             spotActivityRef.current.label,
             spinningStyleRef.current,
             activeRetryDepth,
@@ -1163,6 +1335,10 @@ export default function App() {
         e.preventDefault();
         if (photoModeRef.current) {
           setPhotoMode(false);
+        } else if (auctionOpenRef.current) {
+          setAuctionArtifact(null);
+        } else if (diaryOpenRef.current) {
+          setDiaryOpen(false);
         } else if (hubOpenRef.current) {
           setHubTab(null);
         } else {
@@ -1190,7 +1366,7 @@ export default function App() {
         !e.repeat &&
         (sceneModeRef.current === 'fishing' || sceneModeRef.current === 'home')
       ) {
-        setHubTab((prev) => (prev === 'diary' ? null : 'diary'));
+        setDiaryOpen((prev) => !prev);
         return;
       }
       if (e.code === 'KeyG' && !e.repeat && sceneModeRef.current === 'fishing') {
@@ -1199,6 +1375,11 @@ export default function App() {
       }
       if (e.code === 'KeyR' && !e.repeat && sceneModeRef.current === 'fishing') {
         handleToggleRodEquipped();
+        return;
+      }
+      if (e.code === 'Space' && !e.repeat && sceneModeRef.current === 'spearfishing') {
+        e.preventDefault();
+        worldRef.current?.shootSpeargun();
         return;
       }
       if (e.code === 'Space' && !e.repeat && sceneModeRef.current === 'fishing') {
@@ -1358,9 +1539,15 @@ export default function App() {
     worldRef.current?.setInputState({ reeling: false, throttle: 0, brake: 0, steer: 0 });
     soundEngine.stopEngine();
     setDrivingDest(null);
+    setDeliveryJob(null);
+    worldRef.current?.setDeliveryJob(false);
+    setInBoat(false);
+    setBoatAnchored(false);
+    worldRef.current?.setBoatState(false, false);
     setFight(null);
     setPhase('idle');
     setHubTab(null);
+    setDiaryOpen(false);
     setPhotoMode(false);
     setSceneMode('home');
     worldRef.current?.setSceneMode('home');
@@ -1370,6 +1557,8 @@ export default function App() {
   const handleRescueToHome = useCallback(() => {
     soundEngine.stopEngine();
     worldRef.current?.setInputState({ throttle: 0, brake: 0, steer: 0 });
+    worldRef.current?.setDeliveryJob(false);
+    setDeliveryJob(null);
     setDrivingDest(null);
     setSceneMode('home');
     worldRef.current?.setSceneMode('home');
@@ -1395,12 +1584,31 @@ export default function App() {
 
   const handleTravelToDestination = (dest: DrivingDestination, instant: boolean) => {
     setHubTab(null);
+    setDiaryOpen(false);
     setPhase('idle');
     setFight(null);
-    if (instant) {
+    setInBoat(false);
+    setBoatAnchored(false);
+    worldRef.current?.setBoatState(false, false);
+
+    if (instant && dest.type !== 'work') {
+      worldRef.current?.setDeliveryJob(false);
+      setDeliveryJob(null);
       handleArrival(dest);
       return;
     }
+
+    const isWorkJob = dest.type === 'work' && Boolean(dest.jobId);
+    const jobState = isWorkJob && dest.jobId ? createDeliveryJobState(dest.jobId) : null;
+    setDeliveryJob(jobState);
+    if (jobState) {
+      // Must be set BEFORE startDrivingRoute so pickupZoneArch spawns along the route
+      worldRef.current?.setDeliveryJob(true, jobState.cargoWeightKg);
+      showToast(`Рейс принят: сначала погрузка у янтарной арки (${jobState.cargoWeightKg} кг).`, 3200);
+    } else {
+      worldRef.current?.setDeliveryJob(false);
+    }
+
     setDrivingDest(dest);
     const isWaterTrip = dest.type === 'water';
     setDrivingTelemetry({
@@ -1694,24 +1902,125 @@ export default function App() {
     }));
   };
 
-  const handleCompleteQuickJob = (jobId: string) => {
-    const job = WORK_JOBS.find((j) => j.id === jobId);
-    if (!job) return;
+  const handleBuySpearfishingGear = () => {
+    if (save.spearfishingGearOwned || save.money < SPEARFISHING_GEAR_PRICE) return;
     soundEngine.playCoin();
-    setSave((prev) => {
-      const nextXp = prev.xp + job.xpReward;
-      const { level } = calculateLevelFromXp(nextXp);
-      return {
-        ...prev,
-        money: prev.money + job.payRubles,
-        xp: nextXp,
-        level,
-        totalMoneyEarned: prev.totalMoneyEarned + job.payRubles,
-        shiftsCompleted: prev.shiftsCompleted + 1,
-        weather: advanceTimeOfDay(prev.weather),
-      };
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money - SPEARFISHING_GEAR_PRICE,
+      spearfishingGearOwned: true,
+    }));
+    showToast('Комплект для подводной охоты куплен! Нажмите «Нырок (ПО)» у воды.', 3000);
+  };
+
+  const handleStartArtifactAuction = (artifact: CaughtArtifact) => {
+    setHubTab(null);
+    setAuctionArtifact(artifact);
+  };
+
+  const handleAcceptAuctionSale = (artifactUid: string, finalPrice: number, buyerName: string) => {
+    soundEngine.playCoin();
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money + finalPrice,
+      totalMoneyEarned: prev.totalMoneyEarned + finalPrice,
+      artifacts: prev.artifacts.filter((a) => a.uid !== artifactUid),
+    }));
+    setAuctionArtifact(null);
+    showToast(`Продано на аукционе! Покупатель ${buyerName}: +${finalPrice.toLocaleString('ru-RU')} ₽.`, 3400);
+  };
+
+  const handleRentOrBoardBoat = () => {
+    if (phaseRef.current !== 'idle') {
+      showToast('Сначала вымотайте снасть, чтобы сесть в лодку.', 2000);
+      return;
+    }
+    if (!boatRented) {
+      if (save.money < BOAT_RENTAL_COST) {
+        showToast(`Нужно ${BOAT_RENTAL_COST} ₽ для аренды лодки на день.`, 2400);
+        return;
+      }
+      soundEngine.playCoin();
+      setSave((prev) => {
+        const prevMap = prev.boatRentalExpiresDay ?? {};
+        const prevList = prev.rentedBoatWaterIds ?? [];
+        return {
+          ...prev,
+          money: prev.money - BOAT_RENTAL_COST,
+          boatRentalExpiresDay: {
+            ...prevMap,
+            [currentWater.id]: prev.weather.dayNumber,
+          },
+          rentedBoatWaterIds: prevList.includes(currentWater.id)
+            ? prevList
+            : [...prevList, currentWater.id],
+        };
+      });
+      showToast('Лодка арендована на день! WASD — гребля, «Якорь» — ловля с точки.', 3200);
+    }
+    setInBoat(true);
+    setBoatAnchored(false);
+    worldRef.current?.setBoatState(true, false);
+  };
+
+  const handleToggleBoatAnchor = () => {
+    setBoatAnchored((prev) => {
+      const next = !prev;
+      worldRef.current?.setBoatState(true, next);
+      showToast(next ? 'Якорь брошен — можно забрасывать удочку.' : 'Якорь поднят — можно грести.', 1800);
+      return next;
     });
-    showToast(`Смена выполнена: +${job.payRubles.toLocaleString('ru-RU')} ₽ и +${job.xpReward} XP!`);
+  };
+
+  const handleExitBoat = () => {
+    if (phaseRef.current !== 'idle') {
+      showToast('Сначала вымотайте снасть перед возвращением на пирс.', 2000);
+      return;
+    }
+    setInBoat(false);
+    setBoatAnchored(false);
+    worldRef.current?.setBoatState(false, false);
+    showToast('Вы вернулись на пирс.', 1600);
+  };
+
+  const handleEnterSpearfishing = () => {
+    const check = canAccessSpearfishing(save);
+    if (!check.allowed) {
+      showToast(check.reason ?? 'Подводная охота пока недоступна.', 3200);
+      return;
+    }
+    if (phaseRef.current !== 'idle') {
+      showToast('Сначала вымотайте удочку перед погружением.', 2000);
+      return;
+    }
+    setInBoat(false);
+    setBoatAnchored(false);
+    worldRef.current?.setBoatState(false, false);
+    setSpearOxygen(100);
+    spearOxygenRef.current = 100;
+    setSpearDepthM(1.8);
+    setSpearTargetName(null);
+    setSpearCaughtCount(0);
+    setSpearMsg(null);
+    spearLastTickMsRef.current = performance.now();
+    worldRef.current?.buildSpearfishingScene(currentWater);
+    setSceneMode('spearfishing');
+    worldRef.current?.setSceneMode('spearfishing');
+    showToast('Погружение! Следите за кислородом и наводите прицел на рыбу.', 2800);
+  };
+
+  const handleExitSpearfishing = () => {
+    setSceneMode('fishing');
+    worldRef.current?.setSceneMode('fishing');
+    showToast('Вы всплыли на берег.', 1800);
+  };
+
+  const handleShootSpeargun = () => {
+    const fired = worldRef.current?.shootSpeargun();
+    if (fired) {
+      soundEngine.playPlop(0);
+      haptics.pulseHookSet();
+    }
   };
 
   const handleResetSave = () => {
@@ -1766,7 +2075,7 @@ export default function App() {
       )}
 
       {/* Playing: Home Courtyard HUD (Adventure starts right from Home!) */}
-      {shellState === 'playing' && sceneMode === 'home' && !hubTab && !photoMode && (
+      {shellState === 'playing' && sceneMode === 'home' && !hubTab && !diaryOpen && !auctionArtifact && !photoMode && (
         <HomeHud
           save={save}
           currentWater={currentWater}
@@ -1774,15 +2083,11 @@ export default function App() {
           nearBench={homeNearBench}
           statusMessage={statusMessage}
           cameraMode={save.cameraMode}
-          muted={muted}
           onToggleCamera={handleToggleCamera}
-          onToggleMute={handleToggleMute}
           onOpenPause={() => setShellState('paused')}
           onOpenHub={(t) => setHubTab(t ?? 'waters')}
           onDriveToCurrentWater={handleDriveFromHomeToCurrentWater}
           onConfirmTackle={handleConfirmTackle}
-          onToggleHardcore={handleToggleHardcore}
-          onChangeTouchSensitivity={handleChangeTouchSensitivity}
           onAdvanceTime={() =>
             setSave((prev) => ({ ...prev, weather: advanceTimeOfDay(prev.weather) }))
           }
@@ -1792,7 +2097,7 @@ export default function App() {
       )}
 
       {/* Playing: Fishing HUD (hidden during Photo Mode for clean composition) */}
-      {shellState === 'playing' && sceneMode === 'fishing' && !hubTab && !photoMode && (
+      {shellState === 'playing' && sceneMode === 'fishing' && !hubTab && !diaryOpen && !auctionArtifact && !photoMode && (
         <FishingHud
           save={save}
           water={currentWater}
@@ -1806,16 +2111,23 @@ export default function App() {
           spinningStyle={spinningStyle}
           fight={fight}
           spotActivity={spotActivity}
+          waterZone={waterZone}
           statusMessage={statusMessage}
           cameraMode={save.cameraMode}
-          muted={muted}
           rodEquipped={rodEquipped}
+          boatRented={boatRented}
+          inBoat={inBoat}
+          boatAnchored={boatAnchored}
           onToggleCamera={handleToggleCamera}
-          onToggleMute={handleToggleMute}
           onToggleRodEquipped={handleToggleRodEquipped}
           onOpenPhotoMode={() => setPhotoMode(true)}
           onOpenPause={() => setShellState('paused')}
           onOpenHub={(t) => setHubTab(t ?? 'waters')}
+          onOpenDiary={() => setDiaryOpen(true)}
+          onRentOrBoardBoat={handleRentOrBoardBoat}
+          onToggleBoatAnchor={handleToggleBoatAnchor}
+          onExitBoat={handleExitBoat}
+          onEnterSpearfishing={handleEnterSpearfishing}
           onGoHome={handleGoHome}
           onMoveInput={(x, y) => worldRef.current?.setInputState({ moveX: x, moveY: y })}
           onLookInput={(lookX, lookY) => worldRef.current?.setInputState({ lookX, lookY })}
@@ -1827,12 +2139,26 @@ export default function App() {
           onChangeDrag={(drag) => setFight((prev) => (prev ? { ...prev, dragSetting: drag } : null))}
           onChangeFloatDepth={setFloatDepthM}
           onChangeSpinningStyle={setSpinningStyle}
-          onChangeTouchSensitivity={handleChangeTouchSensitivity}
           onConfirmTackle={handleConfirmTackle}
-          onToggleHardcore={handleToggleHardcore}
           onAdvanceTime={() =>
             setSave((prev) => ({ ...prev, weather: advanceTimeOfDay(prev.weather) }))
           }
+        />
+      )}
+
+      {/* Playing: 3D Spearfishing Underwater Mode */}
+      {shellState === 'playing' && sceneMode === 'spearfishing' && !hubTab && !diaryOpen && (
+        <SpearfishingHud
+          waterName={currentWater.name}
+          oxygenPct={spearOxygen}
+          depthM={spearDepthM}
+          targetName={spearTargetName}
+          lastMessage={spearMsg}
+          caughtCount={spearCaughtCount}
+          onShoot={handleShootSpeargun}
+          onSurface={handleExitSpearfishing}
+          onMoveInput={(x, y) => worldRef.current?.setInputState({ moveX: x, moveY: y })}
+          onLookInput={(lookX, lookY) => worldRef.current?.setInputState({ lookX, lookY })}
         />
       )}
 
@@ -1867,9 +2193,9 @@ export default function App() {
           vehicleClass={drivingDest.requiredVehicle}
           telemetry={drivingTelemetry}
           cameraMode={save.cameraMode}
-          muted={muted}
+          deliveryJob={deliveryJob}
           onToggleCamera={handleToggleCamera}
-          onToggleMute={handleToggleMute}
+          onOpenPause={() => setShellState('paused')}
           onDriveInput={(patch) => worldRef.current?.setInputState(patch)}
           onInstantArrive={() => handleArrival(drivingDest)}
           onRescueToHome={handleRescueToHome}
@@ -1896,7 +2222,24 @@ export default function App() {
         />
       )}
 
-      {/* Base / Map / Shops / Market / Craft / Work / Diary Modal */}
+      {/* Standalone Fish Encyclopedia / Diary Modal */}
+      {shellState === 'playing' && diaryOpen && (
+        <FishDiaryModal save={save} onClose={() => setDiaryOpen(false)} />
+      )}
+
+      {/* Live Artifact Auction Modal */}
+      {shellState === 'playing' && auctionArtifact && (
+        <ArtifactAuctionModal
+          artifact={auctionArtifact}
+          onAcceptSale={handleAcceptAuctionSale}
+          onCancel={() => {
+            setAuctionArtifact(null);
+            setHubTab('market');
+          }}
+        />
+      )}
+
+      {/* Base / Map / Shops / Market / Craft / Work Modal */}
       {shellState === 'playing' && hubTab && (
         <WorldHubModal
           initialTab={hubTab}
@@ -1912,6 +2255,7 @@ export default function App() {
           onEquipKeepnet={handleEquipKeepnet}
           onBuyLandingNet={handleBuyLandingNet}
           onEquipLandingNet={handleEquipLandingNet}
+          onBuySpearfishingGear={handleBuySpearfishingGear}
           onBuyIngredient={handleBuyIngredient}
           onBuyVehicle={handleBuyVehicle}
           onSelectVehicle={(vehicleId) => setSave((prev) => ({ ...prev, selectedVehicleId: vehicleId }))}
@@ -1920,27 +2264,33 @@ export default function App() {
           onSellAllFish={handleSellAllFish}
           onSellArtifact={handleSellArtifact}
           onSellAllArtifacts={handleSellAllArtifacts}
+          onStartArtifactAuction={handleStartArtifactAuction}
           onCraftGroundbait={handleCraftGroundbait}
           onThrowGroundbait={handleThrowGroundbait}
           onSellGroundbait={handleSellGroundbait}
-          onCompleteQuickJob={handleCompleteQuickJob}
         />
       )}
 
-      {/* Pause Modal */}
+      {/* Pause & Settings Modal */}
       {shellState === 'paused' && (
         <PauseModal
           weather={save.weather}
           hardcoreMode={Boolean(save.hardcoreMode)}
           touchSensitivity={save.touchSensitivity ?? 0.65}
+          muted={muted}
+          graphicsQuality={graphicsQuality}
           onChangeTouchSensitivity={handleChangeTouchSensitivity}
           onToggleHardcore={handleToggleHardcore}
+          onToggleMute={handleToggleMute}
+          onChangeGraphicsQuality={handleChangeGraphicsQuality}
           onResume={() => setShellState('playing')}
           onChangeSeason={handleChangeSeason}
           onChangeTime={handleChangeTime}
           onReturnTitle={() => {
             soundEngine.stopEngine();
             setHubTab(null);
+            setDiaryOpen(false);
+            setAuctionArtifact(null);
             setSceneMode('fishing');
             worldRef.current?.setSceneMode('fishing');
             setShellState('title');

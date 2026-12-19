@@ -1012,43 +1012,42 @@ export const KEEPNETS: KeepnetItem[] = [
     id: 'keepnet_starter',
     name: 'Садок «Дачный»',
     maxWeightKg: 8,
-    maxFishCount: 6,
     price: 0,
-    description: 'Компактный стартовый садок на первые выезды (до 8 кг или 6 рыб).',
+    description: 'Компактный стартовый садок на первые выезды (вместимость до 8 кг).',
   },
   {
     id: 'keepnet_river',
     name: 'Спортивный садок «Волга 2.5м»',
     maxWeightKg: 25,
-    maxFishCount: 14,
     price: 1800,
-    description: 'Просторный сетчатый садок для длинной утренней рыбалки (до 25 кг / 14 рыб).',
+    description: 'Просторный сетчатый садок для длинной утренней рыбалки (вместимость до 25 кг).',
   },
   {
     id: 'keepnet_carp',
     name: 'Карповый прорезиненный садок',
     maxWeightKg: 65,
-    maxFishCount: 28,
     price: 5600,
-    description: 'Усиленные обручи и прорезиненная сетка для сазана, щуки и леща (до 65 кг / 28 рыб).',
+    description: 'Усиленные обручи и прорезиненная сетка для сазана, щуки и леща (до 65 кг).',
   },
   {
     id: 'keepnet_expedition_110',
     name: 'Речной садок «Таймень-110»',
     maxWeightKg: 110,
-    maxFishCount: 40,
     price: 9800,
-    description: 'Широкий спортивный садок из прочной сетки для затяжных выездов на Волгу и Карелию (до 110 кг / 40 рыб).',
+    description: 'Широкий спортивный садок из прочной сетки для затяжных выездов (до 110 кг).',
   },
   {
     id: 'keepnet_pro',
     name: 'Экспедиционный садок-резервуар',
     maxWeightKg: 180,
-    maxFishCount: 55,
     price: 16500,
-    description: 'Профессиональный садок огромной вместимости под трофейных сомов и осетров (до 180 кг / 55 рыб).',
+    description: 'Профессиональный садок огромной вместимости под трофейных сомов и осетров (до 180 кг).',
   },
 ];
+
+export const BOAT_RENTAL_COST = 450;
+export const SPEARFISHING_UNLOCK_LEVEL = 5;
+export const SPEARFISHING_GEAR_PRICE = 3900;
 
 export const LANDING_NETS: LandingNetItem[] = [
   {

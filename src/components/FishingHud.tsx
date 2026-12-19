@@ -12,16 +12,23 @@ import {
   Home,
   Map,
   Pause,
+  Ship,
   SlidersHorizontal,
   Sparkles,
   Sun,
-  Volume2,
-  VolumeX,
+  Waves,
   Wind,
   Zap,
 } from 'lucide-react';
 import { LookJoystick, MovementDpad } from './TouchControls';
-import { BAIT_BY_ID, LINE_BY_ID, REEL_BY_ID, ROD_BY_ID } from '../game/data/catalog';
+import {
+  BAIT_BY_ID,
+  BOAT_RENTAL_COST,
+  LINE_BY_ID,
+  REEL_BY_ID,
+  ROD_BY_ID,
+  SPEARFISHING_UNLOCK_LEVEL,
+} from '../game/data/catalog';
 import {
   RIG_LABELS,
   SEASON_LABELS,
@@ -32,7 +39,7 @@ import {
   formatTimeHours,
   getLureDepthProfile,
 } from '../game/fishingEngine';
-import type { SpotActivityEvaluation } from '../game/fishMigration';
+import type { SpotActivityEvaluation, WaterZoneEvaluation } from '../game/fishMigration';
 import type {
   ActiveFightState,
   CameraMode,
@@ -58,8 +65,6 @@ interface QuickTackleDrawerProps {
   onConfirm: (payload: TackleConfirmPayload) => void;
   onClose: () => void;
   onOpenCraft: () => void;
-  onToggleHardcore: () => void;
-  onChangeTouchSensitivity?: (val: number) => void;
 }
 
 export function QuickTackleDrawer({
@@ -69,8 +74,6 @@ export function QuickTackleDrawer({
   onConfirm,
   onClose,
   onOpenCraft,
-  onToggleHardcore,
-  onChangeTouchSensitivity,
 }: QuickTackleDrawerProps) {
   const [draftRodId, setDraftRodId] = useState(save.equipped.rodId);
   const [draftReelId, setDraftReelId] = useState(save.equipped.reelId);
@@ -138,7 +141,6 @@ export function QuickTackleDrawer({
     onClose();
   };
 
-  const isHardcore = Boolean(save.hardcoreMode);
   const canEditRig = phase === 'idle';
 
   return (
@@ -306,71 +308,9 @@ export function QuickTackleDrawer({
           )}
         </div>
 
-        {/* Hardcore Mode Quick Toggle */}
-        <div className="pt-2 border-t border-white/10 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[#a9baa9]">Режим подсечки</span>
-            <div className="flex items-center gap-1 bg-[#101a15] p-0.5 rounded-lg border border-white/10">
-              <button
-                type="button"
-                data-testid="quick-mode-normal"
-                onClick={() => {
-                  if (isHardcore) onToggleHardcore();
-                }}
-                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                  !isHardcore
-                    ? 'bg-[#2a6b4e] text-white'
-                    : 'text-[#9ab09f] hover:text-white'
-                }`}
-              >
-                Обычный
-              </button>
-              <button
-                type="button"
-                data-testid="quick-mode-hardcore"
-                onClick={() => {
-                  if (!isHardcore) onToggleHardcore();
-                }}
-                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                  isHardcore
-                    ? 'bg-[#b53e22] text-white'
-                    : 'text-[#9ab09f] hover:text-white'
-                }`}
-              >
-                Хардкор
-              </button>
-            </div>
-          </div>
-          <div className="text-[10px] text-[#9eb4a3] leading-snug">
-            {isHardcore
-              ? 'Без кнопки подсечки: следите за поплавком или ловите вибрацию при проводке спиннинга (+25% XP, +15% ₽).'
-              : tipText}
-          </div>
+        <div className="pt-2 border-t border-white/10 text-[10px] text-[#9eb4a3] leading-snug">
+          {tipText} Настройки звука, режима «Хардкор», чувствительности и графики перенесены в меню «Пауза».
         </div>
-
-        {onChangeTouchSensitivity && (
-          <div className="pt-2 border-t border-white/10 space-y-1">
-            <div className="flex items-center justify-between text-[11px]">
-              <label htmlFor="quick-sens-slider" className="text-[#a9baa9]">
-                Чувствительность сенсора
-              </label>
-              <span className="font-mono-num font-bold text-[#e6be6c]">
-                {Math.round((save.touchSensitivity ?? 0.65) * 100)}%
-              </span>
-            </div>
-            <input
-              id="quick-sens-slider"
-              data-testid="quick-sensitivity-slider"
-              type="range"
-              min={25}
-              max={160}
-              step={5}
-              value={Math.round((save.touchSensitivity ?? 0.65) * 100)}
-              onChange={(e) => onChangeTouchSensitivity(Number(e.target.value) / 100)}
-              className="w-full accent-[#d49a38] cursor-pointer"
-            />
-          </div>
-        )}
       </div>
 
       {/* Sticky Confirm Footer */}
@@ -409,17 +349,24 @@ interface FishingHudProps {
   spinningStyle: SpinningRetrieveStyle;
   fight: ActiveFightState | null;
   spotActivity: SpotActivityEvaluation;
+  waterZone?: WaterZoneEvaluation;
   statusMessage: string | null;
   cameraMode: CameraMode;
-  muted: boolean;
   rodEquipped: boolean;
+  boatRented: boolean;
+  inBoat: boolean;
+  boatAnchored: boolean;
   onToggleCamera: () => void;
-  onToggleMute: () => void;
   onToggleRodEquipped: () => void;
   onOpenPhotoMode: () => void;
   onOpenPause: () => void;
   onGoHome: () => void;
-  onOpenHub: (tab?: 'waters' | 'shop' | 'market' | 'craft' | 'work' | 'diary') => void;
+  onOpenHub: (tab?: 'waters' | 'shop' | 'market' | 'craft' | 'work') => void;
+  onOpenDiary: () => void;
+  onRentOrBoardBoat: () => void;
+  onToggleBoatAnchor: () => void;
+  onExitBoat: () => void;
+  onEnterSpearfishing: () => void;
   onMoveInput: (x: number, y: number) => void;
   onLookInput: (lookX: number, lookY: number) => void;
   onPrimaryActionDown: () => void;
@@ -430,9 +377,7 @@ interface FishingHudProps {
   onChangeDrag: (drag: number) => void;
   onChangeFloatDepth: (depthM: number) => void;
   onChangeSpinningStyle: (style: SpinningRetrieveStyle) => void;
-  onChangeTouchSensitivity: (val: number) => void;
   onConfirmTackle: (payload: TackleConfirmPayload) => void;
-  onToggleHardcore: () => void;
   onAdvanceTime: () => void;
 }
 
@@ -449,17 +394,24 @@ export function FishingHud({
   spinningStyle,
   fight,
   spotActivity,
+  waterZone,
   statusMessage,
   cameraMode,
-  muted,
   rodEquipped,
+  boatRented,
+  inBoat,
+  boatAnchored,
   onToggleCamera,
-  onToggleMute,
   onToggleRodEquipped,
   onOpenPhotoMode,
   onOpenPause,
   onGoHome,
   onOpenHub,
+  onOpenDiary,
+  onRentOrBoardBoat,
+  onToggleBoatAnchor,
+  onExitBoat,
+  onEnterSpearfishing,
   onMoveInput,
   onLookInput,
   onPrimaryActionDown,
@@ -470,15 +422,13 @@ export function FishingHud({
   onChangeDrag,
   onChangeFloatDepth,
   onChangeSpinningStyle,
-  onChangeTouchSensitivity,
   onConfirmTackle,
-  onToggleHardcore,
   onAdvanceTime,
 }: FishingHudProps) {
   const [tackleOpen, setTackleOpen] = useState(false);
 
   const rod = ROD_BY_ID[save.equipped.rodId] ?? ROD_BY_ID['rod_float_bamboo'];
-  const line = LINE_BY_ID[save.equipped.lineId] ?? LINE_BY_ID['line_mono_020'];
+  const line = LINE_BY_ID[save.equipped.lineId] ?? LINE_BY_ID['line_mono_4'];
   const bait = BAIT_BY_ID[save.equipped.baitId];
   const baitCount = bait?.isLure ? '∞' : String(save.baitInventory[save.equipped.baitId] ?? 0);
   const keepnetCap = evaluateKeepnetCapacity(save);
@@ -560,7 +510,7 @@ export function FishingHud({
       {/* TOP ROW: Compact Location/Weather Cluster (Left) + Utility Icons (Right) */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-1.5 sm:gap-2 shrink-0 min-w-0">
         {/* Top-Left World Readout */}
-        <div className="hud-panel hud-compact-topcard rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2.5 pointer-events-auto w-full sm:w-auto sm:max-w-[min(460px,54vw)] min-w-0">
+        <div className="hud-panel hud-compact-topcard rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2.5 pointer-events-auto w-full sm:w-auto sm:max-w-[min(520px,58vw)] min-w-0">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
               <div className="truncate font-display text-sm sm:text-base lg:text-lg font-semibold text-[#f3f7f2] tracking-wide">
@@ -612,11 +562,11 @@ export function FishingHud({
             <span className="text-[#a8c4b0] whitespace-nowrap">Ур. {save.level}</span>
             <span
               data-testid="hud-keepnet-status"
-              title={`${keepnetCap.keepnet.name}: ${keepnetCap.currentCount}/${keepnetCap.maxFishCount} рыб`}
+              title={`${keepnetCap.keepnet.name}: ${keepnetCap.currentWeightKg.toFixed(1)} / ${keepnetCap.maxWeightKg} кг`}
               className={`whitespace-nowrap ${
                 keepnetCap.isFull
                   ? 'text-[#f26649] font-bold'
-                  : keepnetCap.weightRatio >= 0.78 || keepnetCap.countRatio >= 0.8
+                  : keepnetCap.weightRatio >= 0.78
                     ? 'text-[#e8b654] font-semibold'
                     : 'text-[#8fb5a1]'
               }`}
@@ -626,9 +576,17 @@ export function FishingHud({
             <span className="hidden md:inline text-[#8fb5a1] whitespace-nowrap">Глуб: {castDepthM.toFixed(1)}м</span>
             <span
               className="text-[#c9dbc9] ml-auto flex items-center gap-1 whitespace-nowrap"
-              title={spotActivity.label}
+              title={waterZone ? `${waterZone.name} — ${waterZone.tip}` : spotActivity.label}
             >
               <span>Клёв: {forecast.percent}%</span>
+              {waterZone && (
+                <span
+                  data-testid="hud-water-zone"
+                  className="hidden sm:inline text-[10px] font-semibold text-[#8ed8e6]"
+                >
+                  · {waterZone.name}
+                </span>
+              )}
               {spotActivity.status === 'hotspot' && (
                 <span className="text-[10px] font-bold text-[#7fd19f] uppercase tracking-wide">
                   Стая
@@ -664,6 +622,7 @@ export function FishingHud({
           <button
             type="button"
             tabIndex={-1}
+            data-testid="hud-open-hub"
             onClick={(e) => {
               e.currentTarget.blur();
               onOpenHub('waters');
@@ -678,15 +637,16 @@ export function FishingHud({
           <button
             type="button"
             tabIndex={-1}
+            data-testid="hud-open-diary"
             onClick={(e) => {
               e.currentTarget.blur();
-              onOpenHub('diary');
+              onOpenDiary();
             }}
-            aria-label="Дневник рыб и рекорды"
+            aria-label="Справочник и дневник рыб"
             className="hud-panel hud-compact-utility-icon hover:border-[#d4a853]/60 w-9 lg:w-auto lg:px-3 h-9 sm:h-10 rounded-xl flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f0f5f0] cursor-pointer whitespace-nowrap shrink-0"
           >
             <BookOpen className="w-4 h-4 text-[#87c7a3] shrink-0" />
-            <span className="hidden lg:inline">Дневник</span>
+            <span className="hidden lg:inline">Справочник</span>
           </button>
 
           <button
@@ -720,24 +680,12 @@ export function FishingHud({
           <button
             type="button"
             tabIndex={-1}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onToggleMute();
-            }}
-            aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-            className="hud-panel hud-compact-utility-icon hover:border-[#d4a853]/60 w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[#dce6dd] cursor-pointer shrink-0"
-          >
-            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-
-          <button
-            type="button"
-            tabIndex={-1}
+            data-testid="hud-pause-btn"
             onClick={(e) => {
               e.currentTarget.blur();
               onOpenPause();
             }}
-            aria-label="Пауза"
+            aria-label="Пауза и настройки"
             className="hud-panel hud-compact-utility-icon hover:border-[#d4a853]/60 w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[#dce6dd] cursor-pointer shrink-0"
           >
             <Pause className="w-4 h-4" />
@@ -974,8 +922,6 @@ export function FishingHud({
               onConfirm={onConfirmTackle}
               onClose={() => setTackleOpen(false)}
               onOpenCraft={() => onOpenHub('craft')}
-              onToggleHardcore={onToggleHardcore}
-              onChangeTouchSensitivity={onChangeTouchSensitivity}
             />
           )}
 
@@ -1011,6 +957,66 @@ export function FishingHud({
               />
             </div>
           </div>
+
+          {phase === 'idle' && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {!inBoat ? (
+                <button
+                  type="button"
+                  data-testid="boat-action-btn"
+                  onClick={onRentOrBoardBoat}
+                  className="hud-panel hover:border-[#d4a853]/70 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-[#f3dfb0] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Ship className="w-3.5 h-3.5 text-[#d4a853] shrink-0" />
+                  <span>{boatRented ? 'Сесть в лодку' : `Лодка (${BOAT_RENTAL_COST} ₽)`}</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    data-testid="boat-anchor-btn"
+                    onClick={onToggleBoatAnchor}
+                    className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                      boatAnchored
+                        ? 'border-[#7fd19f]/70 text-[#8ef0b2]'
+                        : 'text-[#e8d9b4] hover:border-[#d4a853]/70'
+                    }`}
+                  >
+                    <Anchor className="w-3.5 h-3.5 shrink-0" />
+                    <span>{boatAnchored ? 'С якоря (плыть)' : 'На якорь (ловить)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="boat-exit-btn"
+                    onClick={onExitBoat}
+                    className="hud-panel hover:border-white/40 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-[#d2dfd4] cursor-pointer whitespace-nowrap"
+                  >
+                    На пирс
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                data-testid="spearfishing-entry-btn"
+                onClick={onEnterSpearfishing}
+                className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  save.level >= SPEARFISHING_UNLOCK_LEVEL && save.spearfishingGearOwned
+                    ? 'border-[#6ec2cf]/65 text-[#9ee8f2] hover:border-[#9ee8f2]'
+                    : 'text-[#9eb4a5] opacity-85 hover:opacity-100'
+                }`}
+              >
+                <Waves className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {save.level < SPEARFISHING_UNLOCK_LEVEL
+                    ? `ПО (Ур. ${SPEARFISHING_UNLOCK_LEVEL})`
+                    : save.spearfishingGearOwned
+                      ? 'Нырок (ПО)'
+                      : 'ПО (снаряж.)'}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Bottom-Right: Rig-Specific Telemetry Strip + Cast/Hook/Reel Actions + 360° Joystick */}

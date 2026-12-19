@@ -360,3 +360,70 @@ export function evaluateCastSpotActivity(
     nearestSchoolDistM: Math.round(nearestDist * 10) / 10,
   };
 }
+
+export interface WaterZoneEvaluation {
+  id: 'pier_shallows' | 'reed_cove' | 'boulder_dropoff' | 'deep_channel' | 'open_flat';
+  name: string;
+  biteMultiplier: number; // 0.78 .. 1.38
+  intensityLabel: string;
+  tip: string;
+}
+
+/**
+ * Classifies a world-space lake point into distinct fishing sectors with varying
+ * bite intensity so rowing out in a boat or targeting specific shorelines pays off.
+ */
+export function evaluateWaterZoneBite(x: number, z: number): WaterZoneEvaluation {
+  const dx = x - LAKE_CENTER_X;
+  const dz = z - LAKE_CENTER_Z;
+  const distFromCenter = Math.hypot(dx, dz);
+
+  // Deep central pit / channel (best reachable by rented boat)
+  if (distFromCenter < 18) {
+    return {
+      id: 'deep_channel',
+      name: 'Глубокая яма',
+      biteMultiplier: 1.36,
+      intensityLabel: 'Высокий клёв',
+      tip: 'Стоит крупная рыба и хищник — удобно облавливать с лодки.',
+    };
+  }
+  // Western reed & lily cove
+  if (dx < -16 && dz > -10 && dz < 32) {
+    return {
+      id: 'reed_cove',
+      name: 'Камыш и кувшинки',
+      biteMultiplier: 1.24,
+      intensityLabel: 'Активный клёв',
+      tip: 'Кормится карась, линь и засадная щука.',
+    };
+  }
+  // Eastern rocky drop-off
+  if (dx > 16 && dz < 16) {
+    return {
+      id: 'boulder_dropoff',
+      name: 'Свал у камней',
+      biteMultiplier: 1.28,
+      intensityLabel: 'Хороший клёв',
+      tip: 'Перепад глубин — отличная точка для окуня, судака и леща.',
+    };
+  }
+  // Southern shallows near pier
+  if (z > -20) {
+    return {
+      id: 'pier_shallows',
+      name: 'Мелководье у пирса',
+      biteMultiplier: 0.88,
+      intensityLabel: 'Умеренный клёв',
+      tip: 'Подходит для старта; за активным клёвом плывите к яме или камышу.',
+    };
+  }
+  return {
+    id: 'open_flat',
+    name: 'Плёс',
+    biteMultiplier: 1.04,
+    intensityLabel: 'Средний клёв',
+    tip: 'Проходите в сторону глубокой ямы или кромки камыша.',
+  };
+}
+

@@ -868,9 +868,7 @@ export function evaluateKeepnetCapacity(
   currentWeightKg: number;
   currentCount: number;
   maxWeightKg: number;
-  maxFishCount: number;
   weightRatio: number;
-  countRatio: number;
   isFull: boolean;
   canFitIncoming: boolean;
   overflowReason?: string;
@@ -880,17 +878,13 @@ export function evaluateKeepnetCapacity(
     Math.round(save.keepnet.reduce((sum, f) => sum + f.weightKg, 0) * 100) / 100;
   const currentCount = save.keepnet.length;
   const weightRatio = Math.min(1, currentWeightKg / Math.max(0.1, keepnet.maxWeightKg));
-  const countRatio = Math.min(1, currentCount / Math.max(1, keepnet.maxFishCount));
-  const isFull = currentWeightKg >= keepnet.maxWeightKg || currentCount >= keepnet.maxFishCount;
+  const isFull = currentWeightKg >= keepnet.maxWeightKg;
 
   const nextWeight = Math.round((currentWeightKg + incomingFishWeightKg) * 100) / 100;
-  const nextCount = currentCount + (incomingFishWeightKg > 0 ? 1 : 0);
 
   let overflowReason: string | undefined;
-  if (incomingFishWeightKg > 0 && nextCount > keepnet.maxFishCount) {
-    overflowReason = `Садок переполнен по количеству (${currentCount}/${keepnet.maxFishCount} рыб) — продайте улов или купите садок больше!`;
-  } else if (incomingFishWeightKg > 0 && nextWeight > keepnet.maxWeightKg) {
-    overflowReason = `Не хватает места в садке (${currentWeightKg.toFixed(1)} + ${incomingFishWeightKg.toFixed(2)} > ${keepnet.maxWeightKg} кг) — улучшите садок в магазине!`;
+  if (incomingFishWeightKg > 0 && nextWeight > keepnet.maxWeightKg) {
+    overflowReason = `Не хватает места в садке (${currentWeightKg.toFixed(1)} + ${incomingFishWeightKg.toFixed(2)} > ${keepnet.maxWeightKg} кг) — продайте улов или улучшите садок!`;
   }
 
   return {
@@ -898,9 +892,7 @@ export function evaluateKeepnetCapacity(
     currentWeightKg,
     currentCount,
     maxWeightKg: keepnet.maxWeightKg,
-    maxFishCount: keepnet.maxFishCount,
     weightRatio,
-    countRatio,
     isFull,
     canFitIncoming: !overflowReason,
     overflowReason,

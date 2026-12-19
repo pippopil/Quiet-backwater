@@ -9,8 +9,6 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { BAIT_BY_ID, ROD_BY_ID, VEHICLE_BY_ID } from '../game/data/catalog';
 import {
@@ -34,15 +32,11 @@ interface HomeHudProps {
   nearBench: boolean;
   statusMessage: string | null;
   cameraMode: CameraMode;
-  muted: boolean;
   onToggleCamera: () => void;
-  onToggleMute: () => void;
   onOpenPause: () => void;
-  onOpenHub: (tab?: 'waters' | 'shop' | 'market' | 'craft' | 'work' | 'diary') => void;
+  onOpenHub: (tab?: 'waters' | 'shop' | 'market' | 'craft' | 'work') => void;
   onDriveToCurrentWater: () => void;
   onConfirmTackle: (payload: TackleConfirmPayload) => void;
-  onToggleHardcore: () => void;
-  onChangeTouchSensitivity?: (val: number) => void;
   onAdvanceTime: () => void;
   onMoveInput: (x: number, y: number) => void;
   onLookInput: (lookX: number, lookY: number) => void;
@@ -55,15 +49,11 @@ export function HomeHud({
   nearBench,
   statusMessage,
   cameraMode,
-  muted,
   onToggleCamera,
-  onToggleMute,
   onOpenPause,
   onOpenHub,
   onDriveToCurrentWater,
   onConfirmTackle,
-  onToggleHardcore,
-  onChangeTouchSensitivity,
   onAdvanceTime,
   onMoveInput,
   onLookInput,
@@ -119,9 +109,9 @@ export function HomeHud({
             <span>
               Цель: <strong className="text-[#e6be6c]">{currentWater.name}</strong>
             </span>
-            {keepnetCap.currentCount > 0 && (
+            {keepnetCap.currentWeightKg > 0 && (
               <span className="text-[#87d1a5] font-mono-num">
-                · В садке {keepnetCap.currentCount} шт.
+                · В садке {keepnetCap.currentWeightKg.toFixed(1)}/{keepnetCap.maxWeightKg} кг
               </span>
             )}
             {repairCost > 0 && (
@@ -158,17 +148,8 @@ export function HomeHud({
 
           <button
             type="button"
-            onClick={onToggleMute}
-            aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-            className="hud-panel hud-compact-utility-icon w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[#dce6dd] cursor-pointer shrink-0"
-          >
-            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-          </button>
-
-          <button
-            type="button"
             onClick={onOpenPause}
-            aria-label="Пауза"
+            aria-label="Пауза и настройки"
             className="hud-panel hud-compact-utility-icon w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[#dce6dd] cursor-pointer shrink-0"
           >
             <Pause className="w-4 h-4" />
@@ -206,8 +187,6 @@ export function HomeHud({
               onConfirm={onConfirmTackle}
               onClose={() => setTackleOpen(false)}
               onOpenCraft={() => onOpenHub('craft')}
-              onToggleHardcore={onToggleHardcore}
-              onChangeTouchSensitivity={onChangeTouchSensitivity}
             />
           )}
 

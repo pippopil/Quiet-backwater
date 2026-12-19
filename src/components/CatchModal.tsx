@@ -23,7 +23,7 @@ export function CatchModal({ caught, keepnetStatus, onKeep, onRelease }: CatchMo
   const rank = TROPHY_LABELS[caught.trophyRank];
   const isRare = Boolean(species?.isRareSpecial);
   const canKeep = keepnetStatus.canFitIncoming;
-  const fillPct = Math.round(Math.max(keepnetStatus.weightRatio, keepnetStatus.countRatio) * 100);
+  const fillPct = Math.round(keepnetStatus.weightRatio * 100);
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/65">
@@ -89,8 +89,7 @@ export function CatchModal({ caught, keepnetStatus, onKeep, onRelease }: CatchMo
           <div className="flex items-center justify-between text-[#b8cbbd] mb-1">
             <span>{keepnetStatus.keepnet.name}</span>
             <span>
-              {keepnetStatus.currentWeightKg.toFixed(1)}/{keepnetStatus.maxWeightKg} кг ·{' '}
-              {keepnetStatus.currentCount}/{keepnetStatus.maxFishCount} рыб
+              {keepnetStatus.currentWeightKg.toFixed(1)} / {keepnetStatus.maxWeightKg} кг
             </span>
           </div>
           <div className="h-1.5 bg-black/50 rounded-full overflow-hidden">

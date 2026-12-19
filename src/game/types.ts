@@ -27,8 +27,9 @@ export interface ItemFishSpecialization {
 export type VehicleClass = 'sedan' | 'offroad' | 'swamp_buggy' | 'hovercraft';
 export type TerrainType = 'asphalt' | 'dirt' | 'mud' | 'swamp' | 'ice_water';
 
+export type GraphicsQuality = 'eco' | 'balanced' | 'high';
 export type CameraMode = 'first_person' | 'third_person';
-export type SceneMode = 'home' | 'fishing' | 'driving';
+export type SceneMode = 'home' | 'fishing' | 'driving' | 'spearfishing';
 export type AppShellState = 'title' | 'playing' | 'paused';
 
 export type FishingPhase =
@@ -237,7 +238,7 @@ export interface KeepnetItem {
   id: string;
   name: string;
   maxWeightKg: number;
-  maxFishCount: number;
+  maxFishCount?: number;
   price: number;
   description: string;
 }
@@ -383,6 +384,19 @@ export interface EquippedSetup {
   landingNetId?: string;
 }
 
+export type DeliveryStage = 'to_pickup' | 'loading' | 'to_dropoff' | 'unloading' | 'completed';
+
+export interface DeliveryJobState {
+  jobId: string;
+  title: string;
+  stage: DeliveryStage;
+  progress: number; // 0..1 while loading/unloading
+  cargoName: string;
+  cargoWeightKg: number;
+  payRubles: number;
+  xpReward: number;
+}
+
 export interface DrivingDestination {
   type: 'water' | 'shop' | 'market' | 'work' | 'craft';
   id: string;
@@ -432,4 +446,9 @@ export interface PlayerSaveState {
   cameraMode: CameraMode;
   hardcoreMode: boolean;
   touchSensitivity: number;
+  soundMuted?: boolean;
+  graphicsQuality?: GraphicsQuality;
+  spearfishingGearOwned?: boolean;
+  rentedBoatWaterIds?: string[];
+  boatRentalExpiresDay?: Record<string, number>;
 }

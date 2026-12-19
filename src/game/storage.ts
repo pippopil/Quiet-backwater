@@ -1,7 +1,14 @@
 import { generateWeather } from './fishingEngine';
-import type { PlayerSaveState } from './types';
+import type { GraphicsQuality, PlayerSaveState } from './types';
 
 const SAVE_KEY = 'tikhaya_zavod_3d_save_v1';
+
+export function detectDefaultGraphicsQuality(): GraphicsQuality {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'balanced';
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const mobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  return coarse || mobileUa ? 'eco' : 'high';
+}
 
 export function createInitialSaveState(): PlayerSaveState {
   return {
@@ -72,6 +79,11 @@ export function createInitialSaveState(): PlayerSaveState {
     cameraMode: 'first_person',
     hardcoreMode: false,
     touchSensitivity: 0.65,
+    soundMuted: false,
+    graphicsQuality: detectDefaultGraphicsQuality(),
+    spearfishingGearOwned: false,
+    rentedBoatWaterIds: [],
+    boatRentalExpiresDay: {},
   };
 }
 
@@ -90,6 +102,19 @@ export function loadSaveState(): PlayerSaveState {
         typeof parsed.touchSensitivity === 'number' && Number.isFinite(parsed.touchSensitivity)
           ? Math.min(1.6, Math.max(0.25, parsed.touchSensitivity))
           : initial.touchSensitivity,
+      soundMuted: Boolean(parsed.soundMuted),
+      graphicsQuality:
+        parsed.graphicsQuality === 'eco' ||
+        parsed.graphicsQuality === 'balanced' ||
+        parsed.graphicsQuality === 'high'
+          ? parsed.graphicsQuality
+          : initial.graphicsQuality,
+      spearfishingGearOwned: Boolean(parsed.spearfishingGearOwned),
+      rentedBoatWaterIds: Array.isArray(parsed.rentedBoatWaterIds) ? parsed.rentedBoatWaterIds : [],
+      boatRentalExpiresDay:
+        parsed.boatRentalExpiresDay && typeof parsed.boatRentalExpiresDay === 'object'
+          ? parsed.boatRentalExpiresDay
+          : {},
       baitInventory: { ...initial.baitInventory, ...(parsed.baitInventory ?? {}) },
       ingredientInventory: { ...initial.ingredientInventory, ...(parsed.ingredientInventory ?? {}) },
       equipped: { ...initial.equipped, ...(parsed.equipped ?? {}) },

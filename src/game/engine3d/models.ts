@@ -371,12 +371,51 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   headGroup.add(hairNape);
 
   // Sculpted human head silhouette (jaw -> cheeks -> forehead -> cranium)
-  const headGeo = new THREE.SphereGeometry(0.122, 18, 16);
-  headGeo.scale(0.88, 1.06, 0.96);
+  const headGeo = new THREE.SphereGeometry(0.122, 22, 18);
+  headGeo.scale(0.87, 1.06, 0.96);
   headGeo.rotateY(-Math.PI / 2);
   const headMesh = new THREE.Mesh(headGeo, faceMat);
   headMesh.position.set(0, 0.155, 0.008);
   headGroup.add(headMesh);
+
+  // Subtle jaw / chin contour and brow ridge for realistic human profile
+  const beardMat = new THREE.MeshStandardMaterial({ color: 0x4b3b2f, roughness: 0.94, metalness: 0.0 });
+  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf0f0ec, roughness: 0.25 });
+  const irisMat = new THREE.MeshStandardMaterial({ color: 0x3b4d3e, roughness: 0.2 });
+
+  const chinJaw = new THREE.Mesh(new THREE.SphereGeometry(0.072, 12, 10), beardMat);
+  chinJaw.scale.set(1.06, 0.72, 0.94);
+  chinJaw.position.set(0, 0.088, 0.044);
+  headGroup.add(chinJaw);
+
+  const browRidge = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.078, 4, 8), skinMat);
+  browRidge.rotation.z = Math.PI / 2;
+  browRidge.scale.set(0.8, 1.0, 0.65);
+  browRidge.position.set(0, 0.184, 0.104);
+  headGroup.add(browRidge);
+
+  [-0.036, 0.036].forEach((ex) => {
+    const eyebrow = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.007, 0.012), hairMat);
+    eyebrow.position.set(ex, 0.181, 0.111);
+    const eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 6), eyeWhiteMat);
+    eyeWhite.scale.set(1.2, 0.75, 0.55);
+    eyeWhite.position.set(ex, 0.165, 0.109);
+    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.0055, 6, 6), irisMat);
+    iris.position.set(ex, 0.165, 0.114);
+    headGroup.add(eyebrow, eyeWhite, iris);
+  });
+
+  // Outdoor neck gaiter / scarf rim at collar
+  const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.022, 8, 14), vestMat);
+  scarf.rotation.x = Math.PI / 2;
+  scarf.position.set(0, 0.045, 0.004);
+  headGroup.add(scarf);
+
+  // Side belt tackle pouch & leather sheath for realism from 3rd-person view
+  const hipPouch = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.055, 4, 8), leatherMat);
+  hipPouch.scale.set(0.75, 0.95, 1.15);
+  hipPouch.position.set(0.22, 0.06, 0.05);
+  torsoGroup.add(hipPouch);
 
   // Sculpted hair covering nape & back/sides of cranium snugly under the cap
   const backHair = new THREE.Mesh(
@@ -401,7 +440,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     headGroup.add(ear);
   });
 
-  // Snug Contoured Baseball / Angler Cap with Curved Peak
+  // Snug Contoured Baseball / Angler Cap with Curved Peak + stitched emblem patch
   const capCrown = new THREE.Mesh(
     new THREE.SphereGeometry(0.127, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
     capMat,
@@ -410,6 +449,11 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   capCrown.position.set(0, 0.18, 0.005);
   capCrown.rotation.x = -0.1;
   headGroup.add(capCrown);
+
+  const capPatch = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.028, 0.008), vestMat);
+  capPatch.position.set(0, 0.228, 0.114);
+  capPatch.rotation.x = -0.35;
+  headGroup.add(capPatch);
 
   const brimGeo = new THREE.CylinderGeometry(0.114, 0.124, 0.012, 14, 1, false, -Math.PI * 0.44, Math.PI * 0.88);
   brimGeo.scale(1.0, 1.0, 1.4);
@@ -1879,14 +1923,27 @@ export function createNpcAnglerRig(
   const capMat = new THREE.MeshStandardMaterial({ color: capHex, roughness: 0.82 });
   const blankMat = new THREE.MeshStandardMaterial({ color: 0x2b3626, roughness: 0.4, metalness: 0.28 });
 
-  // Grounded boots + legs
-  [-0.125, 0.125].forEach((lx) => {
-    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.66, 4, 8), trouserMat);
-    leg.position.set(lx, 0.44, 0);
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.12, 0.26), bootMat);
-    boot.position.set(lx, 0.06, 0.05);
-    root.add(leg, boot);
-  });
+  // Grounded articulated legs + boots (animated while walking along shoreline!)
+  const leftLegPivot = new THREE.Group();
+  leftLegPivot.position.set(-0.125, 0.88, 0);
+  const lLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.62, 4, 8), trouserMat);
+  lLeg.position.set(0, -0.44, 0);
+  const lBoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.12, 4, 8), bootMat);
+  lBoot.rotation.x = Math.PI / 2;
+  lBoot.scale.set(1.0, 1.0, 0.78);
+  lBoot.position.set(0, -0.82, 0.05);
+  leftLegPivot.add(lLeg, lBoot);
+
+  const rightLegPivot = new THREE.Group();
+  rightLegPivot.position.set(0.125, 0.88, 0);
+  const rLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.62, 4, 8), trouserMat);
+  rLeg.position.set(0, -0.44, 0);
+  const rBoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.12, 4, 8), bootMat);
+  rBoot.rotation.x = Math.PI / 2;
+  rBoot.scale.set(1.0, 1.0, 0.78);
+  rBoot.position.set(0, -0.82, 0.05);
+  rightLegPivot.add(rLeg, rBoot);
+  root.add(leftLegPivot, rightLegPivot);
 
   const torsoGroup = new THREE.Group();
   torsoGroup.position.set(0, 0.9, 0);
@@ -1897,12 +1954,21 @@ export function createNpcAnglerRig(
   torso.scale.set(1.16, 1.0, 0.78);
   torsoGroup.add(torso);
 
+  // Subtle utility vest collar
+  const vestBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.215, 0.215, 0.22, 10),
+    new THREE.MeshStandardMaterial({ color: 0x7c7056, roughness: 0.9 }),
+  );
+  vestBand.scale.set(1.12, 1.0, 0.8);
+  vestBand.position.y = 0.26;
+  torsoGroup.add(vestBand);
+
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 0.6, 0.01);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 12, 10), skinMat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 12), skinMat);
   head.scale.set(0.92, 1.08, 0.96);
   const cap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.134, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+    new THREE.SphereGeometry(0.134, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
     capMat,
   );
   cap.position.y = 0.025;
@@ -1981,38 +2047,125 @@ export function createNpcAnglerRig(
   line.frustumCulled = false;
   root.add(line);
 
+  // Simple caught fish prop held briefly when NPC lands a fish
+  const heldFish = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.055, 0.24, 4, 8),
+    new THREE.MeshStandardMaterial({ color: 0x8fb5a3, roughness: 0.28, metalness: 0.25 }),
+  );
+  heldFish.position.set(0.05, 0.26, 0.58);
+  heldFish.rotation.z = Math.PI / 2;
+  heldFish.visible = false;
+  torsoGroup.add(heldFish);
+
   enableShadows(root, true, true);
   shadowDisc.castShadow = false;
   shadowDisc.receiveShadow = false;
   line.castShadow = false;
 
   const tmpTip = new THREE.Vector3();
+  const basePos = new THREE.Vector3();
+  let basePosCaptured = false;
+  let baseRotY = 0;
 
+  // 28-second living angler cycle:
+  // 0..10s waiting/watching · 10..13s reeling bite · 13..16s lifting fish · 16..20s walking left/right · 20..22s casting · 22..28s resting/watching
   const update = (elapsed: number, waterSurfaceY: number) => {
+    if (!basePosCaptured) {
+      basePos.copy(root.position);
+      baseRotY = root.rotation.y;
+      basePosCaptured = true;
+    }
+
     const t = elapsed + phaseOffset;
-    const nibble = Math.sin(t * 0.42) > 0.88 ? Math.sin(t * 14) * 0.055 : 0;
-    torsoGroup.rotation.x = 0.04 + Math.sin(t * 1.45) * 0.018;
-    headGroup.rotation.y = Math.sin(t * 0.55) * 0.18;
-    rodAnchor.rotation.x = -0.34 + Math.sin(t * 1.3) * 0.018 + nibble * 0.4;
+    const cycle = ((t % 28) + 28) % 28;
+    const isReeling = cycle >= 10 && cycle < 13;
+    const isLifting = cycle >= 13 && cycle < 16;
+    const isWalking = cycle >= 16 && cycle < 20;
+    const isCasting = cycle >= 20 && cycle < 22;
+
+    // Gentle shoreline stroll offset so NPCs genuinely relocate along the bank
+    const strollOffset = Math.sin(t * 0.14) * 1.9;
+    const walkingSpeed = isWalking ? Math.cos(t * 0.14) : 0;
+    const rightX = Math.cos(baseRotY);
+    const rightZ = -Math.sin(baseRotY);
+    root.position.x = basePos.x + rightX * strollOffset;
+    root.position.z = basePos.z + rightZ * strollOffset;
+
+    if (isWalking) {
+      const stride = Math.sin(t * 6.5) * 0.36;
+      leftLegPivot.rotation.x = stride;
+      rightLegPivot.rotation.x = -stride;
+      torsoGroup.position.y = 0.9 + Math.abs(Math.sin(t * 6.5)) * 0.035;
+      torsoGroup.rotation.y = walkingSpeed * 0.25;
+      root.rotation.y = baseRotY + walkingSpeed * 0.35;
+      rodAnchor.rotation.x = -0.62;
+      bobber.visible = false;
+      line.visible = false;
+      heldFish.visible = false;
+      bucket.visible = false;
+    } else {
+      leftLegPivot.rotation.x *= 0.85;
+      rightLegPivot.rotation.x *= 0.85;
+      root.rotation.y = baseRotY + Math.sin(t * 0.22) * 0.12;
+      torsoGroup.rotation.y = Math.sin(t * 0.48) * 0.12;
+      torsoGroup.position.y = 0.9 + Math.sin(t * 1.9) * 0.012;
+      bucket.visible = true;
+    }
+
+    if (isCasting) {
+      const castT = (cycle - 20) / 2;
+      const whip = castT < 0.45 ? -0.95 : -0.95 + (castT - 0.45) * 1.3;
+      rodAnchor.rotation.x = whip;
+      torsoGroup.rotation.x = castT < 0.45 ? -0.14 : 0.12;
+      bobber.visible = castT > 0.65;
+      line.visible = bobber.visible;
+      heldFish.visible = false;
+    } else if (isReeling) {
+      torsoGroup.rotation.x = -0.06 + Math.sin(t * 8.5) * 0.04;
+      rodAnchor.rotation.x = -0.58 + Math.sin(t * 10.0) * 0.08;
+      rightArm.rotation.x = Math.sin(t * 11.0) * 0.18;
+      bobber.visible = true;
+      line.visible = true;
+      heldFish.visible = false;
+    } else if (isLifting) {
+      torsoGroup.rotation.x = -0.1;
+      rodAnchor.rotation.x = -0.92;
+      heldFish.visible = true;
+      heldFish.rotation.y = Math.sin(t * 9.0) * 0.25;
+      bobber.visible = false;
+      line.visible = false;
+    } else if (!isWalking) {
+      const nibble = Math.sin(t * 0.42) > 0.86 ? Math.sin(t * 14) * 0.065 : 0;
+      torsoGroup.rotation.x = 0.04 + Math.sin(t * 1.45) * 0.022;
+      headGroup.rotation.y = Math.sin(t * 0.55) * 0.28;
+      rightArm.rotation.x = Math.sin(t * 0.9) * 0.05;
+      rodAnchor.rotation.x = -0.34 + Math.sin(t * 1.3) * 0.02 + nibble * 0.45;
+      bobber.visible = true;
+      line.visible = true;
+      heldFish.visible = false;
+    }
 
     const localWaterY = waterSurfaceY - root.position.y;
+    const retrieveDist = isReeling ? 9.4 - ((cycle - 10) / 3) * 5.2 : 9.4;
+    const nibbleBob = !isWalking && !isReeling && !isLifting && Math.sin(t * 0.42) > 0.86 ? Math.sin(t * 14) * 0.055 : 0;
     bobber.position.set(
-      Math.sin(t * 0.7) * 0.18,
-      localWaterY + Math.sin(t * 2.4) * 0.03 + nibble,
-      9.4,
+      Math.sin(t * 0.7) * 0.28,
+      localWaterY + Math.sin(t * 2.4) * 0.03 + nibbleBob,
+      retrieveDist,
     );
 
-    // Compute tip position in root-local coordinates for clean fishing line attachment
-    root.updateMatrixWorld(true);
-    rodTipMarker.getWorldPosition(tmpTip);
-    root.worldToLocal(tmpTip);
-    linePositions[0] = tmpTip.x;
-    linePositions[1] = tmpTip.y;
-    linePositions[2] = tmpTip.z;
-    linePositions[3] = bobber.position.x;
-    linePositions[4] = bobber.position.y + 0.04;
-    linePositions[5] = bobber.position.z;
-    lineGeo.attributes.position.needsUpdate = true;
+    if (line.visible) {
+      root.updateMatrixWorld(true);
+      rodTipMarker.getWorldPosition(tmpTip);
+      root.worldToLocal(tmpTip);
+      linePositions[0] = tmpTip.x;
+      linePositions[1] = tmpTip.y;
+      linePositions[2] = tmpTip.z;
+      linePositions[3] = bobber.position.x;
+      linePositions[4] = bobber.position.y + 0.04;
+      linePositions[5] = bobber.position.z;
+      lineGeo.attributes.position.needsUpdate = true;
+    }
   };
 
   return { root, bobberWorldOffset, update };

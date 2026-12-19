@@ -6,21 +6,27 @@ import {
   Gauge,
   Home,
   Navigation,
-  Volume2,
-  VolumeX,
+  Package,
+  Pause,
 } from 'lucide-react';
 import { VEHICLE_BY_ID } from '../game/data/catalog';
 import type { DrivingTelemetry } from '../game/engine3d/FishingWorld3D';
-import type { CameraMode, DrivingDestination, TerrainType, VehicleClass } from '../game/types';
+import type {
+  CameraMode,
+  DeliveryJobState,
+  DrivingDestination,
+  TerrainType,
+  VehicleClass,
+} from '../game/types';
 
 interface DrivingHudProps {
   destination: DrivingDestination;
   vehicleClass: VehicleClass;
   telemetry: DrivingTelemetry;
   cameraMode: CameraMode;
-  muted: boolean;
+  deliveryJob?: DeliveryJobState | null;
   onToggleCamera: () => void;
-  onToggleMute: () => void;
+  onOpenPause: () => void;
   onDriveInput: (patch: { steer?: number; throttle?: number; brake?: number }) => void;
   onInstantArrive: () => void;
   onRescueToHome: () => void;
@@ -40,9 +46,9 @@ export function DrivingHud({
   vehicleClass,
   telemetry,
   cameraMode,
-  muted,
+  deliveryJob,
   onToggleCamera,
-  onToggleMute,
+  onOpenPause,
   onDriveInput,
   onInstantArrive,
   onRescueToHome,
@@ -50,7 +56,7 @@ export function DrivingHud({
 }: DrivingHudProps) {
   const vehicle = VEHICLE_BY_ID[vehicleClass];
   const vehicleSuitable = vehicle.allowedTerrains.includes(destination.terrain);
-  const canFastArrive = vehicleSuitable && !telemetry.isStuck;
+  const canFastArrive = vehicleSuitable && !telemetry.isStuck && !deliveryJob;
   const bearingDeg = Math.round((telemetry.compassBearingRad * 180) / Math.PI);
   const visiblePointers = telemetry.openWorld ? telemetry.navTargets.slice(0, 4) : [];
 
@@ -115,6 +121,37 @@ export function DrivingHud({
               />
             </div>
 
+            {deliveryJob && (
+              <div
+                data-testid="driving-delivery-status"
+                className="mt-1.5 pt-1.5 border-t border-white/10 space-y-1 text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#f5d58e] truncate">
+                    <Package className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {deliveryJob.stage === 'to_pickup' && `Едьте на погрузку (${deliveryJob.cargoName})`}
+                      {deliveryJob.stage === 'loading' && 'Идёт погрузка груза...'}
+                      {deliveryJob.stage === 'to_dropoff' && `Везите груз на выгрузку (${deliveryJob.cargoWeightKg} кг)`}
+                      {deliveryJob.stage === 'unloading' && 'Идёт выгрузка груза...'}
+                      {deliveryJob.stage === 'completed' && 'Рейс выполнен!'}
+                    </span>
+                  </span>
+                  <span className="font-mono-num text-[#9fd8b5] shrink-0">
+                    +{deliveryJob.payRubles} ₽
+                  </span>
+                </div>
+                {(deliveryJob.stage === 'loading' || deliveryJob.stage === 'unloading') && (
+                  <div className="h-1.5 bg-black/55 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#5ec98f] transition-all duration-100"
+                      style={{ width: `${Math.round(deliveryJob.progress * 100)}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Live Road Condition / Mud Bogging Meter */}
             {(telemetry.activeHazardLabel || telemetry.bogLevel > 0.14) && (
               <div className="mt-1.5 pt-1 border-t border-white/10 flex items-center justify-between gap-2 text-[11px]">
@@ -174,11 +211,11 @@ export function DrivingHud({
 
             <button
               type="button"
-              onClick={onToggleMute}
-              aria-label={muted ? 'Включить звук' : 'Выключить звук'}
+              onClick={onOpenPause}
+              aria-label="Пауза и настройки"
               className="hud-panel hud-compact-utility-icon w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[#dce6dd] cursor-pointer shrink-0"
             >
-              {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              <Pause className="w-4 h-4" />
             </button>
 
             <button

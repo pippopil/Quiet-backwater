@@ -12,7 +12,9 @@ import type {
   ActiveFightState,
   AppShellState,
   CameraMode,
+  DeliveryStage,
   FishingPhase,
+  GraphicsQuality,
   RigType,
   SceneMode,
   SpinningRetrieveStyle,
@@ -23,6 +25,8 @@ import type {
   WaterBody,
   WeatherState,
 } from '../types';
+import { evaluateWaterZoneBite, type WaterZoneEvaluation } from '../fishMigration';
+import { pickSpearfishingTargets, type SpearfishingTargetSpec } from '../spearfishing';
 import {
   createAnglerRig,
   createLakesideCabin,
@@ -53,6 +57,7 @@ import {
   computeAdaptiveExposure,
   computeSpatialAudioPan,
   computeWindDriftOffset,
+  getGraphicsQualityProfile,
   snapShadowTarget,
 } from './renderTuning';
 import {
@@ -150,6 +155,10 @@ export interface WorldCallbacks {
     kind: 'tree' | 'rock' | 'log' | 'barrier' | 'ditch',
   ) => void;
   onAnglerPositionChange?: (castDepthM: number) => void;
+  onWaterZoneChange?: (zone: WaterZoneEvaluation) => void;
+  onDeliveryProgress?: (stage: DeliveryStage, progress: number) => void;
+  onSpearfishingTelemetry?: (depthM: number, targetName: string | null, swimmingFast: boolean) => void;
+  onSpearfishingHit?: (target: SpearfishingTargetSpec) => void;
   onTimeUpdate?: (timeHours: number, timeOfDay: TimeOfDay) => void;
   onHomeProximityChange?: (nearCar: boolean, nearBench: boolean) => void;
 }
@@ -388,6 +397,13 @@ export class FishingWorld3D {
   private camera: THREE.PerspectiveCamera;
   private isSoftwareGl: boolean;
   private isMobile: boolean;
+  private graphicsQuality: GraphicsQuality = 'high';
+  private usePostProcessing = true;
+  private minFrameMs = 0;
+  private lastRenderMs = 0;
+  private renderPaused = false;
+  private tabHidden = false;
+  private visibilityHandler: (() => void) | null = null;
   private shadowMapSize: number;
   private textures: TextureBundle;
   private callbacks: WorldCallbacks;
@@ -396,6 +412,44 @@ export class FishingWorld3D {
   private photoMode = false;
   private photoFocusM = 12;
   private photoAperture = 0.0016;
+
+  // Rented Boat state
+  private inBoat = false;
+  private boatAnchored = false;
+  private boatHeading = -2.45;
+  private boatSpeed = 0;
+  private boatWakeTimer = 0;
+  private lastZoneEmitTime = 0;
+
+  // 2-step Cargo Delivery checkpoint state
+  private deliveryJobActive = false;
+  private deliveryStage: DeliveryStage = 'to_pickup';
+  private deliveryProgress = 0;
+  private deliveryCargoMassFactor = 1.0;
+  private pickupZoneArch: THREE.Group | null = null;
+
+  // 3D Spearfishing Underwater Mode
+  private spearfishingGroup: THREE.Group;
+  private spearGunGroup: THREE.Group;
+  private harpoonMesh: THREE.Mesh;
+  private harpoonActive = false;
+  private harpoonPos = new THREE.Vector3();
+  private harpoonVel = new THREE.Vector3();
+  private harpoonLife = 0;
+  private spearPos = new THREE.Vector3(0, -1.8, 0);
+  private spearYaw = 0;
+  private spearPitch = -0.05;
+  private spearAimedTargetId: string | null = null;
+  private spearFishActors: Array<{
+    spec: SpearfishingTargetSpec;
+    mesh: THREE.Group;
+    angle: number;
+    radiusX: number;
+    radiusZ: number;
+    dir: number;
+    alive: boolean;
+  }> = [];
+  private lastSpearEmitTime = 0;
 
   // Dynamic Lighting & Atmospheric Sky
   private sunLight: THREE.DirectionalLight;
@@ -589,16 +643,24 @@ export class FishingWorld3D {
     this.timeHours = initialWeather.timeHours ?? timeOfDayToDefaultHour(initialWeather.timeOfDay);
     this.isSoftwareGl = detectSoftwareGl();
     this.isMobile =
-      typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-    const maxDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.75 : 2);
+      typeof navigator !== 'undefined' &&
+      (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+        (typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false)));
+    this.graphicsQuality = this.isMobile ? 'eco' : 'high';
+    const initialProfile = getGraphicsQualityProfile(this.graphicsQuality, this.isSoftwareGl);
+    this.usePostProcessing = initialProfile.usePostProcessing;
+    this.minFrameMs = this.isSoftwareGl ? 0 : initialProfile.minFrameMs;
+    const maxDpr = this.isSoftwareGl
+      ? 1
+      : Math.min(window.devicePixelRatio || 1, initialProfile.maxDpr);
     this.drs = new AdaptiveResolutionController(maxDpr);
 
     // Renderer with AgX Tone Mapping, disabled unused alpha/stencil buffers & optimized soft shadows
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && this.graphicsQuality !== 'eco',
       alpha: false,
       stencil: false,
-      powerPreference: 'high-performance',
+      powerPreference: this.graphicsQuality === 'eco' ? 'low-power' : 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.AgXToneMapping;
@@ -627,7 +689,7 @@ export class FishingWorld3D {
     this.scene.environment = this.envMapTex;
     this.scene.environmentIntensity = 0.78;
 
-    // Cinematic Post-Processing Pipeline (RenderPass -> SMAAPass -> UnrealBloomPass -> BokehPass [Photo Mode] -> OutputPass)
+    // Cinematic Post-Processing Pipeline (skipped in Eco mode / software WebGL to save mobile battery & heat!)
     if (!this.isSoftwareGl) {
       const pr = this.renderer.getPixelRatio();
       this.composer = new EffectComposer(this.renderer);
@@ -644,6 +706,7 @@ export class FishingWorld3D {
         0.52,
         1.08, // HDR threshold — only sun disc, sparkling water highlights & lamps bloom!
       );
+      this.bloomPass.enabled = initialProfile.enableBloom;
       this.composer.addPass(this.bloomPass);
 
       // Depth-of-Field Bokeh pass stays disabled during normal gameplay and activates ONLY in Photo Mode
@@ -656,6 +719,50 @@ export class FishingWorld3D {
       this.composer.addPass(this.bokehPass);
 
       this.composer.addPass(new OutputPass());
+    }
+
+    // Dedicated underwater spearfishing scene group
+    this.spearfishingGroup = new THREE.Group();
+    this.spearfishingGroup.visible = false;
+    this.scene.add(this.spearfishingGroup);
+    const sg = new THREE.Group();
+    const sgBody = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.022, 0.78, 8),
+      new THREE.MeshStandardMaterial({ color: 0x22292d, roughness: 0.45, metalness: 0.6 }),
+    );
+    sgBody.rotation.x = Math.PI / 2;
+    const sgTip = new THREE.Mesh(
+      new THREE.ConeGeometry(0.016, 0.14, 6),
+      new THREE.MeshStandardMaterial({ color: 0xd0d8de, roughness: 0.2, metalness: 0.92 }),
+    );
+    sgTip.rotation.x = -Math.PI / 2;
+    sgTip.position.z = -0.46;
+    const sgGrip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.032, 0.12, 0.05),
+      new THREE.MeshStandardMaterial({ color: 0xd49a38, roughness: 0.5 }),
+    );
+    sgGrip.position.set(0, -0.06, 0.26);
+    sg.add(sgBody, sgTip, sgGrip);
+    this.spearGunGroup = sg;
+    this.spearfishingGroup.add(this.spearGunGroup);
+
+    this.harpoonMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.008, 0.01, 0.65, 6),
+      new THREE.MeshStandardMaterial({ color: 0xe6edf2, roughness: 0.15, metalness: 0.95 }),
+    );
+    this.harpoonMesh.visible = false;
+    this.spearfishingGroup.add(this.harpoonMesh);
+
+    if (typeof document !== 'undefined') {
+      this.tabHidden = document.hidden;
+      this.visibilityHandler = () => {
+        this.tabHidden = document.hidden;
+        if (!this.tabHidden) {
+          this.lastFrameMs = performance.now();
+          this.fixedLoop.reset();
+        }
+      };
+      document.addEventListener('visibilitychange', this.visibilityHandler);
     }
 
     // High-Fidelity Procedural Texture Suite
@@ -676,7 +783,7 @@ export class FishingWorld3D {
     this.sunLight = new THREE.DirectionalLight(0xffe1b5, 2.2);
     this.sunLight.position.set(35, 28, -42);
     this.sunLight.castShadow = true;
-    this.shadowMapSize = this.isSoftwareGl || this.isMobile ? 1024 : 2048;
+    this.shadowMapSize = initialProfile.shadowMapSize;
     this.sunLight.shadow.mapSize.set(this.shadowMapSize, this.shadowMapSize);
     this.sunLight.shadow.camera.near = 2;
     this.sunLight.shadow.camera.far = 160;
@@ -1895,14 +2002,215 @@ export class FishingWorld3D {
     this.updateDynamicAtmosphere();
   }
 
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    this.graphicsQuality = quality;
+    const profile = getGraphicsQualityProfile(quality, this.isSoftwareGl);
+    this.usePostProcessing = profile.usePostProcessing;
+    this.minFrameMs = this.isSoftwareGl ? 0 : profile.minFrameMs;
+    if (this.bloomPass) {
+      this.bloomPass.enabled = profile.enableBloom;
+    }
+    if (this.shadowMapSize !== profile.shadowMapSize) {
+      this.shadowMapSize = profile.shadowMapSize;
+      this.sunLight.shadow.mapSize.set(this.shadowMapSize, this.shadowMapSize);
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
+    }
+    const maxDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, profile.maxDpr);
+    this.drs = new AdaptiveResolutionController(maxDpr);
+    this.applyPixelRatio(this.drs.getCurrentPixelRatio());
+    this.container.dataset.graphicsQuality = quality;
+  }
+
+  public setRenderPaused(paused: boolean): void {
+    this.renderPaused = paused;
+    if (!paused) {
+      this.lastFrameMs = performance.now();
+      this.fixedLoop.reset();
+    }
+  }
+
+  public setBoatState(inBoat: boolean, anchored: boolean): void {
+    const wasInBoat = this.inBoat;
+    this.inBoat = inBoat;
+    this.boatAnchored = anchored;
+    this.container.dataset.inBoat = inBoat ? '1' : '0';
+    if (inBoat && !wasInBoat) {
+      // Board moored boat right beside the pier
+      this.boatSpeed = 0;
+      this.boatHeading = Math.PI;
+      this.mooredBoat.position.set(this.mooredBoat.position.x, 0.04, Math.min(-14.5, this.mooredBoat.position.z));
+      this.anglerPos.set(this.mooredBoat.position.x, 0.36, this.mooredBoat.position.z);
+      this.anglerYaw = Math.PI;
+      this.anglerVelX = 0;
+      this.anglerVelZ = 0;
+    } else if (!inBoat && wasInBoat) {
+      // Step safely back onto the pier & moor the boat beside it
+      this.boatSpeed = 0;
+      this.mooredBoat.position.set(-5.2, 0.04, -13.4);
+      this.mooredBoat.rotation.y = -2.45;
+      this.anglerPos.set(0, PIER_DECK_Y, -7.8);
+      this.anglerYaw = Math.PI;
+      this.anglerVelX = 0;
+      this.anglerVelZ = 0;
+    }
+  }
+
+  public setDeliveryJob(active: boolean, cargoWeightKg = 0): void {
+    this.deliveryJobActive = active;
+    this.deliveryStage = 'to_pickup';
+    this.deliveryProgress = 0;
+    this.deliveryCargoMassFactor = active ? Math.max(0.76, 1.0 - cargoWeightKg / 3200) : 1.0;
+    if (this.pickupZoneArch) {
+      this.pickupZoneArch.visible = false;
+    }
+  }
+
+  public buildSpearfishingScene(water: WaterBody): void {
+    while (this.spearfishingGroup.children.length > 0) {
+      this.spearfishingGroup.remove(this.spearfishingGroup.children[0]);
+    }
+    this.spearFishActors = [];
+    this.harpoonActive = false;
+    this.spearPos.set(0, -1.8, 0);
+    this.spearYaw = 0;
+    this.spearPitch = -0.05;
+
+    // Sandy lakebed
+    const bed = new THREE.Mesh(
+      new THREE.CircleGeometry(46, 32),
+      new THREE.MeshStandardMaterial({ color: 0x2e4a44, roughness: 0.96 }),
+    );
+    bed.rotation.x = -Math.PI / 2;
+    bed.position.y = -6.2;
+    this.spearfishingGroup.add(bed);
+
+    // Underwater boulders & swaying kelp tufts
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x3b4d49, roughness: 0.9 });
+    const kelpMat = new THREE.MeshStandardMaterial({ color: 0x1e5c42, roughness: 0.85, side: THREE.DoubleSide });
+    for (let i = 0; i < 22; i++) {
+      const a = (i / 22) * Math.PI * 2 + (i % 3) * 0.25;
+      const r = 6 + (i % 5) * 6.2;
+      const rock = new THREE.Mesh(this.boulderGeo, rockMat);
+      const s = 0.7 + (i % 4) * 0.55;
+      rock.scale.set(s * 1.2, s * 0.65, s);
+      rock.position.set(Math.cos(a) * r, -6.0, Math.sin(a) * r);
+      this.spearfishingGroup.add(rock);
+
+      const kelp = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 2.8 + (i % 3) * 0.8), kelpMat);
+      kelp.position.set(Math.cos(a + 0.08) * (r - 1.1), -4.6, Math.sin(a + 0.08) * (r - 1.1));
+      kelp.rotation.y = a;
+      this.spearfishingGroup.add(kelp);
+    }
+
+    // Swimming 3D target fish matching water body species
+    const targets = pickSpearfishingTargets(water, 12);
+    for (let i = 0; i < targets.length; i++) {
+      const spec = targets[i];
+      const fish = new THREE.Group();
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: spec.color,
+        roughness: 0.26,
+        metalness: 0.3,
+      });
+      const bellyMat = new THREE.MeshStandardMaterial({
+        color: spec.bellyColor,
+        roughness: 0.3,
+        metalness: 0.2,
+      });
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.56, 6, 10), bodyMat);
+      torso.rotation.x = Math.PI / 2;
+      torso.scale.set(0.48, 1.0, 0.92);
+      const belly = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.44, 4, 8), bellyMat);
+      belly.rotation.x = Math.PI / 2;
+      belly.position.y = -0.05;
+      belly.scale.set(0.42, 1.0, 0.72);
+      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.26, 4), bodyMat);
+      tail.rotation.x = Math.PI / 2;
+      tail.scale.set(0.22, 1.0, 1.0);
+      tail.position.z = 0.44;
+      fish.add(torso, belly, tail);
+      fish.scale.setScalar(spec.sizeScale);
+
+      const angle = (i / targets.length) * Math.PI * 2;
+      const radiusX = 7 + (i % 4) * 4.5;
+      const radiusZ = 8 + ((i + 1) % 4) * 4.2;
+      fish.position.set(Math.cos(angle) * radiusX, -Math.min(5.2, spec.depthM), Math.sin(angle) * radiusZ);
+      this.spearfishingGroup.add(fish);
+
+      this.spearFishActors.push({
+        spec,
+        mesh: fish,
+        angle,
+        radiusX,
+        radiusZ,
+        dir: i % 2 === 0 ? 1 : -1,
+        alive: true,
+      });
+    }
+
+    // Re-attach speargun and harpoon
+    this.spearfishingGroup.add(this.spearGunGroup);
+    this.harpoonMesh.visible = false;
+    this.spearfishingGroup.add(this.harpoonMesh);
+
+    // Subtle underwater sun-shaft planes
+    const rayMat = new THREE.MeshBasicMaterial({
+      color: 0x7adbe8,
+      transparent: true,
+      opacity: 0.08,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 6; i++) {
+      const shaft = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 12), rayMat);
+      shaft.position.set((i - 2.5) * 6.5, -0.8, -8 - (i % 2) * 8);
+      shaft.rotation.z = 0.22;
+      this.spearfishingGroup.add(shaft);
+    }
+  }
+
+  public shootSpeargun(): boolean {
+    if (this.sceneMode !== 'spearfishing' || this.harpoonActive) return false;
+    this.harpoonActive = true;
+    this.harpoonLife = 1.1;
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    this.harpoonPos.copy(this.camera.position).addScaledVector(dir, 0.8);
+    this.harpoonVel.copy(dir).multiplyScalar(22);
+    this.harpoonMesh.position.copy(this.harpoonPos);
+    this.harpoonMesh.visible = true;
+    this.harpoonMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    return true;
+  }
+
   public setSceneMode(mode: SceneMode): void {
     this.sceneMode = mode;
     this.homeGroup.visible = mode === 'home';
     this.fishingGroup.visible = mode === 'fishing';
     this.drivingGroup.visible = mode === 'driving';
+    this.spearfishingGroup.visible = mode === 'spearfishing';
+    this.skyMesh.visible = mode !== 'spearfishing';
     this.container.dataset.scene = mode;
 
+    if (mode === 'spearfishing') {
+      this.buildSpearfishingScene(this.currentWater);
+      this.scene.background = new THREE.Color(0x0d3c47);
+      this.scene.fog = new THREE.FogExp2(0x0f4957, 0.048);
+      this.camera.position.copy(this.spearPos);
+      this.camPosCurrent.copy(this.spearPos);
+      return;
+    }
+
+    this.scene.background = null;
+    this.scene.fog = new THREE.FogExp2(
+      this.currentWater.palette.fogColor,
+      this.currentWater.palette.fogDensity,
+    );
+
     if (mode === 'home') {
+      this.inBoat = false;
+      this.boatAnchored = false;
+      this.container.dataset.inBoat = '0';
       if (this.angler.root.parent !== this.homeGroup) {
         this.homeGroup.add(this.angler.root);
       }
@@ -1927,7 +2235,9 @@ export class FishingWorld3D {
         this.fishingGroup.add(this.angler.root);
       }
       this.angler.rodAnchor.visible = this.rodEquipped;
-      this.anglerPos.set(0, PIER_DECK_Y, -7.8);
+      if (!this.inBoat) {
+        this.anglerPos.set(0, PIER_DECK_Y, -7.8);
+      }
       this.anglerVelX = 0;
       this.anglerVelZ = 0;
       this.anglerYaw = Math.PI;
@@ -1995,6 +2305,36 @@ export class FishingWorld3D {
       const finishY = driveTerrainHeightAt(finishX, -this.driveTargetDistM, terrain, this.driveHazards, false);
       this.finishArch.position.set(finishX, finishY, -this.driveTargetDistM);
       this.finishArch.rotation.y = roadTangentAngle(-this.driveTargetDistM, terrain);
+
+      // Build or place amber Cargo Loading Zone arch at ~38% distance for 2-step delivery contracts
+      if (this.deliveryJobActive) {
+        if (!this.pickupZoneArch) {
+          const pArch = new THREE.Group();
+          const postMat = new THREE.MeshStandardMaterial({ color: 0xe6a12e, roughness: 0.42, emissive: 0x3b2400 });
+          const crateMat = new THREE.MeshStandardMaterial({ color: 0x9b6d3f, roughness: 0.88 });
+          [-4.2, 4.2].forEach((px) => {
+            const post = new THREE.Mesh(new THREE.BoxGeometry(0.42, 4.2, 0.42), postMat);
+            post.position.set(px, 2.1, 0);
+            pArch.add(post);
+          });
+          const beam = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.48, 0.48), postMat);
+          beam.position.set(0, 4.1, 0);
+          pArch.add(beam);
+          const crate = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.0, 1.4), crateMat);
+          crate.position.set(5.4, 0.5, 0.8);
+          pArch.add(crate);
+          this.pickupZoneArch = pArch;
+          this.drivingGroup.add(pArch);
+        }
+        const pickupZ = -Math.round(this.driveTargetDistM * 0.38);
+        const pickupX = roadCenterX(pickupZ, terrain);
+        const pickupY = driveTerrainHeightAt(pickupX, pickupZ, terrain, this.driveHazards, false);
+        this.pickupZoneArch.position.set(pickupX, pickupY, pickupZ);
+        this.pickupZoneArch.rotation.y = roadTangentAngle(pickupZ, terrain);
+        this.pickupZoneArch.visible = true;
+      } else if (this.pickupZoneArch) {
+        this.pickupZoneArch.visible = false;
+      }
 
       this.rebuildRoadsideProps(terrain, this.driveTargetDistM);
     }
@@ -3556,46 +3896,94 @@ export class FishingWorld3D {
       }
       this.lookYawOffset = THREE.MathUtils.damp(this.lookYawOffset, 0, 8, dt);
 
-      // Smooth human walking inertia (natural start acceleration & gentle foot-plant deceleration)
-      const moveSpeed = 3.75;
-      const prevX = this.anglerPos.x;
-      const prevZ = this.anglerPos.z;
-      const fX = Math.sin(this.anglerYaw);
-      const fZ = Math.cos(this.anglerYaw);
-      const rX = -fZ;
-      const rZ = fX;
+      if (this.inBoat && !this.boatAnchored) {
+        // Row/pilot the rented fishing boat smoothly across the lake inside water bounds
+        const maxBoatSpeed = 6.4;
+        const turnInput = Math.abs(this.input.moveX) > 0.05 ? this.input.moveX : 0;
+        const thrustInput = Math.abs(this.input.moveY) > 0.05 ? this.input.moveY : 0;
+        this.boatHeading -= turnInput * 1.45 * dt;
+        const targetSpeed = thrustInput * maxBoatSpeed;
+        this.boatSpeed = THREE.MathUtils.damp(this.boatSpeed, targetSpeed, 2.8, dt);
 
-      let desiredVelX = 0;
-      let desiredVelZ = 0;
-      if (Math.abs(this.input.moveX) > 0.05 || Math.abs(this.input.moveY) > 0.05) {
-        const mag = Math.hypot(this.input.moveX, this.input.moveY);
-        const mx = mag > 1 ? this.input.moveX / mag : this.input.moveX;
-        const my = mag > 1 ? this.input.moveY / mag : this.input.moveY;
-        // Real people walk slightly slower when side-stepping or backing up
-        const speedMod = my < -0.1 ? 0.72 : Math.abs(mx) > 0.5 && Math.abs(my) < 0.2 ? 0.82 : 1.0;
-        desiredVelX = (rX * mx + fX * my) * moveSpeed * speedMod;
-        desiredVelZ = (rZ * mx + fZ * my) * moveSpeed * speedMod;
-      }
-
-      const accelK = desiredVelX === 0 && desiredVelZ === 0 ? 9.2 : 6.8;
-      this.anglerVelX = THREE.MathUtils.damp(this.anglerVelX, desiredVelX, accelK, dt);
-      this.anglerVelZ = THREE.MathUtils.damp(this.anglerVelZ, desiredVelZ, accelK, dt);
-      if (Math.hypot(this.anglerVelX, this.anglerVelZ) < 0.025 && desiredVelX === 0 && desiredVelZ === 0) {
+        const nextBX = this.mooredBoat.position.x + Math.sin(this.boatHeading) * this.boatSpeed * dt;
+        const nextBZ = this.mooredBoat.position.z + Math.cos(this.boatHeading) * this.boatSpeed * dt;
+        if (isPointOverWater(nextBX, nextBZ, 3.2)) {
+          this.mooredBoat.position.x = nextBX;
+          this.mooredBoat.position.z = nextBZ;
+        } else {
+          this.boatSpeed *= 0.2;
+        }
+        this.mooredBoat.rotation.y = this.boatHeading + Math.PI;
+        this.anglerPos.set(this.mooredBoat.position.x, 0.36, this.mooredBoat.position.z);
+        this.anglerYaw = this.boatHeading;
+        walkSpeed = 0;
+        strafeSpeed = 0;
+        this.boatWakeTimer -= dt;
+        if (Math.abs(this.boatSpeed) > 0.8 && this.boatWakeTimer <= 0) {
+          this.boatWakeTimer = 0.26;
+          this.spawnSurfaceActivity(
+            'fish_ring',
+            this.mooredBoat.position.x - Math.sin(this.boatHeading) * 1.8,
+            this.mooredBoat.position.z - Math.cos(this.boatHeading) * 1.8,
+            0.75,
+          );
+        }
+      } else if (this.inBoat && this.boatAnchored) {
+        // Seated & anchored in boat, free to aim 360° and cast directly from the boat!
+        this.anglerPos.set(this.mooredBoat.position.x, 0.36, this.mooredBoat.position.z);
         this.anglerVelX = 0;
         this.anglerVelZ = 0;
+        walkSpeed = 0;
+        strafeSpeed = 0;
+      } else {
+        // Smooth human walking inertia (natural start acceleration & gentle foot-plant deceleration)
+        const moveSpeed = 3.75;
+        const prevX = this.anglerPos.x;
+        const prevZ = this.anglerPos.z;
+        const fX = Math.sin(this.anglerYaw);
+        const fZ = Math.cos(this.anglerYaw);
+        const rX = -fZ;
+        const rZ = fX;
+
+        let desiredVelX = 0;
+        let desiredVelZ = 0;
+        if (Math.abs(this.input.moveX) > 0.05 || Math.abs(this.input.moveY) > 0.05) {
+          const mag = Math.hypot(this.input.moveX, this.input.moveY);
+          const mx = mag > 1 ? this.input.moveX / mag : this.input.moveX;
+          const my = mag > 1 ? this.input.moveY / mag : this.input.moveY;
+          // Real people walk slightly slower when side-stepping or backing up
+          const speedMod = my < -0.1 ? 0.72 : Math.abs(mx) > 0.5 && Math.abs(my) < 0.2 ? 0.82 : 1.0;
+          desiredVelX = (rX * mx + fX * my) * moveSpeed * speedMod;
+          desiredVelZ = (rZ * mx + fZ * my) * moveSpeed * speedMod;
+        }
+
+        const accelK = desiredVelX === 0 && desiredVelZ === 0 ? 9.2 : 6.8;
+        this.anglerVelX = THREE.MathUtils.damp(this.anglerVelX, desiredVelX, accelK, dt);
+        this.anglerVelZ = THREE.MathUtils.damp(this.anglerVelZ, desiredVelZ, accelK, dt);
+        if (Math.hypot(this.anglerVelX, this.anglerVelZ) < 0.025 && desiredVelX === 0 && desiredVelZ === 0) {
+          this.anglerVelX = 0;
+          this.anglerVelZ = 0;
+        }
+
+        const targetX = prevX + this.anglerVelX * dt;
+        const targetZ = prevZ + this.anglerVelZ * dt;
+        const resolved = resolveAnglerMovement(prevX, prevZ, targetX, targetZ, this.fishingObstacles);
+        this.anglerPos.set(resolved.x, resolved.y, resolved.z);
+
+        const actualDx = this.anglerPos.x - prevX;
+        const actualDz = this.anglerPos.z - prevZ;
+        walkSpeed = Math.hypot(actualDx, actualDz) / Math.max(0.001, dt);
+        strafeSpeed = (actualDx * rX + actualDz * rZ) / Math.max(0.001, dt);
+        if (walkSpeed > 0.12) {
+          this.walkBobPhase += dt * (2.6 + THREE.MathUtils.clamp(walkSpeed / moveSpeed, 0, 1) * 5.8);
+        }
       }
 
-      const targetX = prevX + this.anglerVelX * dt;
-      const targetZ = prevZ + this.anglerVelZ * dt;
-      const resolved = resolveAnglerMovement(prevX, prevZ, targetX, targetZ, this.fishingObstacles);
-      this.anglerPos.set(resolved.x, resolved.y, resolved.z);
-
-      const actualDx = this.anglerPos.x - prevX;
-      const actualDz = this.anglerPos.z - prevZ;
-      walkSpeed = Math.hypot(actualDx, actualDz) / Math.max(0.001, dt);
-      strafeSpeed = (actualDx * rX + actualDz * rZ) / Math.max(0.001, dt);
-      if (walkSpeed > 0.12) {
-        this.walkBobPhase += dt * (2.6 + THREE.MathUtils.clamp(walkSpeed / moveSpeed, 0, 1) * 5.8);
+      if (this.lastZoneEmitTime === 0 || this.elapsed - this.lastZoneEmitTime > 0.65) {
+        this.lastZoneEmitTime = this.elapsed || 0.001;
+        const zone = evaluateWaterZoneBite(this.anglerPos.x, this.anglerPos.z);
+        this.container.dataset.zoneName = zone.name;
+        this.callbacks.onWaterZoneChange?.(zone);
       }
     } else {
       this.anglerVelX = 0;
@@ -4133,11 +4521,17 @@ export class FishingWorld3D {
     if (!this.activeVehicle) return;
     const spec = VEHICLE_BY_ID[this.activeVehicleClass];
 
+    const loadedThrottleScale =
+      this.deliveryJobActive &&
+      (this.deliveryStage === 'to_dropoff' || this.deliveryStage === 'unloading')
+        ? this.deliveryCargoMassFactor
+        : 1.0;
+
     this.vehState = stepVehiclePhysics(
       this.vehState,
       {
         steer: this.input.steer,
-        throttle: this.input.throttle,
+        throttle: this.input.throttle * loadedThrottleScale,
         brake: this.input.brake,
       },
       spec,
@@ -4337,7 +4731,43 @@ export class FishingWorld3D {
     while (bearing > Math.PI) bearing -= Math.PI * 2;
     while (bearing < -Math.PI) bearing += Math.PI * 2;
 
-    if (distRem <= 12 && !this.driveArrived && !veh.isStuck) {
+    if (this.deliveryJobActive) {
+      if (
+        (this.deliveryStage === 'to_pickup' || this.deliveryStage === 'loading') &&
+        this.pickupZoneArch
+      ) {
+        const dPickup = Math.hypot(
+          this.pickupZoneArch.position.x - veh.x,
+          this.pickupZoneArch.position.z - veh.z,
+        );
+        if (dPickup <= 14 && Math.abs(veh.speedMs) < 6.5) {
+          this.deliveryStage = 'loading';
+          this.deliveryProgress = Math.min(1, this.deliveryProgress + dt / 1.8);
+          this.callbacks.onDeliveryProgress?.('loading', this.deliveryProgress);
+          if (this.deliveryProgress >= 1) {
+            this.deliveryStage = 'to_dropoff';
+            this.deliveryProgress = 0;
+            this.pickupZoneArch.visible = false;
+            this.callbacks.onDeliveryProgress?.('to_dropoff', 0);
+          }
+        }
+      } else if (
+        (this.deliveryStage === 'to_dropoff' || this.deliveryStage === 'unloading') &&
+        distRem <= 14
+      ) {
+        this.deliveryStage = 'unloading';
+        this.vehState.speedMs *= 0.85;
+        this.deliveryProgress = Math.min(1, this.deliveryProgress + dt / 1.8);
+        this.callbacks.onDeliveryProgress?.('unloading', this.deliveryProgress);
+        if (this.deliveryProgress >= 1 && !this.driveArrived) {
+          this.deliveryStage = 'completed';
+          this.driveArrived = true;
+          this.vehState.speedMs = 0;
+          this.callbacks.onDeliveryProgress?.('completed', 1);
+          this.callbacks.onDrivingArrived?.();
+        }
+      }
+    } else if (distRem <= 12 && !this.driveArrived && !veh.isStuck) {
       this.driveArrived = true;
       this.vehState.speedMs = 0;
       this.callbacks.onDrivingArrived?.();
@@ -4450,15 +4880,133 @@ export class FishingWorld3D {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  private updateSpearfishingScene(dt: number): void {
+    // Camera orientation from joystick/drag look
+    this.spearYaw -= this.input.lookX * 1.45 * dt * this.touchSensitivity;
+    this.spearPitch = THREE.MathUtils.clamp(
+      this.spearPitch + this.input.lookY * 1.15 * dt * this.touchSensitivity,
+      -0.85,
+      0.85,
+    );
+    if (Math.abs(this.input.aimDeltaX) > 0.0001) {
+      this.spearYaw -= this.input.aimDeltaX * 0.0045 * this.touchSensitivity;
+      this.input.aimDeltaX = 0;
+    }
+
+    const swimmingFast = Math.hypot(this.input.moveX, this.input.moveY) > 0.55;
+    const speed = swimmingFast ? 4.4 : 2.8;
+    const fwd = new THREE.Vector3(-Math.sin(this.spearYaw), 0, -Math.cos(this.spearYaw));
+    const right = new THREE.Vector3(Math.cos(this.spearYaw), 0, -Math.sin(this.spearYaw));
+    this.spearPos.addScaledVector(fwd, this.input.moveY * speed * dt);
+    this.spearPos.addScaledVector(right, this.input.moveX * speed * dt);
+    const maxR = 26;
+    const dist = Math.hypot(this.spearPos.x, this.spearPos.z);
+    if (dist > maxR) {
+      this.spearPos.x = (this.spearPos.x / dist) * maxR;
+      this.spearPos.z = (this.spearPos.z / dist) * maxR;
+    }
+    this.spearPos.y = THREE.MathUtils.clamp(-1.8 + Math.sin(this.elapsed * 1.2) * 0.06, -5.2, -0.7);
+
+    this.camera.position.copy(this.spearPos);
+    const euler = new THREE.Euler(this.spearPitch, this.spearYaw, 0, 'YXZ');
+    this.camera.quaternion.setFromEuler(euler);
+
+    // Keep speargun mounted slightly lower-right in front of camera
+    const gunOffset = new THREE.Vector3(0.24, -0.18, -0.45).applyQuaternion(this.camera.quaternion);
+    this.spearGunGroup.position.copy(this.camera.position).add(gunOffset);
+    this.spearGunGroup.quaternion.copy(this.camera.quaternion);
+
+    // Swim targets & find centered fish in reticle
+    const camDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    let bestTarget: { id: string; name: string; dot: number } | null = null;
+    for (const actor of this.spearFishActors) {
+      if (!actor.alive) {
+        actor.mesh.visible = false;
+        continue;
+      }
+      actor.angle += (actor.spec.speed / Math.max(6, actor.radiusX)) * actor.dir * dt;
+      const nx = Math.cos(actor.angle) * actor.radiusX;
+      const nz = Math.sin(actor.angle) * actor.radiusZ;
+      const ny = -Math.min(5.2, actor.spec.depthM) + Math.sin(this.elapsed * 1.7 + actor.angle * 2) * 0.25;
+      const tx = nx - actor.mesh.position.x;
+      const tz = nz - actor.mesh.position.z;
+      actor.mesh.position.set(nx, ny, nz);
+      if (Math.hypot(tx, tz) > 0.001) {
+        actor.mesh.rotation.y = Math.atan2(-tx, -tz);
+      }
+
+      const toFish = actor.mesh.position.clone().sub(this.camera.position);
+      const dFish = toFish.length();
+      if (dFish < 16) {
+        toFish.normalize();
+        const dot = toFish.dot(camDir);
+        if (dot > 0.965 && (!bestTarget || dot > bestTarget.dot)) {
+          bestTarget = { id: actor.spec.id, name: actor.spec.name, dot };
+        }
+      }
+    }
+    this.spearAimedTargetId = bestTarget?.id ?? null;
+
+    // Step active harpoon projectile & hit check
+    if (this.harpoonActive) {
+      this.harpoonLife -= dt;
+      this.harpoonPos.addScaledVector(this.harpoonVel, dt);
+      this.harpoonMesh.position.copy(this.harpoonPos);
+
+      for (const actor of this.spearFishActors) {
+        if (!actor.alive) continue;
+        const hitRadius = 0.85 * actor.spec.sizeScale;
+        if (this.harpoonPos.distanceTo(actor.mesh.position) <= hitRadius) {
+          actor.alive = false;
+          actor.mesh.visible = false;
+          this.harpoonActive = false;
+          this.harpoonMesh.visible = false;
+          this.callbacks.onSpearfishingHit?.(actor.spec);
+          break;
+        }
+      }
+      if (this.harpoonLife <= 0) {
+        this.harpoonActive = false;
+        this.harpoonMesh.visible = false;
+      }
+    }
+
+    if (this.elapsed - this.lastSpearEmitTime > 0.14) {
+      this.lastSpearEmitTime = this.elapsed;
+      this.callbacks.onSpearfishingTelemetry?.(
+        Math.abs(this.spearPos.y),
+        bestTarget?.name ?? null,
+        swimmingFast,
+      );
+    }
+  }
+
   private tick = (): void => {
     if (this.disposed) return;
 
+    // Pause GPU/CPU work completely when tab is hidden or modal overlay paused rendering (keeps phones cool!)
+    if (this.tabHidden || this.renderPaused) {
+      if (this.isSoftwareGl) {
+        this.frameId = window.setTimeout(this.tick, 220);
+      } else {
+        this.frameId = requestAnimationFrame(this.tick);
+      }
+      return;
+    }
+
     const nowMs = performance.now();
+    // Respect Eco / Balanced frame-pacing cap to prevent mobile overheating on 90-120 Hz screens
+    if (this.minFrameMs > 0 && nowMs - this.lastRenderMs < this.minFrameMs) {
+      this.frameId = requestAnimationFrame(this.tick);
+      return;
+    }
+    this.lastRenderMs = nowMs;
+
     const rawDt = Math.max(0.0005, (nowMs - this.lastFrameMs) / 1000);
     this.lastFrameMs = nowMs;
 
     // Silent Dynamic Resolution Scaling on real GPUs (never triggered on software WebGL or Photo Mode)
-    if (!this.isSoftwareGl && !this.photoMode && this.shellState === 'playing') {
+    if (!this.isSoftwareGl && !this.photoMode && this.shellState === 'playing' && this.graphicsQuality !== 'eco') {
       const nextDpr = this.drs.recordFrame(rawDt);
       if (nextDpr !== null) {
         this.applyPixelRatio(nextDpr);
@@ -4489,6 +5037,8 @@ export class FishingWorld3D {
           this.updateAmbientWildlife(fixedDt);
           this.updateSplashParticles(fixedDt);
           this.updateAmbientRings(fixedDt);
+        } else if (this.sceneMode === 'spearfishing') {
+          this.updateSpearfishingScene(fixedDt);
         } else {
           this.updateDrivingScene(fixedDt);
           this.updateSplashParticles(fixedDt);
@@ -4497,13 +5047,13 @@ export class FishingWorld3D {
       });
 
       // Keep atmosphere lighting, adaptive AgX exposure & snapped shadow frustum synced once per render frame
-      if (clampedDt > 0) {
+      if (clampedDt > 0 && this.sceneMode !== 'spearfishing') {
         this.updateDynamicAtmosphere();
       }
     }
 
     this.skyMesh.position.copy(this.camera.position);
-    if (this.composer && !this.isSoftwareGl) {
+    if (this.composer && !this.isSoftwareGl && this.usePostProcessing) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -4520,6 +5070,10 @@ export class FishingWorld3D {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    if (this.visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
     this.resizeObserver.disconnect();
     this.trunkGeo.dispose();
     this.pineCanopyGeo.dispose();

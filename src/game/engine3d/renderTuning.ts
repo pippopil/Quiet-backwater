@@ -1,4 +1,4 @@
-import type { RigType, WeatherCondition } from '../types';
+import type { GraphicsQuality, RigType, WeatherCondition } from '../types';
 
 export const FIXED_PHYSICS_STEP = 1 / 60;
 export const MAX_FRAME_DELTA_SEC = 0.1;
@@ -233,3 +233,55 @@ export function computeSpatialAudioPan(
   const dotRight = (dx * rightX + dz * rightZ) / dist;
   return Math.max(-0.85, Math.min(0.85, dotRight * 0.85));
 }
+
+export interface GraphicsQualityProfile {
+  quality: GraphicsQuality;
+  label: string;
+  maxDpr: number;
+  usePostProcessing: boolean;
+  shadowMapSize: number;
+  targetFps: number;
+  minFrameMs: number;
+  enableBloom: boolean;
+}
+
+export function getGraphicsQualityProfile(
+  quality: GraphicsQuality,
+  isSoftwareGl = false,
+): GraphicsQualityProfile {
+  if (quality === 'eco') {
+    return {
+      quality: 'eco',
+      label: 'Эко (без нагрева)',
+      maxDpr: 1.15,
+      usePostProcessing: false,
+      shadowMapSize: 512,
+      targetFps: 30,
+      minFrameMs: 1000 / 32,
+      enableBloom: false,
+    };
+  }
+  if (quality === 'balanced') {
+    return {
+      quality: 'balanced',
+      label: 'Средняя',
+      maxDpr: 1.5,
+      usePostProcessing: !isSoftwareGl,
+      shadowMapSize: 1024,
+      targetFps: 45,
+      minFrameMs: 1000 / 48,
+      enableBloom: false,
+    };
+  }
+  return {
+    quality: 'high',
+    label: 'Высокая',
+    maxDpr: 2.0,
+    usePostProcessing: !isSoftwareGl,
+    shadowMapSize: isSoftwareGl ? 1024 : 2048,
+    targetFps: 60,
+    minFrameMs: 0,
+    enableBloom: !isSoftwareGl,
+  };
+}
+

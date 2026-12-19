@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
 import {
-  Award,
-  BookOpen,
   Briefcase,
   Car,
   Check,
   FlaskConical,
+  Gavel,
   Lock,
   MapPin,
   ShoppingBag,
   Sparkles,
   Store,
   Truck,
+  Waves,
   X,
 } from 'lucide-react';
 import {
@@ -21,24 +21,22 @@ import {
 } from '../game/data/artifacts';
 import {
   BAITS,
-  BAIT_BY_ID,
   GROUNDBAIT_INGREDIENTS,
   KEEPNETS,
   LANDING_NETS,
   LINES,
   REELS,
   RODS,
+  SPEARFISHING_GEAR_PRICE,
+  SPEARFISHING_UNLOCK_LEVEL,
   VEHICLES,
   VEHICLE_BY_ID,
   WORK_JOBS,
 } from '../game/data/catalog';
-import { FISH_BY_ID, FISH_CATALOG } from '../game/data/fishCatalog';
+import { FISH_BY_ID } from '../game/data/fishCatalog';
 import { WATER_BODIES } from '../game/data/waters';
 import {
   RIG_LABELS,
-  SEASON_LABELS,
-  TIME_LABELS,
-  WEATHER_LABELS,
   calculateLevelFromXp,
   canVehicleAccessWater,
   checkWaterUnlockStatus,
@@ -50,6 +48,7 @@ import {
   getVehicleDamageSummary,
 } from '../game/engine3d/vehiclePhysics';
 import type {
+  CaughtArtifact,
   DrivingDestination,
   FishTraitTag,
   PlayerSaveState,
@@ -58,7 +57,7 @@ import type {
 import { ArtifactIllustration } from './ArtifactIllustration';
 import { FishIllustration } from './FishIllustration';
 
-export type HubTab = 'waters' | 'shop' | 'market' | 'craft' | 'work' | 'diary';
+export type HubTab = 'waters' | 'shop' | 'market' | 'craft' | 'work';
 
 interface WorldHubModalProps {
   initialTab: HubTab;
@@ -74,6 +73,7 @@ interface WorldHubModalProps {
   onEquipKeepnet: (keepnetId: string) => void;
   onBuyLandingNet: (landingNetId: string) => void;
   onEquipLandingNet: (landingNetId: string) => void;
+  onBuySpearfishingGear: () => void;
   onBuyIngredient: (ingId: string) => void;
   onBuyVehicle: (vehicleId: VehicleClass) => void;
   onSelectVehicle: (vehicleId: VehicleClass) => void;
@@ -82,10 +82,10 @@ interface WorldHubModalProps {
   onSellAllFish: () => void;
   onSellArtifact: (uid: string) => void;
   onSellAllArtifacts: () => void;
+  onStartArtifactAuction: (artifact: CaughtArtifact) => void;
   onCraftGroundbait: (baseId: string, aromaId: string, additiveId: string, sellImmediately: boolean) => void;
   onThrowGroundbait: (batchId: string) => void;
   onSellGroundbait: (batchId: string) => void;
-  onCompleteQuickJob: (jobId: string) => void;
 }
 
 const SHOP_CATEGORIES = [
@@ -93,7 +93,7 @@ const SHOP_CATEGORIES = [
   { id: 'reels', label: 'Катушки' },
   { id: 'lines', label: 'Лески' },
   { id: 'baits', label: 'Наживки' },
-  { id: 'nets', label: 'Садки и подсаки' },
+  { id: 'nets', label: 'Садки и снаряжение' },
   { id: 'vehicles', label: 'Техника' },
 ] as const;
 
@@ -105,18 +105,6 @@ const SHOP_TRAIT_FILTERS: Array<{ id: 'all' | FishTraitTag; label: string }> = [
   { id: 'wary', label: 'Осторожная' },
   { id: 'trophy_heavy', label: 'Трофей' },
 ];
-
-const FEEDING_LAYER_LABELS = {
-  surface: 'Поверхность',
-  mid: 'Толща воды',
-  bottom: 'Придонный слой',
-} as const;
-
-const CURRENT_PREF_LABELS = {
-  still: 'Стоячая вода',
-  moderate: 'Умеренное течение',
-  fast: 'Сильное течение',
-} as const;
 
 export function WorldHubModal({
   initialTab,
@@ -132,6 +120,7 @@ export function WorldHubModal({
   onEquipKeepnet,
   onBuyLandingNet,
   onEquipLandingNet,
+  onBuySpearfishingGear,
   onBuyIngredient,
   onBuyVehicle,
   onSelectVehicle,
@@ -140,10 +129,10 @@ export function WorldHubModal({
   onSellAllFish,
   onSellArtifact,
   onSellAllArtifacts,
+  onStartArtifactAuction,
   onCraftGroundbait,
   onThrowGroundbait,
   onSellGroundbait,
-  onCompleteQuickJob,
 }: WorldHubModalProps) {
   const [tab, setTab] = useState<HubTab>(initialTab);
   const [shopCat, setShopCat] = useState<(typeof SHOP_CATEGORIES)[number]['id']>('rods');
@@ -161,15 +150,12 @@ export function WorldHubModal({
   const [baseId, setBaseId] = useState(bases[0].id);
   const [aromaId, setAromaId] = useState(aromas[0].id);
   const [additiveId, setAdditiveId] = useState(additives[0].id);
-  const [diaryFilter, setDiaryFilter] = useState<'all' | 'rare' | 'caught'>('all');
 
   const levelInfo = calculateLevelFromXp(save.xp);
   const craftPreview = evaluateGroundbaitCraft(baseId, aromaId, additiveId);
   const keepnetCap = evaluateKeepnetCapacity(save);
   const keepnetTotal = save.keepnet.reduce((acc, f) => acc + f.marketPrice, 0);
   const artifactsTotal = save.artifacts.reduce((acc, a) => acc + a.marketPrice, 0);
-  const rareSpeciesList = FISH_CATALOG.filter((sp) => sp.isRareSpecial);
-  const caughtRareCount = rareSpeciesList.filter((sp) => Boolean(save.diary[sp.id])).length;
 
   const tabs: Array<{ id: HubTab; label: string; icon: typeof MapPin }> = [
     { id: 'waters', label: 'Водоёмы (10)', icon: MapPin },
@@ -179,12 +165,11 @@ export function WorldHubModal({
       label:
         save.keepnet.length + save.artifacts.length > 0
           ? `Рынок (${save.keepnet.length + save.artifacts.length})`
-          : 'Рынок и скупка',
+          : 'Рынок и аукцион',
       icon: Store,
     },
     { id: 'craft', label: 'Прикормка', icon: FlaskConical },
     { id: 'work', label: 'Работа', icon: Briefcase },
-    { id: 'diary', label: 'Дневник рыб', icon: BookOpen },
   ];
 
   const hasBase = (save.ingredientInventory[baseId] ?? 0) > 0;
@@ -679,7 +664,7 @@ export function WorldHubModal({
                         Садки для рыбы
                       </h4>
                       <p className="text-xs text-[#a5b9a8]">
-                        Увеличивайте вместимость по весу и числу хвостов, чтобы забирать крупный улов и трофеи за одну вылазку.
+                        Вместимость садка считается только по общему весу улова (в килограммах).
                       </p>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -697,7 +682,7 @@ export function WorldHubModal({
                           >
                             <div>
                               <div className="text-[11px] text-[#87d1a5] font-semibold font-mono-num">
-                                До {kn.maxWeightKg} кг · До {kn.maxFishCount} рыб
+                                Вместимость до {kn.maxWeightKg} кг
                               </div>
                               <div className="font-display text-lg font-bold text-white mt-0.5">{kn.name}</div>
                               <p className="text-xs text-[#adc0b0] mt-1">{kn.description}</p>
@@ -794,6 +779,56 @@ export function WorldHubModal({
                           </div>
                         );
                       })}
+                    </div>
+                  </div>
+
+                  {/* Spearfishing Gear Card */}
+                  <div className="space-y-2.5 pt-3 border-t border-white/10">
+                    <div>
+                      <h4 className="font-display text-base font-bold text-[#7ad9e8] flex items-center gap-1.5">
+                        <Waves className="w-4 h-4" />
+                        <span>Подводная охота (с {SPEARFISHING_UNLOCK_LEVEL}-го уровня)</span>
+                      </h4>
+                      <p className="text-xs text-[#a5b9a8]">
+                        Позволяет нырять в водоём с ружьём и добывать крупную рыбу под водой. Следите за запасом воздуха!
+                      </p>
+                    </div>
+                    <div className="rounded-xl p-4 border bg-[#102026] border-[#5cc4d8]/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] text-[#7ad9e8] font-semibold">
+                          Маска · Ласты · Гидрокостюм · Подводное ружьё
+                        </div>
+                        <div className="font-display text-lg font-bold text-white mt-0.5">
+                          Комплект подводного охотника
+                        </div>
+                        <p className="text-xs text-[#b5ced4] mt-1">
+                          Открывает кнопку «Подводная охота» на любом водоёме.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
+                          {SPEARFISHING_GEAR_PRICE.toLocaleString('ru-RU')} ₽
+                        </span>
+                        {save.spearfishingGearOwned ? (
+                          <span className="text-xs font-semibold text-[#7fd19f] flex items-center gap-1">
+                            <Check className="w-4 h-4" /> Куплено
+                          </span>
+                        ) : save.level < SPEARFISHING_UNLOCK_LEVEL ? (
+                          <span className="text-xs text-[#d6967a] flex items-center gap-1">
+                            <Lock className="w-3.5 h-3.5" /> Нужен Ур. {SPEARFISHING_UNLOCK_LEVEL}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid="buy-spearfishing-gear"
+                            disabled={save.money < SPEARFISHING_GEAR_PRICE}
+                            onClick={onBuySpearfishingGear}
+                            className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                          >
+                            Купить
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -903,7 +938,7 @@ export function WorldHubModal({
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
                 <div>
                   <h3 className="font-display text-lg font-bold text-white">
-                    Рыбный рынок — {keepnetCap.keepnet.name} ({keepnetCap.currentWeightKg.toFixed(1)}/{keepnetCap.maxWeightKg} кг · {keepnetCap.currentCount}/{keepnetCap.maxFishCount} шт.)
+                    Рыбный рынок — {keepnetCap.keepnet.name} ({keepnetCap.currentWeightKg.toFixed(1)} / {keepnetCap.maxWeightKg} кг)
                   </h3>
                   <p className="text-xs text-[#a5b9a8]">
                     Сдавайте свежий улов скупщику. Крупные и трофейные экземпляры оцениваются с повышенным коэффициентом.
@@ -1034,13 +1069,24 @@ export function WorldHubModal({
                               {art.marketPrice.toLocaleString('ru-RU')} ₽
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => onSellArtifact(art.uid)}
-                            className="px-3.5 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] text-xs font-bold cursor-pointer shrink-0"
-                          >
-                            Продать
-                          </button>
+                          <div className="flex flex-col gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              data-testid={`artifact-auction-btn-${art.uid}`}
+                              onClick={() => onStartArtifactAuction(art)}
+                              className="px-3.5 py-2 rounded-lg bg-[#256647] hover:bg-[#2f7d58] text-white text-xs font-bold cursor-pointer flex items-center justify-center gap-1"
+                            >
+                              <Gavel className="w-3.5 h-3.5" />
+                              <span>Аукцион</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSellArtifact(art.uid)}
+                              className="px-3.5 py-1.5 rounded-lg bg-[#1d2e26] hover:bg-[#2a4236] text-[#d5e3d7] text-[11px] font-semibold cursor-pointer"
+                            >
+                              Сразу ({art.marketPrice} ₽)
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
@@ -1214,7 +1260,7 @@ export function WorldHubModal({
                   Подработка и рейсы (Заработок на снасти и технику)
                 </h3>
                 <p className="text-xs text-[#a5b9a8] mt-0.5">
-                  Выполняйте заказы на своей технике: можно проехать маршрут в 3D или быстро отработать смену. Выполнено смен: {save.shiftsCompleted}.
+                  Полноценные рейсы с грузом: сначала доезжайте до точки погрузки, загружайте машину, затем везите тяжёлый груз к точке выгрузки. Выполнено рейсов: {save.shiftsCompleted}.
                 </p>
               </div>
 
@@ -1243,7 +1289,7 @@ export function WorldHubModal({
                         </h4>
                         <p className="text-xs text-[#adc0b0] mt-1 leading-relaxed">{job.description}</p>
                         <div className="text-[11px] text-[#9eb4a2] mt-2 font-mono-num">
-                          Техника: {reqSpec.name} · Дистанция: {job.distanceM} м
+                          Техника: {reqSpec.name} · Дистанция: {job.distanceM} м · Этапы: Погрузка → Доставка
                         </div>
                       </div>
 
@@ -1251,6 +1297,7 @@ export function WorldHubModal({
                         <div className="flex gap-2 pt-2 border-t border-white/10">
                           <button
                             type="button"
+                            data-testid={`start-job-${job.id}`}
                             onClick={() =>
                               onTravelToDestination(
                                 {
@@ -1269,14 +1316,7 @@ export function WorldHubModal({
                             className="flex-1 py-2.5 px-3 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             <Truck className="w-4 h-4" />
-                            <span>Поехать в 3D рейс</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onCompleteQuickJob(job.id)}
-                            className="py-2.5 px-3.5 rounded-xl bg-[#20382d] hover:bg-[#2a4a3b] text-[#e2ede4] font-semibold text-xs cursor-pointer whitespace-nowrap"
-                          >
-                            Быстрая смена
+                            <span>Взять рейс (погрузка → доставка)</span>
                           </button>
                         </div>
                       ) : (
@@ -1292,181 +1332,6 @@ export function WorldHubModal({
             </div>
           )}
 
-          {/* ================= 6. FISH DIARY & ENCYCLOPEDIA ================= */}
-          {tab === 'diary' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
-                <div>
-                  <h3 className="font-display text-lg font-bold text-white">
-                    Дневник и справочник рыб ({Object.keys(save.diary).length} / {FISH_CATALOG.length} видов поймано)
-                  </h3>
-                  <p className="text-xs text-[#a5b9a8]">
-                    Реальные веса, длины, предпочтения по давлению, погоде и времени года + ваши личные рекорды в килограммах.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-1 p-1 bg-[#0e1813] rounded-lg border border-white/10">
-                  <button
-                    type="button"
-                    onClick={() => setDiaryFilter('all')}
-                    className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-                      diaryFilter === 'all' ? 'bg-[#2a6b4e] text-white' : 'text-[#a6baa9]'
-                    }`}
-                  >
-                    Все виды ({FISH_CATALOG.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDiaryFilter('rare')}
-                    className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-                      diaryFilter === 'rare' ? 'bg-[#b98225] text-[#111914]' : 'text-[#e8c26b]'
-                    }`}
-                  >
-                    Редкие ({caughtRareCount}/{rareSpeciesList.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDiaryFilter('caught')}
-                    className={`px-3 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-                      diaryFilter === 'caught' ? 'bg-[#2a6b4e] text-white' : 'text-[#a6baa9]'
-                    }`}
-                  >
-                    Пойманные ({Object.keys(save.diary).length})
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {FISH_CATALOG.filter((sp) => {
-                  if (diaryFilter === 'rare') return Boolean(sp.isRareSpecial);
-                  if (diaryFilter === 'caught') return Boolean(save.diary[sp.id]);
-                  return true;
-                }).map((sp) => {
-                  const rec = save.diary[sp.id];
-                  return (
-                    <div
-                      key={sp.id}
-                      className={`rounded-2xl p-4 border ${
-                        sp.isRareSpecial
-                          ? 'bg-[#1c1a12] border-[#e5b34b]/60'
-                          : rec
-                            ? 'bg-[#14231c] border-[#d4a853]/45'
-                            : 'bg-[#101a15] border-white/10'
-                      }`}
-                    >
-                      {sp.isRareSpecial && (
-                        <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#f3c662] flex items-center gap-1">
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Особая редкая рыба водоёма · {sp.basePricePerKg.toLocaleString('ru-RU')} ₽/кг</span>
-                        </div>
-                      )}
-                      <div className="flex items-start justify-between gap-2 mb-2">
-                        <div>
-                          <div className="font-display text-lg font-bold text-white leading-tight">
-                            {sp.name}
-                          </div>
-                          <div className="text-[11px] italic text-[#93aa98]">
-                            {sp.latinName} · {sp.family}
-                          </div>
-                        </div>
-                        {rec ? (
-                          <div className="text-right font-mono-num shrink-0">
-                            <div className="text-xs font-bold text-[#f0c05a] flex items-center gap-1 justify-end">
-                              <Award className="w-3.5 h-3.5" />
-                              Рекорд: {rec.maxWeightKg.toFixed(2)} кг
-                            </div>
-                            <div className="text-[11px] text-[#9eb4a2]">
-                              {rec.maxLengthCm} см · Поймано: {rec.caughtCount}
-                            </div>
-                          </div>
-                        ) : (
-                          <span className="text-[11px] text-[#7f9684]">Ещё не поймана</span>
-                        )}
-                      </div>
-
-                      <div className="bg-[#0c1410] rounded-xl p-2.5 border border-white/5 mb-2.5">
-                        <FishIllustration species={sp} className="w-full h-20" />
-                      </div>
-
-                      <p className="text-xs text-[#c2d3c5] leading-relaxed mb-2">{sp.description}</p>
-
-                      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-[#9eb4a2] font-mono-num pt-2 border-t border-white/10">
-                        <div>
-                          Вес в природе:{' '}
-                          <span className="text-[#dce8de]">
-                            {sp.minWeightKg}–{sp.maxWeightKg} кг
-                          </span>
-                        </div>
-                        <div>
-                          Трофей от:{' '}
-                          <span className="text-[#e8bc5c]">{sp.trophyWeightKg} кг</span>
-                        </div>
-                        <div>
-                          Темп. воды:{' '}
-                          <span className="text-[#9ee0d0]">
-                            +{sp.optimalWaterTempMin}..+{sp.optimalWaterTempMax}°C
-                          </span>
-                        </div>
-                        <div>
-                          Глубина:{' '}
-                          <span className="text-[#dce8de]">
-                            {sp.minDepthM}–{sp.maxDepthM} м ({FEEDING_LAYER_LABELS[sp.feedingLayer]})
-                          </span>
-                        </div>
-                        <div>
-                          Течение:{' '}
-                          <span className="text-[#dce8de]">
-                            {CURRENT_PREF_LABELS[sp.preferredCurrent]}
-                          </span>
-                        </div>
-                        <div>
-                          Осторожность:{' '}
-                          <span className={sp.wariness >= 0.7 ? 'text-[#f0c05a]' : 'text-[#dce8de]'}>
-                            {sp.wariness >= 0.75
-                              ? 'Высокая (нужен флюр)'
-                              : sp.wariness >= 0.45
-                                ? 'Средняя'
-                                : 'Низкая'}
-                          </span>
-                        </div>
-                        <div>
-                          Давление:{' '}
-                          <span className="text-[#dce8de]">
-                            {sp.optimalPressureMin}–{sp.optimalPressureMax} мм
-                          </span>
-                        </div>
-                        <div>
-                          Время клёва:{' '}
-                          <span className="text-[#dce8de]">
-                            {sp.preferredTime.map((t) => TIME_LABELS[t]).join(', ')}
-                          </span>
-                        </div>
-                        <div>
-                          Сезон:{' '}
-                          <span className="text-[#dce8de]">
-                            {sp.preferredSeasons.map((s) => SEASON_LABELS[s]).join(', ')}
-                          </span>
-                        </div>
-                        <div>
-                          Погода:{' '}
-                          <span className="text-[#dce8de]">
-                            {sp.preferredWeather.map((w) => WEATHER_LABELS[w]).join(', ')}
-                          </span>
-                        </div>
-                        <div className="col-span-2">
-                          Снасти и наживки:{' '}
-                          <span className="text-[#c5ebd0]">
-                            {sp.preferredRigs.map((r) => RIG_LABELS[r]).join('/')} ·{' '}
-                            {sp.preferredBaits.map((b) => BAIT_BY_ID[b]?.name ?? b).join(', ')}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
       </div>
     </div>

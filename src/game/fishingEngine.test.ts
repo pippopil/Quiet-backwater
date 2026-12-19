@@ -547,28 +547,53 @@ test('fish species exhibit distinct fight habits and large fish require landing 
   assert.equal(landed.distanceM, 0);
 });
 
-test('keepnet capacity enforces weight and fish-count limits and expands with upgraded keepnets', () => {
+test('keepnet capacity enforces strictly weight-based limits and expands with upgraded keepnets', () => {
   let save = createInitialSaveState();
   const starterCap = evaluateKeepnetCapacity(save, 1.5);
   assert.equal(starterCap.maxWeightKg, 8);
-  assert.equal(starterCap.maxFishCount, 6);
   assert.equal(starterCap.canFitIncoming, true);
 
-  // Fill starter keepnet with 7.2 kg -> an incoming 1.5 kg fish overflows it
+  // Add 8 small fish (0.5 kg each = 4.0 kg total) -> must STILL fit (no piece-count cap)
+  for (let i = 0; i < 8; i++) {
+    save = recordCatchInSave(
+      save,
+      {
+        uid: `small_${i}`,
+        speciesId: 'crucian',
+        speciesName: 'Карась',
+        weightKg: 0.5,
+        lengthCm: 24,
+        waterId: 'zarechye_pond',
+        waterName: 'Пруд',
+        caughtAt: 'День 1',
+        trophyRank: 'common',
+        marketPrice: 120,
+        xpEarned: 20,
+        isNewRecord: false,
+      },
+      true,
+    );
+  }
+  const midCheck = evaluateKeepnetCapacity(save, 1.5);
+  assert.equal(midCheck.currentCount, 8);
+  assert.equal(midCheck.currentWeightKg, 4);
+  assert.equal(midCheck.canFitIncoming, true, 'Keepnet must not block by fish piece count');
+
+  // Add 3.2 kg pike -> 7.2 kg total, so an incoming 1.5 kg fish overflows 8 kg
   save = recordCatchInSave(
     save,
     {
       uid: 'k1',
       speciesId: 'pike',
       speciesName: 'Щука',
-      weightKg: 7.2,
-      lengthCm: 98,
+      weightKg: 3.2,
+      lengthCm: 76,
       waterId: 'zarechye_pond',
       waterName: 'Пруд',
       caughtAt: 'День 1',
-      trophyRank: 'trophy',
-      marketPrice: 2800,
-      xpEarned: 200,
+      trophyRank: 'large',
+      marketPrice: 1400,
+      xpEarned: 110,
       isNewRecord: true,
     },
     true,
@@ -577,7 +602,7 @@ test('keepnet capacity enforces weight and fish-count limits and expands with up
   assert.equal(overflowCheck.canFitIncoming, false);
   assert.ok(overflowCheck.overflowReason && overflowCheck.overflowReason.length > 5);
 
-  // Upgrading keepnet to keepnet_river (25 kg / 14 fish) allows fitting the incoming fish
+  // Upgrading keepnet to keepnet_river (25 kg) allows fitting the incoming fish
   save = {
     ...save,
     ownedKeepnetIds: ['keepnet_starter', 'keepnet_river'],
