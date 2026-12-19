@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { FishingPhase, RigType } from '../types';
 import type { TextureBundle } from './textures';
 import { PIER_DECK_Y, shoreHeightAt } from './worldPhysics';
+import { computeHumanGaitPose } from './gaitMath';
 export { createVehicleRig, type VehicleRig } from './vehicles';
 
 export interface AnglerRig {
@@ -57,6 +58,7 @@ export interface NpcAnglerRig {
   root: THREE.Group;
   bobberWorldOffset: THREE.Vector3;
   update: (elapsed: number, waterSurfaceY: number) => void;
+  setTalkingTarget: (playerPos: THREE.Vector3 | null) => void;
 }
 
 function enableShadows(obj: THREE.Object3D, cast = true, receive = true): void {
@@ -154,8 +156,10 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     metalness: 0.02,
   });
 
-  // 1. Articulated Legs (Hip -> Thigh -> Knee Pivot -> Calf -> Waterproof Wading Boot)
-  const buildLeg = (side: -1 | 1): { root: THREE.Group; kneePivot: THREE.Group } => {
+  // 1. Articulated Legs (Hip -> Thigh -> Knee Pivot -> Calf -> Ankle Pivot -> Waterproof Wading Boot)
+  const buildLeg = (
+    side: -1 | 1,
+  ): { root: THREE.Group; kneePivot: THREE.Group; anklePivot: THREE.Group } => {
     const legRoot = new THREE.Group();
     legRoot.position.set(side * 0.135, 0.88, 0);
 
@@ -164,7 +168,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     thigh.position.set(0, -0.2, 0);
     legRoot.add(thigh);
 
-    // Articulated Knee Pivot (natural human flexion on swing phase!)
+    // Articulated Knee Pivot (natural human flexion on swing & heel-strike loading!)
     const kneePivot = new THREE.Group();
     kneePivot.position.set(0, -0.41, 0.005);
     legRoot.add(kneePivot);
@@ -185,21 +189,26 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     cuff.position.set(0, -0.02, -0.01);
     kneePivot.add(cuff);
 
+    // Articulated Ankle Pivot (heel-strike dorsiflexion & toe-off push!)
+    const anklePivot = new THREE.Group();
+    anklePivot.position.set(0, -0.35, -0.01);
+    kneePivot.add(anklePivot);
+
     // Sculpted boot foot & toe box
     const foot = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.14, 6, 10), bootMat);
     foot.rotation.x = Math.PI / 2;
     foot.scale.set(1.05, 1.0, 0.78);
-    foot.position.set(0, -0.4, 0.05);
-    kneePivot.add(foot);
+    foot.position.set(0, -0.05, 0.06);
+    anklePivot.add(foot);
 
     // Rounded tread sole
     const sole = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.145, 4, 8), soleMat);
     sole.rotation.x = Math.PI / 2;
     sole.scale.set(1.06, 1.0, 0.28);
-    sole.position.set(0, -0.452, 0.05);
-    kneePivot.add(sole);
+    sole.position.set(0, -0.102, 0.06);
+    anklePivot.add(sole);
 
-    return { root: legRoot, kneePivot };
+    return { root: legRoot, kneePivot, anklePivot };
   };
 
   const leftLegBuild = buildLeg(-1);
@@ -208,6 +217,8 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   const rightLeg = rightLegBuild.root;
   const leftKnee = leftLegBuild.kneePivot;
   const rightKnee = rightLegBuild.kneePivot;
+  const leftAnkle = leftLegBuild.anklePivot;
+  const rightAnkle = rightLegBuild.anklePivot;
   bodyGroup.add(leftLeg, rightLeg);
 
   // 2. Pelvis / Hips & Sculpted Anatomical Torso (LatheGeometry + Utility Fishing Vest)
@@ -462,45 +473,52 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   brim.rotation.x = 0.16;
   headGroup.add(brim);
 
-  // 4. Articulated Human Arms + Sculpted Hands (Upper Arm -> Elbow -> Forearm -> Wrist -> Hand)
-  const buildArm = (side: -1 | 1): THREE.Group => {
+  // 4. Articulated Human Arms + Elbow Pivots + Sculpted Hands
+  const buildArm = (
+    side: -1 | 1,
+  ): { root: THREE.Group; elbowPivot: THREE.Group } => {
     const armRoot = new THREE.Group();
     armRoot.position.set(side * 0.26, 0.55, 0.01);
 
     const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.048, 0.29, 10), jacketMat);
-    upperArm.position.set(0, -0.14, 0.04);
-    upperArm.rotation.x = 0.28;
+    upperArm.position.set(0, -0.14, 0.0);
     armRoot.add(upperArm);
 
+    const elbowPivot = new THREE.Group();
+    elbowPivot.position.set(0, -0.28, 0.0);
+    armRoot.add(elbowPivot);
+
     const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), jacketMat);
-    elbow.position.set(0, -0.27, 0.09);
-    armRoot.add(elbow);
+    elbowPivot.add(elbow);
 
     const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.036, 0.27, 10), jacketMat);
-    forearm.position.set(side * -0.03, -0.26, 0.22);
-    forearm.rotation.x = Math.PI * 0.44;
-    forearm.rotation.z = side * 0.18;
-    armRoot.add(forearm);
+    forearm.position.set(side * -0.015, -0.135, 0.01);
+    forearm.rotation.z = side * -0.08;
+    elbowPivot.add(forearm);
 
-    // Sculpted human hand (palm + fingers curled to grip rod/reel)
+    // Sculpted human hand (palm + fingers curled gently)
     const hand = new THREE.Group();
-    hand.position.set(side * -0.06, -0.25, 0.35);
+    hand.position.set(side * -0.025, -0.285, 0.018);
     const palm = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), skinMat);
-    palm.scale.set(0.85, 0.92, 1.2);
+    palm.scale.set(0.85, 1.05, 0.92);
     const fingers = new THREE.Mesh(new THREE.CapsuleGeometry(0.022, 0.045, 4, 8), skinMat);
     fingers.rotation.z = Math.PI / 2;
-    fingers.position.set(0, -0.018, 0.025);
+    fingers.position.set(0, -0.026, 0.018);
     const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.014, 0.03, 4, 6), skinMat);
-    thumb.position.set(side * -0.028, 0.016, 0.012);
-    thumb.rotation.z = side * 0.6;
+    thumb.position.set(side * -0.028, 0.01, 0.016);
+    thumb.rotation.z = side * 0.5;
     hand.add(palm, fingers, thumb);
-    armRoot.add(hand);
+    elbowPivot.add(hand);
 
-    return armRoot;
+    return { root: armRoot, elbowPivot };
   };
 
-  const rightArm = buildArm(1);
-  const leftArm = buildArm(-1);
+  const rightArmBuild = buildArm(1);
+  const leftArmBuild = buildArm(-1);
+  const rightArm = rightArmBuild.root;
+  const leftArm = leftArmBuild.root;
+  const rightElbow = rightArmBuild.elbowPivot;
+  const leftElbow = leftArmBuild.elbowPivot;
   torsoGroup.add(rightArm, leftArm);
 
   // 5. Flexible Multi-Segment 3D Fishing Rod + 1st-Person Sculpted Hands
@@ -860,59 +878,71 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     rodEquipped = true,
   ) => {
     // Smooth biomechanical gait blend (no abrupt start/stop snaps)
-    const speedNorm = phase === 'idle' ? THREE.MathUtils.clamp(walkSpeed / 3.9, 0, 1) : 0;
-    gaitBlend = THREE.MathUtils.damp(gaitBlend, speedNorm, 7.5, dt);
+    const speedNorm = phase === 'idle' ? THREE.MathUtils.clamp(walkSpeed / 3.7, 0, 1) : 0;
+    gaitBlend = THREE.MathUtils.damp(gaitBlend, speedNorm, 6.2, dt);
 
-    if (gaitBlend > 0.02) {
-      walkCycle += dt * (2.6 + gaitBlend * 6.0);
+    if (gaitBlend > 0.015) {
+      // Natural human cadence ~1.65–2.05 steps/sec proportional to ground speed
+      walkCycle += dt * (2.4 + gaitBlend * 5.6);
     }
 
-    const s = Math.sin(walkCycle);
-    const c = Math.cos(walkCycle);
+    const gait = computeHumanGaitPose(
+      walkCycle,
+      gaitBlend,
+      elapsed,
+      turnRate,
+      strafeSpeed,
+      rodEquipped,
+    );
 
-    // Articulated hip swing + natural knee flexion during leg lift/follow-through
-    const leftHipTarget = s * 0.44 * gaitBlend;
-    const rightHipTarget = -s * 0.44 * gaitBlend;
-    const leftKneeTarget = Math.max(0, -c * 0.52 + 0.16) * gaitBlend + (phase === 'fighting' ? 0.12 : 0.03);
-    const rightKneeTarget = Math.max(0, c * 0.52 + 0.16) * gaitBlend + (phase === 'fighting' ? 0.14 : 0.03);
+    const fightKneeBias = phase === 'fighting' ? 0.14 : 0;
+    leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, gait.leftHipX - fightKneeBias * 0.6, 11, dt);
+    rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, gait.rightHipX - fightKneeBias * 0.6, 11, dt);
+    leftLeg.rotation.z = THREE.MathUtils.damp(leftLeg.rotation.z, gait.leftHipRollZ, 9, dt);
+    rightLeg.rotation.z = THREE.MathUtils.damp(rightLeg.rotation.z, gait.rightHipRollZ, 9, dt);
+    leftKnee.rotation.x = THREE.MathUtils.damp(leftKnee.rotation.x, gait.leftKneeX + fightKneeBias, 12.5, dt);
+    rightKnee.rotation.x = THREE.MathUtils.damp(rightKnee.rotation.x, gait.rightKneeX + fightKneeBias * 1.15, 12.5, dt);
+    leftAnkle.rotation.x = THREE.MathUtils.damp(leftAnkle.rotation.x, gait.leftAnkleX, 13, dt);
+    rightAnkle.rotation.x = THREE.MathUtils.damp(rightAnkle.rotation.x, gait.rightAnkleX, 13, dt);
 
-    leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, leftHipTarget, 11, dt);
-    rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, rightHipTarget, 11, dt);
-    leftKnee.rotation.x = THREE.MathUtils.damp(leftKnee.rotation.x, leftKneeTarget, 13, dt);
-    rightKnee.rotation.x = THREE.MathUtils.damp(rightKnee.rotation.x, rightKneeTarget, 13, dt);
-
-    // Natural pelvis weight-shift, idle breathing, shoulder counter-rotation & turn banking
-    const breath = Math.sin(elapsed * 1.95) * 0.013;
-    const idleShiftX = Math.sin(elapsed * 0.68) * 0.014 * (1 - gaitBlend);
-    const walkSwayX = s * 0.028 * gaitBlend;
-    const walkBobY = Math.abs(c) * 0.032 * gaitBlend;
-
-    let targetTorsoPitch = 0.04 + breath + gaitBlend * 0.07;
-    let targetTorsoYaw = -s * 0.085 * gaitBlend;
-    let targetTorsoRoll =
-      THREE.MathUtils.clamp(-turnRate * 0.055 - strafeSpeed * 0.024, -0.14, 0.14) -
-      s * 0.035 * gaitBlend;
-    let targetRightArmX = rodEquipped ? -0.18 - s * 0.18 * gaitBlend : 0.06 + s * 0.36 * gaitBlend;
-    let targetLeftArmX = rodEquipped ? -0.15 + s * 0.34 * gaitBlend : 0.06 - s * 0.36 * gaitBlend;
+    let targetTorsoPitch = gait.torsoPitchX;
+    let targetTorsoYaw = gait.torsoCounterYawY;
+    let targetTorsoRoll = gait.torsoLeanRollZ;
+    let targetRightArmX = gait.rightShoulderX;
+    let targetLeftArmX = gait.leftShoulderX;
+    let targetRightElbowX = gait.rightElbowX;
+    let targetLeftElbowX = gait.leftElbowX;
 
     if (phase === 'charging') {
-      targetTorsoPitch = -0.13 - castPower * 0.2;
-      targetTorsoYaw = -0.16 - castPower * 0.24;
+      targetTorsoPitch = -0.14 - castPower * 0.22;
+      targetTorsoYaw = -0.18 - castPower * 0.26;
       targetTorsoRoll = -0.06 * castPower;
       targetRightArmX = -0.78 - castPower * 0.65;
-      targetLeftArmX = -0.35;
+      targetRightElbowX = -0.82;
+      targetLeftArmX = -0.32;
+      targetLeftElbowX = -0.65;
     } else if (phase === 'casting') {
-      targetTorsoPitch = 0.2;
-      targetTorsoYaw = 0.18;
-      targetRightArmX = 0.38;
-      targetLeftArmX = -0.12;
+      targetTorsoPitch = 0.22;
+      targetTorsoYaw = 0.2;
+      targetRightArmX = 0.36;
+      targetRightElbowX = -0.32;
+      targetLeftArmX = -0.14;
+      targetLeftElbowX = -0.45;
     } else if (phase === 'fighting') {
       targetTorsoPitch = -0.16 - fightTension * 0.22;
-      targetTorsoYaw = Math.sin(elapsed * 2.4) * 0.05 * fightTension;
-      targetRightArmX = -0.52 - fightTension * 0.26;
-      targetLeftArmX = reeling ? -0.3 + Math.sin(elapsed * 14) * 0.15 : -0.25;
+      targetTorsoYaw = Math.sin(elapsed * 2.4) * 0.06 * fightTension;
+      targetRightArmX = -0.48 - fightTension * 0.22;
+      targetRightElbowX = -1.05;
+      targetLeftArmX = reeling ? -0.32 + Math.sin(elapsed * 14) * 0.14 : -0.26;
+      targetLeftElbowX = reeling ? -0.95 + Math.cos(elapsed * 14) * 0.18 : -0.88;
     } else if (phase === 'waiting' && reeling) {
-      targetLeftArmX = -0.26 + Math.sin(elapsed * 11) * 0.12;
+      targetRightArmX = -0.24;
+      targetRightElbowX = -1.02;
+      targetLeftArmX = -0.26 + Math.sin(elapsed * 11) * 0.1;
+      targetLeftElbowX = -0.94 + Math.cos(elapsed * 11) * 0.16;
+    } else if (phase === 'waiting' && rodEquipped) {
+      targetRightElbowX = -0.96;
+      targetLeftElbowX = -0.62;
     }
 
     // Animated 3D Landing Net scoop extension
@@ -923,28 +953,34 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
       landingNetGroup.rotation.y = 0.28 - scoopArc * 0.32;
       landingNetGroup.position.set(-0.36 + scoopArc * 0.14, 1.06 - scoopArc * 0.28, 0.25 + scoopArc * 0.55);
       targetLeftArmX = -0.58 - scoopArc * 0.35;
+      targetLeftElbowX = -0.42 - scoopArc * 0.25;
       targetTorsoPitch = 0.14 + scoopArc * 0.16;
     } else {
       landingNetGroup.visible = false;
     }
 
-    torsoGroup.position.x = THREE.MathUtils.damp(torsoGroup.position.x, walkSwayX + idleShiftX, 9, dt);
+    torsoGroup.position.x = THREE.MathUtils.damp(torsoGroup.position.x, gait.pelvisSwayX, 8.5, dt);
     torsoGroup.position.y = THREE.MathUtils.damp(
       torsoGroup.position.y,
-      0.88 + walkBobY + breath * 0.38 - (phase === 'fighting' ? 0.035 : 0),
+      0.88 + gait.pelvisBobY - (phase === 'fighting' ? 0.04 : 0),
       11,
       dt,
     );
     torsoGroup.rotation.x = THREE.MathUtils.damp(torsoGroup.rotation.x, targetTorsoPitch, 7.5, dt);
-    torsoGroup.rotation.y = THREE.MathUtils.damp(torsoGroup.rotation.y, targetTorsoYaw, 8.5, dt);
+    torsoGroup.rotation.y = THREE.MathUtils.damp(torsoGroup.rotation.y, targetTorsoYaw, 8.2, dt);
     torsoGroup.rotation.z = THREE.MathUtils.damp(torsoGroup.rotation.z, targetTorsoRoll, 8, dt);
-    rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, targetRightArmX, 10, dt);
-    leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, targetLeftArmX, 10, dt);
 
-    // Organic head anticipation: looks smoothly into turns & gently scans the water
+    rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, targetRightArmX, 9.5, dt);
+    leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, targetLeftArmX, 9.5, dt);
+    rightElbow.rotation.x = THREE.MathUtils.damp(rightElbow.rotation.x, targetRightElbowX, 10.5, dt);
+    leftElbow.rotation.x = THREE.MathUtils.damp(leftElbow.rotation.x, targetLeftElbowX, 10.5, dt);
+
+    // Organic head anticipation: counter-stabilizes against torso yaw & looks into turns
     const targetHeadYaw =
-      THREE.MathUtils.clamp(-turnRate * 0.16, -0.32, 0.32) + Math.sin(elapsed * 0.62) * 0.08;
-    const targetHeadPitch = phase === 'idle' ? 0.05 + breath * 0.6 : 0.14;
+      THREE.MathUtils.clamp(-turnRate * 0.18, -0.34, 0.34) -
+      targetTorsoYaw * 0.45 +
+      Math.sin(elapsed * 0.58) * 0.08;
+    const targetHeadPitch = phase === 'idle' ? 0.04 - gait.pelvisBobY * 0.8 + Math.sin(elapsed * 1.1) * 0.025 : 0.14;
     headGroup.rotation.y = THREE.MathUtils.damp(headGroup.rotation.y, targetHeadYaw, 7, dt);
     headGroup.rotation.x = THREE.MathUtils.damp(headGroup.rotation.x, targetHeadPitch, 7, dt);
   };
@@ -1929,26 +1965,30 @@ export function createNpcAnglerRig(
   const capMat = new THREE.MeshStandardMaterial({ color: capHex, roughness: 0.82 });
   const blankMat = new THREE.MeshStandardMaterial({ color: 0x2b3626, roughness: 0.4, metalness: 0.28 });
 
-  // Grounded articulated legs + boots (animated while walking along shoreline!)
-  const leftLegPivot = new THREE.Group();
-  leftLegPivot.position.set(-0.125, 0.88, 0);
-  const lLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.62, 4, 8), trouserMat);
-  lLeg.position.set(0, -0.44, 0);
-  const lBoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.12, 4, 8), bootMat);
-  lBoot.rotation.x = Math.PI / 2;
-  lBoot.scale.set(1.0, 1.0, 0.78);
-  lBoot.position.set(0, -0.82, 0.05);
-  leftLegPivot.add(lLeg, lBoot);
-
-  const rightLegPivot = new THREE.Group();
-  rightLegPivot.position.set(0.125, 0.88, 0);
-  const rLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.62, 4, 8), trouserMat);
-  rLeg.position.set(0, -0.44, 0);
-  const rBoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.12, 4, 8), bootMat);
-  rBoot.rotation.x = Math.PI / 2;
-  rBoot.scale.set(1.0, 1.0, 0.78);
-  rBoot.position.set(0, -0.82, 0.05);
-  rightLegPivot.add(rLeg, rBoot);
+  // Grounded articulated legs + knee pivots + boots (animated smoothly while strolling along shoreline!)
+  const makeNpcLeg = (side: -1 | 1) => {
+    const hip = new THREE.Group();
+    hip.position.set(side * 0.125, 0.88, 0);
+    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.086, 0.072, 0.4, 10), trouserMat);
+    thigh.position.set(0, -0.2, 0);
+    const knee = new THREE.Group();
+    knee.position.set(0, -0.4, 0.005);
+    const calf = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.06, 0.36, 10), bootMat);
+    calf.position.set(0, -0.18, -0.01);
+    const boot = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.12, 4, 8), bootMat);
+    boot.rotation.x = Math.PI / 2;
+    boot.scale.set(1.0, 1.0, 0.78);
+    boot.position.set(0, -0.42, 0.05);
+    knee.add(calf, boot);
+    hip.add(thigh, knee);
+    return { hip, knee };
+  };
+  const leftNpcLeg = makeNpcLeg(-1);
+  const rightNpcLeg = makeNpcLeg(1);
+  const leftLegPivot = leftNpcLeg.hip;
+  const rightLegPivot = rightNpcLeg.hip;
+  const leftNpcKnee = leftNpcLeg.knee;
+  const rightNpcKnee = rightNpcLeg.knee;
   root.add(leftLegPivot, rightLegPivot);
 
   const torsoGroup = new THREE.Group();
@@ -2072,9 +2112,13 @@ export function createNpcAnglerRig(
   const basePos = new THREE.Vector3();
   let basePosCaptured = false;
   let baseRotY = 0;
+  let talkTarget: THREE.Vector3 | null = null;
 
-  // 28-second living angler cycle:
-  // 0..10s waiting/watching · 10..13s reeling bite · 13..16s lifting fish · 16..20s walking left/right · 20..22s casting · 22..28s resting/watching
+  const setTalkingTarget = (playerPos: THREE.Vector3 | null) => {
+    talkTarget = playerPos ? playerPos.clone() : null;
+  };
+
+  // 28-second living angler cycle with smooth knee flexion & natural conversation turn
   const update = (elapsed: number, waterSurfaceY: number) => {
     if (!basePosCaptured) {
       basePos.copy(root.position);
@@ -2084,10 +2128,34 @@ export function createNpcAnglerRig(
 
     const t = elapsed + phaseOffset;
     const cycle = ((t % 28) + 28) % 28;
-    const isReeling = cycle >= 10 && cycle < 13;
-    const isLifting = cycle >= 13 && cycle < 16;
-    const isWalking = cycle >= 16 && cycle < 20;
-    const isCasting = cycle >= 20 && cycle < 22;
+    const isTalking = talkTarget !== null;
+    const isReeling = !isTalking && cycle >= 10 && cycle < 13;
+    const isLifting = !isTalking && cycle >= 13 && cycle < 16;
+    const isWalking = !isTalking && cycle >= 16 && cycle < 20;
+    const isCasting = !isTalking && cycle >= 20 && cycle < 22;
+
+    if (isTalking && talkTarget) {
+      const dx = talkTarget.x - root.position.x;
+      const dz = talkTarget.z - root.position.z;
+      const faceYaw = Math.atan2(dx, dz);
+      root.rotation.y = faceYaw;
+      leftLegPivot.rotation.x *= 0.85;
+      rightLegPivot.rotation.x *= 0.85;
+      leftNpcKnee.rotation.x = 0.06;
+      rightNpcKnee.rotation.x = 0.06;
+      torsoGroup.position.y = 0.9 + Math.sin(t * 1.9) * 0.012;
+      torsoGroup.rotation.x = 0.05;
+      torsoGroup.rotation.y = Math.sin(t * 2.2) * 0.08;
+      leftArm.rotation.x = -0.35 + Math.sin(t * 4.5) * 0.14;
+      rightArm.rotation.x = -0.15 + Math.cos(t * 3.1) * 0.08;
+      headGroup.rotation.y = Math.sin(t * 1.6) * 0.08;
+      rodAnchor.rotation.x = -0.68;
+      bobber.visible = false;
+      line.visible = false;
+      heldFish.visible = false;
+      bucket.visible = true;
+      return;
+    }
 
     // Gentle shoreline stroll offset so NPCs genuinely relocate along the bank
     const strollOffset = Math.sin(t * 0.14) * 1.9;
@@ -2098,11 +2166,16 @@ export function createNpcAnglerRig(
     root.position.z = basePos.z + rightZ * strollOffset;
 
     if (isWalking) {
-      const stride = Math.sin(t * 6.5) * 0.36;
+      const phase = t * 5.6;
+      const stride = Math.sin(phase) * 0.36;
       leftLegPivot.rotation.x = stride;
       rightLegPivot.rotation.x = -stride;
-      torsoGroup.position.y = 0.9 + Math.abs(Math.sin(t * 6.5)) * 0.035;
-      torsoGroup.rotation.y = walkingSpeed * 0.25;
+      leftNpcKnee.rotation.x = Math.max(0, Math.sin(phase + 0.9)) * 0.58;
+      rightNpcKnee.rotation.x = Math.max(0, Math.sin(phase + Math.PI + 0.9)) * 0.58;
+      torsoGroup.position.y = 0.9 + Math.abs(Math.sin(phase)) * 0.028;
+      torsoGroup.rotation.y = -Math.sin(phase) * 0.1 + walkingSpeed * 0.18;
+      leftArm.rotation.x = stride * 0.65;
+      rightArm.rotation.x = -stride * 0.25;
       root.rotation.y = baseRotY + walkingSpeed * 0.35;
       rodAnchor.rotation.x = -0.62;
       bobber.visible = false;
@@ -2112,6 +2185,9 @@ export function createNpcAnglerRig(
     } else {
       leftLegPivot.rotation.x *= 0.85;
       rightLegPivot.rotation.x *= 0.85;
+      leftNpcKnee.rotation.x = 0.05;
+      rightNpcKnee.rotation.x = 0.05;
+      leftArm.rotation.x *= 0.88;
       root.rotation.y = baseRotY + Math.sin(t * 0.22) * 0.12;
       torsoGroup.rotation.y = Math.sin(t * 0.48) * 0.12;
       torsoGroup.position.y = 0.9 + Math.sin(t * 1.9) * 0.012;
@@ -2174,7 +2250,7 @@ export function createNpcAnglerRig(
     }
   };
 
-  return { root, bobberWorldOffset, update };
+  return { root, bobberWorldOffset, update, setTalkingTarget };
 }
 
 /**

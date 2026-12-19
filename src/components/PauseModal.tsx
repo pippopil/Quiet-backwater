@@ -9,10 +9,12 @@ interface PauseModalProps {
   hardcoreMode: boolean;
   touchSensitivity: number;
   muted: boolean;
+  anglerVoiceEnabled?: boolean;
   graphicsQuality: GraphicsQuality;
   onChangeTouchSensitivity: (val: number) => void;
   onToggleHardcore: () => void;
   onToggleMute: () => void;
+  onToggleAnglerVoice?: () => void;
   onChangeGraphicsQuality: (q: GraphicsQuality) => void;
   onResume: () => void;
   onChangeSeason: (season: Season) => void;
@@ -33,10 +35,12 @@ export function PauseModal({
   hardcoreMode,
   touchSensitivity,
   muted,
+  anglerVoiceEnabled = true,
   graphicsQuality,
   onChangeTouchSensitivity,
   onToggleHardcore,
   onToggleMute,
+  onToggleAnglerVoice,
   onChangeGraphicsQuality,
   onResume,
   onChangeSeason,
@@ -89,6 +93,24 @@ export function PauseModal({
               <span>{muted ? 'Выключен' : 'Включён'}</span>
             </button>
           </div>
+
+          {onToggleAnglerVoice && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#c5d6c8]">Голос и фразы рыбака</span>
+              <button
+                type="button"
+                data-testid="pause-voice-toggle"
+                onClick={onToggleAnglerVoice}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                  anglerVoiceEnabled
+                    ? 'bg-[#2a6b4e] text-white'
+                    : 'bg-[#121e19] text-[#a5b9a8] border border-white/10'
+                }`}
+              >
+                {anglerVoiceEnabled ? 'Включены' : 'Без фраз'}
+              </button>
+            </div>
+          )}
 
           {/* Fishing Mode */}
           <div>

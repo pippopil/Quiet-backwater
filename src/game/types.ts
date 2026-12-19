@@ -207,6 +207,7 @@ export interface RodItem {
   price: number;
   description: string;
   specialization?: ItemFishSpecialization;
+  questOnly?: boolean;
 }
 
 export interface ReelItem {
@@ -257,6 +258,33 @@ export interface LandingNetItem {
   maxSafeWeightKg: number; // Big fish safety bonus
   price: number;
   description: string;
+}
+
+export interface EchoSounderItem {
+  id: string;
+  name: string;
+  tier: 1 | 2 | 3 | 4 | 5;
+  maxDepthM: number;
+  scanRangeM: number;
+  price: number;
+  showRelief: boolean;
+  showFishDots: boolean;
+  showFishArcs: boolean;
+  showDeepPits: boolean;
+  showThermocline: boolean;
+  showSpeciesHint: boolean;
+  description: string;
+}
+
+export interface WaterDeepPit {
+  id: string;
+  waterId: string;
+  name: string;
+  x: number;
+  z: number;
+  radiusM: number;
+  depthBoostM: number;
+  catfishBonus: number;
 }
 
 export type SpearfishingGearSlot = 'gun' | 'wetsuit' | 'mask_fins' | 'flashlight';
@@ -494,6 +522,97 @@ export interface VehicleDamageState {
   hoodDented: boolean;
 }
 
+export type QuestTier = 'easy' | 'medium' | 'hard' | 'legendary_chain' | 'monthly_mega';
+
+export type QuestCadence = 'daily' | 'weekly' | 'monthly' | 'permanent';
+
+export type QuestObjectiveType =
+  | 'catch_count'
+  | 'catch_weight_kg'
+  | 'catch_species'
+  | 'catch_trophy_or_rare'
+  | 'cross_water_catch';
+
+export interface QuestRewardSpec {
+  money?: number;
+  xp?: number;
+  rodId?: string;
+  reelId?: string;
+  lineId?: string;
+  keepnetId?: string;
+  landingNetId?: string;
+  iceGearId?: string;
+  spearfishingGearId?: string;
+  echoSounderId?: string;
+  baits?: Record<string, number>;
+  label?: string;
+}
+
+export interface FishingQuestSpec {
+  id: string;
+  waterId: string | 'multi';
+  tier: QuestTier;
+  cadence?: QuestCadence;
+  title: string;
+  description: string;
+  objectiveType: QuestObjectiveType;
+  targetCount?: number;
+  targetWeightKg?: number;
+  targetSpeciesId?: string;
+  requiredWaterIds?: string[];
+  requirePredator?: boolean;
+  requireTrophyOrRare?: boolean;
+  minSingleWeightKg?: number;
+  reward: QuestRewardSpec;
+}
+
+export interface QuestProgressState {
+  currentCount: number;
+  currentWeightKg: number;
+  completedWaterIds?: string[];
+  completed: boolean;
+  claimed: boolean;
+  periodKey?: string;
+}
+
+export interface QuestRotationKeys {
+  daily: string;
+  weekly: string;
+  monthly: string;
+}
+
+export type NpcMood = 'friendly' | 'grumpy' | 'secretive';
+
+export interface NpcProfile {
+  id: string;
+  waterId: string;
+  slotIndex: number;
+  name: string;
+  title: string;
+  mood: NpcMood;
+  bribeCostRubles: number;
+  jacketColor: number;
+  capColor: number;
+  favoriteSpeciesId: string;
+  favoriteBaitId: string;
+  rumorWaterId: string;
+}
+
+export interface NpcSecretTip {
+  id: string;
+  npcName: string;
+  waterId: string;
+  waterName: string;
+  speciesId: string;
+  speciesName: string;
+  recommendedBaitIds: string[];
+  recommendedBaitNames: string[];
+  bestTimeLabel: string;
+  depthHint: string;
+  unlockedAtDay: number;
+  paidRubles: number;
+}
+
 export interface PlayerSaveState {
   money: number;
   xp: number;
@@ -533,5 +652,12 @@ export interface PlayerSaveState {
   equippedIceGear?: EquippedIceGear;
   rentedBoatWaterIds?: string[];
   boatRentalExpiresDay?: Record<string, number>;
+  questProgress?: Record<string, QuestProgressState>;
+  questRotationKeys?: QuestRotationKeys;
+  npcTips?: Record<string, NpcSecretTip>;
+  npcBribedIds?: string[];
+  ownedEchoSounderIds?: string[];
+  equippedEchoSounderId?: string;
+  anglerVoiceEnabled?: boolean;
   updateSchemaVersion?: number;
 }

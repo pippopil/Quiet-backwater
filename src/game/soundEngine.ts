@@ -1,12 +1,32 @@
-import type { VehicleClass } from './types';
+import type { Season, TerrainType, TimeOfDay, VehicleClass, WeatherCondition } from './types';
+import {
+  NatureAmbienceController,
+  type AnglerCueKind,
+  type FootstepSurface,
+} from './audioAmbience';
+
+export interface EngineAudioTelemetry {
+  terrain?: TerrainType;
+  bogLevel?: number;
+  isStuck?: boolean;
+  isWinter?: boolean;
+  throttle?: number;
+}
 
 class ProceduralSoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private voiceEnabled = true;
   private engineOsc: OscillatorNode | null = null;
+  private engineSubOsc: OscillatorNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
+  private roadNoiseNode: AudioBufferSourceNode | null = null;
+  private roadNoiseFilter: BiquadFilterNode | null = null;
+  private roadNoiseGain: GainNode | null = null;
   private lastReelClickMs = 0;
   private reelClickBuffer: AudioBuffer | null = null;
+  private ambience = new NatureAmbienceController();
 
   private ensureContext(): AudioContext | null {
     if (this.muted || typeof window === 'undefined') return null;
@@ -29,7 +49,54 @@ class ProceduralSoundEngine {
     this.muted = muted;
     if (muted) {
       this.stopEngine();
+      this.ambience.stop();
     }
+  }
+
+  public setVoiceEnabled(enabled: boolean): void {
+    this.voiceEnabled = enabled;
+  }
+
+  public isVoiceEnabled(): boolean {
+    return this.voiceEnabled;
+  }
+
+  public updateAmbience(
+    active: boolean,
+    season: Season,
+    timeOfDay: TimeOfDay,
+    condition: WeatherCondition,
+    windSpeedMs: number,
+    isOutdoorFishing: boolean,
+  ): void {
+    if (!active || this.muted) {
+      this.ambience.stop();
+      return;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.ambience.update(
+      ctx,
+      true,
+      season,
+      timeOfDay,
+      condition,
+      windSpeedMs,
+      isOutdoorFishing,
+      this.voiceEnabled,
+    );
+  }
+
+  public playFootstep(surface: FootstepSurface, speedNorm = 0.7): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.ambience.playFootstep(ctx, surface, speedNorm);
+  }
+
+  public playAnglerCue(kind: AnglerCueKind): string | null {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.voiceEnabled) return null;
+    return this.ambience.playAnglerCue(ctx, kind, true);
   }
 
   public toggleMute(): boolean {
@@ -366,7 +433,12 @@ class ProceduralSoundEngine {
     });
   }
 
-  public updateEngine(active: boolean, speedFrac: number, vehicle: VehicleClass): void {
+  public updateEngine(
+    active: boolean,
+    speedFrac: number,
+    vehicle: VehicleClass,
+    extras?: EngineAudioTelemetry,
+  ): void {
     if (!active || this.muted) {
       this.stopEngine();
       return;
@@ -374,53 +446,140 @@ class ProceduralSoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
 
-    if (!this.engineOsc || !this.engineGain) {
+    if (!this.engineOsc || !this.engineGain || !this.engineFilter || !this.engineSubOsc) {
       const osc = ctx.createOscillator();
+      const subOsc = ctx.createOscillator();
       const filter = ctx.createBiquadFilter();
       const gain = ctx.createGain();
-      osc.type = vehicle === 'hovercraft' ? 'sawtooth' : vehicle === 'swamp_buggy' ? 'sawtooth' : 'triangle';
+      osc.type = vehicle === 'hovercraft' || vehicle === 'swamp_buggy' ? 'sawtooth' : 'triangle';
+      subOsc.type = 'sawtooth';
       filter.type = 'lowpass';
-      filter.frequency.value = vehicle === 'hovercraft' ? 420 : 210;
+      filter.frequency.value = vehicle === 'hovercraft' ? 460 : 220;
       gain.gain.value = 0.04;
       osc.connect(filter);
+      subOsc.connect(filter);
       filter.connect(gain);
       gain.connect(ctx.destination);
       osc.start();
+      subOsc.start();
       this.engineOsc = osc;
+      this.engineSubOsc = subOsc;
+      this.engineFilter = filter;
       this.engineGain = gain;
+
+      // Surface rumble / wheelspin noise layer
+      const nLen = ctx.sampleRate * 2;
+      const nBuf = ctx.createBuffer(1, nLen, ctx.sampleRate);
+      const nData = nBuf.getChannelData(0);
+      for (let i = 0; i < nLen; i++) nData[i] = Math.random() * 2 - 1;
+      const rSrc = ctx.createBufferSource();
+      rSrc.buffer = nBuf;
+      rSrc.loop = true;
+      const rFlt = ctx.createBiquadFilter();
+      rFlt.type = 'bandpass';
+      rFlt.frequency.value = 260;
+      rFlt.Q.value = 1.0;
+      const rGain = ctx.createGain();
+      rGain.gain.value = 0.0001;
+      rSrc.connect(rFlt);
+      rFlt.connect(rGain);
+      rGain.connect(ctx.destination);
+      rSrc.start();
+      this.roadNoiseNode = rSrc;
+      this.roadNoiseFilter = rFlt;
+      this.roadNoiseGain = rGain;
     }
 
+    const sp = Math.max(0, Math.min(1.2, Math.abs(speedFrac)));
+    const terrain = extras?.terrain ?? 'asphalt';
+    const bog = Math.max(0, Math.min(1, extras?.bogLevel ?? 0));
+    const stuck = Boolean(extras?.isStuck);
+    const loadFactor =
+      (terrain === 'swamp' ? 0.45 : terrain === 'mud' ? 0.35 : terrain === 'dirt' ? 0.16 : 0) +
+      bog * 0.45;
+    const isWheelspin = (stuck || bog > 0.35) && (extras?.throttle ?? 0) > 0.25;
+
+    // Simulate realistic 4-speed automatic gear shifts via sawtooth RPM Saw wave
+    const gearMod = vehicle === 'hovercraft' ? sp : (sp * 3.2) % 1.05;
     const baseHz =
       vehicle === 'swamp_buggy'
-        ? 44
+        ? 42
         : vehicle === 'hovercraft'
-          ? 92
+          ? 88
           : vehicle === 'offroad'
-            ? 56
-            : 64;
-    const targetHz = baseHz + Math.abs(speedFrac) * (vehicle === 'hovercraft' ? 115 : 85);
+            ? 52
+            : 58;
+    const spinBoost = isWheelspin ? 38 + Math.sin(ctx.currentTime * 14) * 6 : 0;
+    const targetHz =
+      baseHz +
+      sp * (vehicle === 'hovercraft' ? 110 : 54) +
+      gearMod * (vehicle === 'hovercraft' ? 0 : 28) +
+      loadFactor * 16 +
+      spinBoost;
     this.engineOsc.frequency.setTargetAtTime(targetHz, ctx.currentTime, 0.06);
-    this.engineGain.gain.setTargetAtTime(0.035 + Math.abs(speedFrac) * 0.045, ctx.currentTime, 0.08);
+    this.engineSubOsc.frequency.setTargetAtTime(targetHz * 0.5, ctx.currentTime, 0.06);
+
+    const filterCutoff =
+      (vehicle === 'hovercraft' ? 380 : 190) + sp * 190 + loadFactor * 120 + (isWheelspin ? 190 : 0);
+    this.engineFilter.frequency.setTargetAtTime(filterCutoff, ctx.currentTime, 0.08);
+    this.engineGain.gain.setTargetAtTime(
+      0.028 + sp * 0.036 + loadFactor * 0.018 + (isWheelspin ? 0.022 : 0),
+      ctx.currentTime,
+      0.08,
+    );
+
+    // Road surface texture sound (gravel rattle, mud squelch, winter snow crunch, wheelspin)
+    if (this.roadNoiseFilter && this.roadNoiseGain) {
+      const freq = extras?.isWinter
+        ? 1150 + sp * 500
+        : isWheelspin
+          ? 680 + bog * 420
+          : terrain === 'mud' || terrain === 'swamp'
+            ? 310 + bog * 260
+            : terrain === 'dirt'
+              ? 520 + sp * 280
+              : 240 + sp * 140;
+      const noiseVol =
+        sp < 0.02 && !isWheelspin
+          ? 0.0001
+          : isWheelspin
+            ? 0.048
+            : terrain === 'asphalt'
+              ? 0.012 + sp * 0.018
+              : 0.02 + sp * 0.03 + bog * 0.025;
+      this.roadNoiseFilter.frequency.setTargetAtTime(freq, ctx.currentTime, 0.08);
+      this.roadNoiseFilter.Q.setTargetAtTime(terrain === 'mud' ? 2.2 : 1.0, ctx.currentTime, 0.1);
+      this.roadNoiseGain.gain.setTargetAtTime(noiseVol, ctx.currentTime, 0.08);
+    }
   }
 
   public stopEngine(): void {
-    if (this.engineOsc) {
-      try {
-        this.engineOsc.stop();
-        this.engineOsc.disconnect();
-      } catch {
-        // ignore
+    for (const node of [this.engineOsc, this.engineSubOsc, this.roadNoiseNode]) {
+      if (node) {
+        try {
+          node.stop();
+          node.disconnect();
+        } catch {
+          // ignore
+        }
       }
-      this.engineOsc = null;
     }
-    if (this.engineGain) {
-      try {
-        this.engineGain.disconnect();
-      } catch {
-        // ignore
+    this.engineOsc = null;
+    this.engineSubOsc = null;
+    this.roadNoiseNode = null;
+    for (const g of [this.engineGain, this.engineFilter, this.roadNoiseGain, this.roadNoiseFilter]) {
+      if (g) {
+        try {
+          g.disconnect();
+        } catch {
+          // ignore
+        }
       }
-      this.engineGain = null;
     }
+    this.engineGain = null;
+    this.engineFilter = null;
+    this.roadNoiseGain = null;
+    this.roadNoiseFilter = null;
   }
 }
 

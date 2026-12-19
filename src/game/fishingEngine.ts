@@ -85,11 +85,11 @@ export function canVehicleAccessWater(vehicle: VehicleClass, water: WaterBody): 
 export function calculateLevelFromXp(xp: number): { level: number; currentXp: number; nextLevelXp: number } {
   let level = 1;
   let remaining = Math.max(0, Math.floor(xp));
-  let needed = 220;
+  let needed = 340;
   while (remaining >= needed && level < 50) {
     remaining -= needed;
     level += 1;
-    needed = Math.round(220 * Math.pow(1.42, level - 1));
+    needed = Math.round(340 * Math.pow(1.48, level - 1));
   }
   return { level, currentXp: remaining, nextLevelXp: needed };
 }
@@ -298,6 +298,7 @@ export function calculateBiteScore(
   castDepthM: number,
   spinningStyle: SpinningRetrieveStyle = 'steady',
   baitDepthM?: number,
+  catfishPitBonus = 1.0,
 ): number {
   const rod = ROD_BY_ID[setup.rodId];
   const reel = REEL_BY_ID[setup.reelId];
@@ -526,6 +527,15 @@ export function calculateBiteScore(
     score *= 1 + water.featureMorningBoost;
   }
 
+  // 11b. Deep pit catfish ambush bonus — classic bottom/feeder fishing in river holes & omuts
+  if (
+    catfishPitBonus > 1.01 &&
+    (species.id === 'catfish' || species.id === 'rare_albino_catfish')
+  ) {
+    const rigPitMult = rod.rigType === 'feeder' ? 1.35 : 0.85;
+    score *= catfishPitBonus * rigPitMult;
+  }
+
   // 12. Ultra-rare exclusive water jewel attenuation (keeps rare fish genuinely scarce & thrilling)
   if (species.isRareSpecial) {
     score *= species.rarityWeight ?? 0.055;
@@ -655,8 +665,8 @@ export function classifyTrophyRank(
 export function calculateFishMarketPrice(species: FishSpecies, weightKg: number): number {
   const rank = classifyTrophyRank(species, weightKg);
   const rankMult =
-    rank === 'legendary' ? 2.1 : rank === 'trophy' ? 1.55 : rank === 'large' ? 1.2 : 1.0;
-  return Math.max(25, Math.round(species.basePricePerKg * weightKg * rankMult));
+    rank === 'legendary' ? 2.05 : rank === 'trophy' ? 1.5 : rank === 'large' ? 1.15 : 0.84;
+  return Math.max(20, Math.round(species.basePricePerKg * weightKg * rankMult));
 }
 
 export function selectHookedFish(
@@ -668,6 +678,7 @@ export function selectHookedFish(
   rng: () => number = Math.random,
   spinningStyle: SpinningRetrieveStyle = 'steady',
   baitDepthM?: number,
+  catfishPitBonus = 1.0,
 ): {
   species: FishSpecies;
   weightKg: number;
@@ -689,6 +700,7 @@ export function selectHookedFish(
       castDepthM,
       spinningStyle,
       baitDepthM,
+      catfishPitBonus,
     );
     if (score > 0.004) {
       weighted.push({ species: sp, score });
@@ -709,8 +721,13 @@ export function selectHookedFish(
   }
 
   // Generate realistic skewed weight distribution (most near avg, rare trophies/records)
+  const pitTrophyBoost =
+    catfishPitBonus > 1.2 && (chosen.id === 'catfish' || chosen.id === 'rare_albino_catfish')
+      ? Math.min(0.45, (catfishPitBonus - 1) * 0.4)
+      : 0;
   const trophyBoost =
     (water.featureTrophyBoost ?? 0) +
+    pitTrophyBoost +
     (activeGroundbait && activeGroundbait.remainingCasts > 0 ? activeGroundbait.bonus * 0.25 : 0);
   const u1 = Math.max(0.0001, rng());
   const u2 = rng();

@@ -91,47 +91,64 @@ export function createAtmosphericSkyMaterial(): THREE.ShaderMaterial {
         sky += (uSunColor * 1.45 + vec3(0.4)) * sunDisc;
 
         // Atmospheric horizon mist band & subtle golden azimuth scatter
-        float horizonGlow = pow(1.0 - h, 5.5) * (0.10 + 0.22 * pow(sunDot, 2.5)) * (1.0 - uNightFactor);
+        float horizonGlow = pow(1.0 - h, 5.5) * (0.12 + 0.24 * pow(sunDot, 2.5)) * (1.0 - uNightFactor);
         sky += uSunColor * horizonGlow;
 
-        // Crisp Moon & twinkling starfield at night
+        // Subtle rosy-violet Belt of Venus opposite the low sun at dawn & dusk
+        float twilight = (1.0 - smoothstep(0.05, 0.35, abs(sunDir.y))) * (1.0 - uNightFactor * 0.7);
+        float antiSun = max(dot(dir, normalize(-sunDir)), 0.0);
+        sky += vec3(0.76, 0.44, 0.58) * pow(1.0 - h, 4.2) * pow(antiSun, 1.8) * twilight * 0.24;
+
+        // Crisp Moon, faint Milky Way band & multi-tint twinkling starfield at night
         vec3 moonDir = normalize(uMoonDir);
         float moonDot = max(dot(dir, moonDir), 0.0);
         float moonVisible = smoothstep(-0.05, 0.08, moonDir.y) * uNightFactor;
-        sky += vec3(0.68, 0.82, 0.98) * pow(moonDot, 18.0) * 0.3 * moonVisible;
+        sky += vec3(0.68, 0.82, 0.98) * pow(moonDot, 18.0) * 0.32 * moonVisible;
         float moonDisc = smoothstep(0.9985, 0.9994, moonDot) * moonVisible;
-        sky += vec3(0.94, 0.97, 1.0) * 1.45 * moonDisc;
+        sky += vec3(0.94, 0.97, 1.0) * 1.48 * moonDisc;
 
         if (uNightFactor > 0.05 && dir.y > 0.04) {
-          vec2 starUv = dir.xz / (dir.y + 0.16) * 64.0;
+          float mwDist = abs(dot(dir, normalize(vec3(0.55, 0.42, -0.72))));
+          float mwBand = exp(-mwDist * mwDist * 14.0) * smoothstep(0.04, 0.28, dir.y);
+          float mwCloud = fbm(dir.xz * 3.8 + vec2(dir.y * 2.1, -1.7));
+          sky += vec3(0.32, 0.40, 0.58) * mwBand * mwCloud * uNightFactor * 0.26;
+
+          vec2 starUv = dir.xz / (dir.y + 0.16) * 68.0;
           vec2 cell = floor(starUv);
           vec2 local = fract(starUv) - 0.5;
           float rnd = hash21(cell);
-          if (rnd > 0.964) {
+          if (rnd > 0.958) {
             float d = length(local);
-            float twinkle = 0.65 + 0.35 * sin(uTime * (2.0 + rnd * 6.0) + rnd * 40.0);
-            float star = smoothstep(0.16, 0.0, d) * twinkle * uNightFactor * smoothstep(0.04, 0.25, dir.y);
-            sky += vec3(0.88, 0.94, 1.0) * star * 1.25;
+            float twinkle = 0.62 + 0.38 * sin(uTime * (1.8 + rnd * 6.5) + rnd * 42.0);
+            float star = smoothstep(0.16, 0.0, d) * twinkle * uNightFactor * smoothstep(0.04, 0.24, dir.y);
+            vec3 starCol = mix(vec3(1.0, 0.91, 0.80), vec3(0.82, 0.91, 1.0), fract(rnd * 17.3));
+            sky += starCol * star * (0.85 + fract(rnd * 31.7) * 0.8);
           }
         }
 
-        // Layered volumetric-lit cumulus & high cirrus clouds
+        // High delicate cirrus streaks drifting slowly aloft
+        if (dir.y > 0.05) {
+          vec2 cirrusUv = dir.xz / (dir.y + 0.32) * 2.2 + vec2(uTime * 0.004, -uTime * 0.0018);
+          float cirrusNoise = fbm(vec2(cirrusUv.x * 2.2, cirrusUv.y * 0.65));
+          float cirrusMask = smoothstep(0.56, 0.88, cirrusNoise) * smoothstep(0.05, 0.28, dir.y) * (1.0 - uNightFactor * 0.6);
+          vec3 cirrusCol = mix(uCloudColor, uSunColor, pow(sunDot, 3.0) * 0.45 * sunVisible);
+          sky = mix(sky, cirrusCol, cirrusMask * 0.28);
+        }
+
+        // Layered volumetric-lit cumulus clouds
         if (dir.y > 0.018) {
-          vec2 cloudUv = dir.xz / (dir.y + 0.20) * 1.25 + vec2(uTime * 0.008, uTime * 0.003);
+          vec2 cloudUv = dir.xz / (dir.y + 0.20) * 1.25 + vec2(uTime * 0.0085, uTime * 0.0032);
           float c1 = fbm(cloudUv);
           float c2 = fbm(cloudUv * 2.35 + vec2(3.4, -1.9));
-          // Directional self-shadow offset toward the sun for 3D puffy cloud relief!
           float cSun = fbm(cloudUv + sunDir.xz * 0.14);
           float baseShape = c1 * 0.72 + c2 * 0.36;
           float density = smoothstep(1.0 - uCloudCoverage - 0.14, 1.0 - uCloudCoverage + 0.30, baseShape);
           density *= smoothstep(0.018, 0.20, dir.y);
 
           float sunSlope = clamp((baseShape - cSun) * 2.2 + 0.55, 0.0, 1.0);
-          float lit = clamp(sunSlope * 0.65 + smoothstep(0.32, 0.84, c2) * 0.35 + pow(sunDot, 3.0) * 0.42 * sunVisible, 0.0, 1.0);
+          float lit = clamp(sunSlope * 0.65 + smoothstep(0.32, 0.84, c2) * 0.35 + pow(sunDot, 3.0) * 0.44 * sunVisible, 0.0, 1.0);
           vec3 cloudCol = mix(uCloudShadowColor, uCloudColor, lit);
-          // Bright silver-lining rim around sun
-          cloudCol += uSunColor * pow(sunDot, 12.0) * 0.55 * sunVisible * (1.0 - density * 0.45);
-          // Blend distant clouds softly into horizon air perspective
+          cloudCol += uSunColor * pow(sunDot, 12.0) * 0.58 * sunVisible * (1.0 - density * 0.45);
           vec3 finalCloud = mix(uHorizonColor, cloudCol, smoothstep(0.02, 0.24, dir.y));
           sky = mix(sky, finalCloud, density * 0.9);
         }
@@ -507,18 +524,21 @@ export function applyWindSway(
   timeUniform: { value: number },
   swayAmp: number,
   heightStart = 0.15,
+  windStrengthUniform?: { value: number },
 ): void {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = timeUniform;
     shader.uniforms.uSwayAmp = { value: swayAmp };
     shader.uniforms.uHeightStart = { value: heightStart };
+    shader.uniforms.uWindStrength = windStrengthUniform ?? { value: 1.0 };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
          uniform float uWindTime;
          uniform float uSwayAmp;
-         uniform float uHeightStart;`,
+         uniform float uHeightStart;
+         uniform float uWindStrength;`,
       )
       .replace(
         '#include <begin_vertex>',
@@ -526,13 +546,14 @@ export function applyWindSway(
          float swayWeight = max(0.0, transformed.y - uHeightStart);
          #ifdef USE_INSTANCING
            vec3 instOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
-           float phase = instOrigin.x * 0.37 + instOrigin.z * 0.29;
+           float phase = dot(instOrigin.xz, vec2(0.24, 0.17));
          #else
            float phase = 0.0;
          #endif
-         float gust = sin(uWindTime * 1.45 + phase) + 0.4 * sin(uWindTime * 2.9 + phase * 1.7);
-         transformed.x += gust * uSwayAmp * swayWeight;
-         transformed.z += cos(uWindTime * 1.2 + phase) * uSwayAmp * 0.55 * swayWeight;`,
+         float gust = sin(uWindTime * 1.9 - phase) + 0.45 * sin(uWindTime * 3.4 - phase * 1.8) + 0.22;
+         float eff = uSwayAmp * clamp(uWindStrength, 0.35, 2.2) * swayWeight;
+         transformed.x += gust * eff;
+         transformed.z += cos(uWindTime * 1.45 - phase * 0.85) * eff * 0.58;`,
       );
   };
 }

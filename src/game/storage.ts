@@ -89,6 +89,12 @@ export function createInitialSaveState(): PlayerSaveState {
     equippedIceGear: {},
     rentedBoatWaterIds: [],
     boatRentalExpiresDay: {},
+    questProgress: {},
+    npcTips: {},
+    npcBribedIds: [],
+    ownedEchoSounderIds: [],
+    equippedEchoSounderId: undefined,
+    anglerVoiceEnabled: true,
     updateSchemaVersion: SAVE_SCHEMA_VERSION,
   };
 }
@@ -128,6 +134,14 @@ export function normalizeSaveState(parsed: Partial<PlayerSaveState>): PlayerSave
       parsed.boatRentalExpiresDay && typeof parsed.boatRentalExpiresDay === 'object'
         ? parsed.boatRentalExpiresDay
         : {},
+    ownedEchoSounderIds: Array.isArray(parsed.ownedEchoSounderIds)
+      ? parsed.ownedEchoSounderIds
+      : [],
+    equippedEchoSounderId:
+      typeof parsed.equippedEchoSounderId === 'string'
+        ? parsed.equippedEchoSounderId
+        : undefined,
+    anglerVoiceEnabled: parsed.anglerVoiceEnabled !== false,
     baitInventory: { ...initial.baitInventory, ...(parsed.baitInventory ?? {}) },
     ingredientInventory: { ...initial.ingredientInventory, ...(parsed.ingredientInventory ?? {}) },
     equipped: { ...initial.equipped, ...(parsed.equipped ?? {}) },
@@ -172,6 +186,18 @@ export function normalizeSaveState(parsed: Partial<PlayerSaveState>): PlayerSave
         ? parsed.ownedVehicleIds
         : initial.ownedVehicleIds,
     vehicleDamage: parsed.vehicleDamage && typeof parsed.vehicleDamage === 'object' ? parsed.vehicleDamage : {},
+    questProgress:
+      parsed.questProgress && typeof parsed.questProgress === 'object' ? parsed.questProgress : {},
+    questRotationKeys:
+      parsed.questRotationKeys &&
+      typeof parsed.questRotationKeys === 'object' &&
+      typeof parsed.questRotationKeys.daily === 'string' &&
+      typeof parsed.questRotationKeys.weekly === 'string' &&
+      typeof parsed.questRotationKeys.monthly === 'string'
+        ? parsed.questRotationKeys
+        : undefined,
+    npcTips: parsed.npcTips && typeof parsed.npcTips === 'object' ? parsed.npcTips : {},
+    npcBribedIds: Array.isArray(parsed.npcBribedIds) ? parsed.npcBribedIds : [],
     updateSchemaVersion: SAVE_SCHEMA_VERSION,
   };
 }

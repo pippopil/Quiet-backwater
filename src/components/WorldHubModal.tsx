@@ -7,10 +7,13 @@ import {
   Gavel,
   Lock,
   MapPin,
+  Radar,
+  ScrollText,
   ShoppingBag,
   Snowflake,
   Sparkles,
   Store,
+  Trophy,
   Truck,
   Waves,
   X,
@@ -22,6 +25,7 @@ import {
 } from '../game/data/artifacts';
 import {
   BAITS,
+  ECHO_SOUNDERS,
   GROUNDBAIT_INGREDIENTS,
   ICE_GEAR,
   KEEPNETS,
@@ -37,8 +41,17 @@ import {
   WORK_JOBS,
 } from '../game/data/catalog';
 import { FISH_BY_ID } from '../game/data/fishCatalog';
-import { WATER_BODIES } from '../game/data/waters';
+import { WATER_BODIES, WATER_BY_ID } from '../game/data/waters';
 import { isIceFishingAvailable } from '../game/iceFishing';
+import {
+  countClaimableQuests,
+  formatQuestRewardLines,
+  getCrossWaterQuests,
+  getMonthlyMegaQuest,
+  getQuestProgress,
+  getQuestResetLabel,
+  getQuestsForWater,
+} from '../game/quests';
 import {
   RIG_LABELS,
   calculateLevelFromXp,
@@ -61,7 +74,7 @@ import type {
 import { ArtifactIllustration } from './ArtifactIllustration';
 import { FishIllustration } from './FishIllustration';
 
-export type HubTab = 'waters' | 'shop' | 'market' | 'craft' | 'work';
+export type HubTab = 'waters' | 'quests' | 'shop' | 'market' | 'craft' | 'work';
 
 interface WorldHubModalProps {
   initialTab: HubTab;
@@ -82,6 +95,8 @@ interface WorldHubModalProps {
   onEquipSpearfishingGearItem: (itemId: string) => void;
   onBuyIceGear: (itemId: string) => void;
   onEquipIceGear: (itemId: string) => void;
+  onBuyEchoSounder: (sonarId: string) => void;
+  onEquipEchoSounder: (sonarId: string) => void;
   onBuyIngredient: (ingId: string) => void;
   onBuyVehicle: (vehicleId: VehicleClass) => void;
   onSelectVehicle: (vehicleId: VehicleClass) => void;
@@ -94,6 +109,7 @@ interface WorldHubModalProps {
   onCraftGroundbait: (baseId: string, aromaId: string, additiveId: string, sellImmediately: boolean) => void;
   onThrowGroundbait: (batchId: string) => void;
   onSellGroundbait: (batchId: string) => void;
+  onClaimQuest: (questId: string) => void;
 }
 
 const SHOP_CATEGORIES = [
@@ -102,6 +118,7 @@ const SHOP_CATEGORIES = [
   { id: 'lines', label: 'Лески' },
   { id: 'baits', label: 'Наживки' },
   { id: 'nets', label: 'Садки' },
+  { id: 'sonar', label: 'Эхолоты' },
   { id: 'ice', label: 'Зимняя ловля' },
   { id: 'spear', label: 'Подводная охота' },
   { id: 'vehicles', label: 'Техника' },
@@ -135,6 +152,8 @@ export function WorldHubModal({
   onEquipSpearfishingGearItem,
   onBuyIceGear,
   onEquipIceGear,
+  onBuyEchoSounder,
+  onEquipEchoSounder,
   onBuyIngredient,
   onBuyVehicle,
   onSelectVehicle,
@@ -147,14 +166,20 @@ export function WorldHubModal({
   onCraftGroundbait,
   onThrowGroundbait,
   onSellGroundbait,
+  onClaimQuest,
 }: WorldHubModalProps) {
   const [tab, setTab] = useState<HubTab>(initialTab);
+  const [questWaterId, setQuestWaterId] = useState<string>(save.currentWaterId);
   const [shopCat, setShopCat] = useState<(typeof SHOP_CATEGORIES)[number]['id']>('rods');
   const [traitFilter, setTraitFilter] = useState<'all' | FishTraitTag>('all');
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    setQuestWaterId(save.currentWaterId);
+  }, [save.currentWaterId]);
 
   // Groundbait crafting selection
   const bases = GROUNDBAIT_INGREDIENTS.filter((i) => i.category === 'base');
@@ -171,8 +196,14 @@ export function WorldHubModal({
   const keepnetTotal = save.keepnet.reduce((acc, f) => acc + f.marketPrice, 0);
   const artifactsTotal = save.artifacts.reduce((acc, a) => acc + a.marketPrice, 0);
 
+  const claimableCount = countClaimableQuests(save);
   const tabs: Array<{ id: HubTab; label: string; icon: typeof MapPin }> = [
     { id: 'waters', label: 'Водоёмы (10)', icon: MapPin },
+    {
+      id: 'quests',
+      label: claimableCount > 0 ? `Квесты (${claimableCount}!)` : 'Квесты',
+      icon: ScrollText,
+    },
     { id: 'shop', label: 'Магазин', icon: ShoppingBag },
     {
       id: 'market',
@@ -252,6 +283,341 @@ export function WorldHubModal({
 
         {/* Main Scrollable Content Area */}
         <div className="flex-1 overflow-y-auto custom-scroll p-4 sm:p-6">
+          {/* ================= 1B. QUESTS & ROTATING CONTRACTS ================= */}
+          {tab === 'quests' && (() => {
+            const megaQuest = getMonthlyMegaQuest();
+            const megaProg = getQuestProgress(save, megaQuest.id);
+            const megaWaters = megaQuest.requiredWaterIds ?? [];
+            const megaDoneWaters = megaProg.completedWaterIds ?? [];
+            const megaTarget = megaQuest.targetCount ?? megaWaters.length;
+            const megaPct = Math.min(100, Math.round((megaProg.currentCount / Math.max(1, megaTarget)) * 100));
+            const megaRewards = formatQuestRewardLines(megaQuest.reward);
+
+            return (
+            <div className="space-y-6" data-testid="hub-quests-tab">
+              {/* Monthly Mega-Quest (Most Lucrative) */}
+              <section className="space-y-3" data-testid="monthly-mega-quest-section">
+                <div className="pb-2 border-b border-[#e6b95c]/35 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-[#ffe08a] flex items-center gap-2">
+                      <Trophy className="w-5 h-5 text-[#f0c056]" />
+                      Месячный мега-квест
+                    </h3>
+                    <p className="text-xs text-[#c7d4c8]">
+                      Самый выгодный контракт в игре — обновляется 1-го числа каждого месяца.
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono-num text-[#f5cf72]">
+                    {getQuestResetLabel('monthly')}
+                  </span>
+                </div>
+
+                <div
+                  data-testid={`quest-card-${megaQuest.id}`}
+                  className="rounded-xl p-4 sm:p-5 bg-gradient-to-br from-[#2f2310] via-[#211d12] to-[#112018] border border-[#f0c259]/55 space-y-3 shadow-lg"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-semibold text-[#f5cf72]">
+                        Раз в месяц · {megaWaters.length} водоёма
+                      </div>
+                      <div className="font-display text-xl font-bold text-white mt-0.5">
+                        {megaQuest.title}
+                      </div>
+                      <p className="text-xs text-[#d6dfd6] mt-1">{megaQuest.description}</p>
+                    </div>
+                    {megaProg.claimed ? (
+                      <span className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#193b29] text-[#8be0ad] text-xs font-semibold">
+                        <Check className="w-3.5 h-3.5" /> Выполнено
+                      </span>
+                    ) : megaProg.completed ? (
+                      <button
+                        type="button"
+                        data-testid={`claim-quest-${megaQuest.id}`}
+                        onClick={() => onClaimQuest(megaQuest.id)}
+                        className="shrink-0 px-4 py-2 rounded-xl bg-[#e6b348] hover:bg-[#f2c462] text-[#111914] font-bold text-xs cursor-pointer shadow-lg"
+                      >
+                        Забрать награду
+                      </button>
+                    ) : (
+                      <span className="shrink-0 font-mono-num text-sm font-bold text-[#f7d57a]">
+                        {megaProg.currentCount} / {megaTarget}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {megaWaters.map((wId) => {
+                      const done = megaDoneWaters.includes(wId);
+                      const wName = WATER_BY_ID[wId]?.name ?? wId;
+                      return (
+                        <span
+                          key={wId}
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-medium border ${
+                            done
+                              ? 'bg-[#193b29] border-[#5ec289]/50 text-[#9ce8bb]'
+                              : 'bg-white/6 border-white/12 text-[#c3d0c4]'
+                          }`}
+                        >
+                          {done && <Check className="w-3 h-3" />}
+                          {wName}
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  <div className="h-2 rounded-full bg-white/12 overflow-hidden">
+                    <div
+                      className="h-full bg-[#f0c056] transition-all"
+                      style={{ width: `${megaPct}%` }}
+                    />
+                  </div>
+
+                  <div className="text-xs text-[#ffe39a] font-semibold">
+                    Награда: {megaRewards.join(' · ')}
+                  </div>
+                </div>
+              </section>
+
+              {/* Weekly cross-water quests + Permanent finale */}
+              <section className="space-y-3">
+                <div className="pb-2 border-b border-[#e6b95c]/25 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-[#f6d98a] flex items-center gap-2">
+                      <Trophy className="w-5 h-5 text-[#e6b95c]" />
+                      Недельные экспедиции и финал
+                    </h3>
+                    <p className="text-xs text-[#b9cbbd]">
+                      Совместные задания по нескольким водоёмам меняются раз в неделю (по понедельникам).
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono-num text-[#d8c48a]">
+                    {getQuestResetLabel('weekly')}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3">
+                  {getCrossWaterQuests().map((q) => {
+                    const prog = getQuestProgress(save, q.id);
+                    const reqWaters = q.requiredWaterIds ?? [];
+                    const doneWaters = prog.completedWaterIds ?? [];
+                    const target = q.targetCount ?? reqWaters.length;
+                    const pct = Math.min(100, Math.round((prog.currentCount / Math.max(1, target)) * 100));
+                    const rewards = formatQuestRewardLines(q.reward);
+                    return (
+                      <div
+                        key={q.id}
+                        data-testid={`quest-card-${q.id}`}
+                        className="rounded-xl p-4 bg-gradient-to-br from-[#231f12] to-[#121f18] border border-[#d4a853]/40 space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11px] font-semibold text-[#f3ce73]">
+                              {q.cadence === 'weekly'
+                                ? `Недельная ротация · ${getQuestResetLabel('weekly')}`
+                                : 'Постоянная легендарная цепочка'}
+                            </div>
+                            <div className="font-display text-lg font-bold text-white">{q.title}</div>
+                            <p className="text-xs text-[#cad8cc] mt-0.5">{q.description}</p>
+                          </div>
+                          {prog.claimed ? (
+                            <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#193b29] text-[#8be0ad] text-xs font-semibold">
+                              <Check className="w-3.5 h-3.5" /> Выполнено
+                            </span>
+                          ) : prog.completed ? (
+                            <button
+                              type="button"
+                              data-testid={`claim-quest-${q.id}`}
+                              onClick={() => onClaimQuest(q.id)}
+                              className="shrink-0 px-4 py-2 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-xs cursor-pointer shadow-lg"
+                            >
+                              Забрать награду
+                            </button>
+                          ) : (
+                            <span className="shrink-0 font-mono-num text-xs font-bold text-[#e8bc5c]">
+                              {prog.currentCount} / {target}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {reqWaters.map((wId) => {
+                            const done = doneWaters.includes(wId);
+                            const wName = WATER_BY_ID[wId]?.name ?? wId;
+                            return (
+                              <span
+                                key={wId}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border ${
+                                  done
+                                    ? 'bg-[#193b29] border-[#5ec289]/50 text-[#9ce8bb]'
+                                    : 'bg-white/5 border-white/10 text-[#b4c5b7]'
+                                }`}
+                              >
+                                {done && <Check className="w-3 h-3" />}
+                                {wName}
+                              </span>
+                            );
+                          })}
+                        </div>
+
+                        <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full bg-[#e6b95c] transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+
+                        <div className="text-[11px] text-[#e7cf8f] font-medium pt-0.5">
+                          Награда: {rewards.join(' · ')}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Daily per-water quests + Permanent gear quest */}
+              <section className="space-y-3">
+                <div className="pb-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-[#f4f7f2]">
+                      Задания на водоёмах (ежедневная смена)
+                    </h3>
+                    <p className="text-xs text-[#a5b9a8]">
+                      Простые и средние задания обновляются каждый день; испытание на снаряжение — постоянное.
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono-num text-[#87d1a5]">
+                    {getQuestResetLabel('daily')}
+                  </span>
+                </div>
+
+                <div className="flex gap-1.5 overflow-x-auto custom-scroll pb-1">
+                  {WATER_BODIES.map((w) => {
+                    const active = questWaterId === w.id;
+                    const wClaimable = getQuestsForWater(w.id).some((q) => {
+                      const p = getQuestProgress(save, q.id);
+                      return Boolean(p.completed && !p.claimed);
+                    });
+                    return (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => setQuestWaterId(w.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#2a6b4e] text-white border border-[#72b895]/60'
+                            : 'bg-white/6 text-[#b8cbbb] hover:bg-white/12 border border-transparent'
+                        }`}
+                      >
+                        {w.order}. {w.name.replace(/«|»/g, '')}
+                        {wClaimable ? ' ★' : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {getQuestsForWater(questWaterId).map((q) => {
+                    const prog = getQuestProgress(save, q.id);
+                    const isWeight = q.objectiveType === 'catch_weight_kg';
+                    const currVal = isWeight ? prog.currentWeightKg : prog.currentCount;
+                    const targetVal = isWeight ? (q.targetWeightKg ?? 1) : (q.targetCount ?? 1);
+                    const pct = Math.min(100, Math.round((currVal / Math.max(0.1, targetVal)) * 100));
+                    const rewards = formatQuestRewardLines(q.reward);
+                    const tierMeta =
+                      q.tier === 'easy'
+                        ? { label: 'Ежедневный · Простой', cls: 'text-[#87d1a5]' }
+                        : q.tier === 'medium'
+                          ? { label: 'Ежедневный · Средний', cls: 'text-[#8ed8e6]' }
+                          : { label: 'Постоянный · Снаряжение', cls: 'text-[#f0c766]' };
+
+                    return (
+                      <div
+                        key={q.id}
+                        data-testid={`quest-card-${q.id}`}
+                        className="bg-[#121f19] border border-white/12 rounded-xl p-4 flex flex-col justify-between gap-3"
+                      >
+                        <div className="space-y-1.5">
+                          <div className={`text-[11px] font-semibold ${tierMeta.cls}`}>
+                            {tierMeta.label}
+                          </div>
+                          <div className="font-display text-base font-bold text-white leading-snug">
+                            {q.title}
+                          </div>
+                          <p className="text-xs text-[#b3c5b6]">{q.description}</p>
+                        </div>
+
+                        <div className="space-y-2 pt-2 border-t border-white/10">
+                          <div className="flex items-center justify-between text-[11px] font-mono-num">
+                            <span className="text-[#9eb5a3]">Прогресс</span>
+                            <span className="font-bold text-white">
+                              {isWeight
+                                ? `${currVal.toFixed(1)} / ${targetVal.toFixed(1)} кг`
+                                : `${currVal} / ${targetVal}`}
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className="h-full bg-[#62b587] transition-all"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <div className="text-[11px] text-[#e8c670] leading-snug">
+                            {rewards.join(' · ')}
+                          </div>
+                          {prog.claimed ? (
+                            <div className="text-xs font-semibold text-[#7fd19f] flex items-center gap-1 pt-0.5">
+                              <Check className="w-4 h-4" /> Награда получена
+                            </div>
+                          ) : prog.completed ? (
+                            <button
+                              type="button"
+                              data-testid={`claim-quest-${q.id}`}
+                              onClick={() => onClaimQuest(q.id)}
+                              className="w-full py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-xs cursor-pointer"
+                            >
+                              Забрать награду
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Unlocked NPC Legendary Rumors */}
+              {Object.keys(save.npcTips ?? {}).length > 0 && (
+                <section className="space-y-2.5">
+                  <h3 className="font-display text-base font-bold text-[#f4cf72] flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4" />
+                    Слухи рыбаков о легендарной рыбе
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {Object.values(save.npcTips ?? {}).map((tip) => (
+                      <div
+                        key={tip.id}
+                        className="rounded-xl p-3 bg-[#1d1c12] border border-[#d4a853]/35 text-xs space-y-1"
+                      >
+                        <div className="font-bold text-white">
+                          {tip.speciesName} · «{tip.waterName}»
+                        </div>
+                        <div className="text-[#d7e5d9]">
+                          Наживки: {tip.recommendedBaitNames.join(', ')}
+                        </div>
+                        <div className="text-[#9eb5a3]">
+                          {tip.bestTimeLabel} · Глубина {tip.depthHint} · от {tip.npcName}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
+            );
+          })()}
+
           {/* ================= 1. 10 WATER BODIES ================= */}
           {tab === 'waters' && (
             <div className="space-y-4">
@@ -523,11 +889,19 @@ export function WorldHubModal({
                         </div>
                         <div className="flex items-center justify-between pt-2 border-t border-white/10">
                           <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
-                            {rod.price === 0 ? 'Базовая' : `${rod.price.toLocaleString('ru-RU')} ₽`}
+                            {rod.questOnly
+                              ? 'Легендарный квест'
+                              : rod.price === 0
+                                ? 'Базовая'
+                                : `${rod.price.toLocaleString('ru-RU')} ₽`}
                           </span>
                           {owned ? (
                             <span className="text-xs font-semibold text-[#7fd19f] flex items-center gap-1">
                               <Check className="w-4 h-4" /> В наличии
+                            </span>
+                          ) : rod.questOnly ? (
+                            <span className="text-xs font-semibold text-[#f3ce73] flex items-center gap-1">
+                              <Trophy className="w-4 h-4" /> За квест
                             </span>
                           ) : (
                             <button
@@ -1082,6 +1456,80 @@ export function WorldHubModal({
                                 data-testid={`buy-spear-gear-${item.id}`}
                                 disabled={save.money < item.price}
                                 onClick={() => onBuySpearfishingGearItem(item.id)}
+                                className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                              >
+                                Купить
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {shopCat === 'sonar' && (
+                <div className="space-y-3" data-testid="shop-sonar-tab">
+                  <div className="rounded-xl p-3 bg-[#102420] border border-[#5ec299]/30 text-xs text-[#cde5da] flex items-center gap-2">
+                    <Radar className="w-4 h-4 text-[#6be0b2] shrink-0" />
+                    <span>
+                      Эхолоты показывают глубину, рельеф дна, термоклин и рыбу прямо во время рыбалки. Старшие модели выделяют сомовьи ямы.
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {ECHO_SOUNDERS.map((sonar) => {
+                      const owned = Boolean(save.ownedEchoSounderIds?.includes(sonar.id));
+                      const equipped = save.equippedEchoSounderId === sonar.id;
+                      return (
+                        <div
+                          key={sonar.id}
+                          data-testid={`sonar-card-${sonar.id}`}
+                          className={`rounded-2xl p-4 border flex flex-col justify-between gap-3 ${
+                            equipped
+                              ? 'bg-[#152e27] border-[#6be0b2]/75'
+                              : 'bg-[#121f19] border-white/10'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[#8ecfb6] mb-1">
+                              <span>Эхолот · Класс {sonar.tier}</span>
+                              <span className="font-mono-num">до {sonar.maxDepthM} м · луч {sonar.scanRangeM} м</span>
+                            </div>
+                            <div className="font-bold text-base text-[#f3f7f3]">{sonar.name}</div>
+                            <p className="text-xs text-[#a5b9a8] mt-1 leading-snug">{sonar.description}</p>
+                            <div className="flex flex-wrap gap-1.5 mt-2.5 text-[10px]">
+                              {sonar.showRelief && <span className="px-2 py-0.5 rounded bg-[#183028] text-[#9de3c7]">Рельеф дна</span>}
+                              {sonar.showFishDots && <span className="px-2 py-0.5 rounded bg-[#183028] text-[#9de3c7]">Рыба точками</span>}
+                              {sonar.showFishArcs && <span className="px-2 py-0.5 rounded bg-[#172e3a] text-[#8fdff5]">Дуги рыб</span>}
+                              {sonar.showThermocline && <span className="px-2 py-0.5 rounded bg-[#2c2a17] text-[#f0d37d]">Термоклин</span>}
+                              {sonar.showDeepPits && <span className="px-2 py-0.5 rounded bg-[#362413] text-[#ffb85c] font-semibold">Поиск ям</span>}
+                              {sonar.showSpeciesHint && <span className="px-2 py-0.5 rounded bg-[#3d2514] text-[#ffd178] font-semibold">Метки сома</span>}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between pt-2 border-t border-white/8">
+                            <span className="font-mono-num font-bold text-[#e8bc5c]">
+                              {owned ? 'В наличии' : `${sonar.price.toLocaleString('ru-RU')} ₽`}
+                            </span>
+                            {equipped ? (
+                              <span className="text-xs font-semibold text-[#7ae0b5] flex items-center gap-1">
+                                <Check className="w-3.5 h-3.5" /> Активен
+                              </span>
+                            ) : owned ? (
+                              <button
+                                type="button"
+                                data-testid={`equip-sonar-${sonar.id}`}
+                                onClick={() => onEquipEchoSounder(sonar.id)}
+                                className="px-4 py-2 rounded-lg bg-[#2a6b4e] hover:bg-[#34825f] text-white font-bold text-xs cursor-pointer"
+                              >
+                                Выбрать
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`buy-sonar-${sonar.id}`}
+                                disabled={save.money < sonar.price}
+                                onClick={() => onBuyEchoSounder(sonar.id)}
                                 className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
                               >
                                 Купить

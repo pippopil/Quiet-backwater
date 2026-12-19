@@ -4,15 +4,22 @@ import {
   BookOpen,
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   CloudRain,
+  Compass,
   Eye,
   Fish,
   Flag,
   Flame,
   Gauge,
   Home,
+  LayoutGrid,
   Map,
+  MessageCircle,
   Pause,
+  Radar,
+  ScrollText,
   Ship,
   SlidersHorizontal,
   Snowflake,
@@ -25,6 +32,9 @@ import {
   Zap,
 } from 'lucide-react';
 import { LookJoystick, MovementDpad } from './TouchControls';
+import { EchoSounderWidget } from './EchoSounderWidget';
+import type { SonarProfile } from '../game/echoSounder';
+import type { EchoSounderItem } from '../game/types';
 import {
   BAIT_BY_ID,
   BOAT_RENTAL_COST,
@@ -378,8 +388,13 @@ interface FishingHudProps {
   onToggleRodEquipped: () => void;
   onOpenPhotoMode: () => void;
   onOpenPause: () => void;
+  claimableQuestCount?: number;
+  nearbyNpcName?: string | null;
+  onTalkToNpc?: () => void;
+  equippedEchoSounder?: EchoSounderItem | null;
+  sonarProfile?: SonarProfile | null;
   onGoHome: () => void;
-  onOpenHub: (tab?: 'waters' | 'shop' | 'market' | 'craft' | 'work') => void;
+  onOpenHub: (tab?: 'waters' | 'quests' | 'shop' | 'market' | 'craft' | 'work') => void;
   onOpenDiary: () => void;
   onRentOrBoardBoat: () => void;
   onToggleBoatAnchor: () => void;
@@ -441,6 +456,11 @@ export function FishingHud({
   onToggleRodEquipped,
   onOpenPhotoMode,
   onOpenPause,
+  claimableQuestCount = 0,
+  nearbyNpcName = null,
+  onTalkToNpc,
+  equippedEchoSounder = null,
+  sonarProfile = null,
   onGoHome,
   onOpenHub,
   onOpenDiary,
@@ -468,6 +488,13 @@ export function FishingHud({
 }: FishingHudProps) {
   const [tackleOpen, setTackleOpen] = useState(false);
   const [tipUpPickerOpen, setTipUpPickerOpen] = useState(false);
+  const [weatherOpen, setWeatherOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [instrumentsOpen, setInstrumentsOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 640 : true,
+  );
+  const [instrumentTab, setInstrumentTab] = useState<'sonar' | 'depth'>('sonar');
 
   const rod = ROD_BY_ID[save.equipped.rodId] ?? ROD_BY_ID['rod_float_bamboo'];
   const line = LINE_BY_ID[save.equipped.lineId] ?? LINE_BY_ID['line_mono_4'];
@@ -558,184 +585,263 @@ export function FishingHud({
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between gap-1.5 hud-safe-inset overflow-hidden">
-      {/* TOP ROW: Compact Location/Weather Cluster (Left) + Utility Icons (Right) */}
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-1.5 sm:gap-2 shrink-0 min-w-0">
-        {/* Top-Left World Readout */}
-        <div className="hud-panel hud-compact-topcard rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2.5 pointer-events-auto w-full sm:w-auto sm:max-w-[min(520px,58vw)] min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <div className="truncate font-display text-sm sm:text-base lg:text-lg font-semibold text-[#f3f7f2] tracking-wide">
-                {water.name}
+      {/* TOP ROW: Compact 2-Line Status Bar (Left) + Grouped Utility Strip (Right) */}
+      <div className="relative z-30 flex items-start justify-between gap-1.5 sm:gap-2 shrink-0 min-w-0">
+        {/* Top-Left Compact World Readout (weather expands on click) */}
+        <div className="relative pointer-events-auto min-w-0 max-w-[min(430px,60vw)] sm:max-w-[min(480px,56vw)]">
+          <div className="hud-panel hud-compact-topcard rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <div className="truncate font-display text-[13px] sm:text-base font-semibold text-[#f3f7f2] tracking-wide">
+                  {water.name}
+                </div>
+                {iceAvailable && (
+                  <span
+                    data-testid="ice-mode-badge"
+                    className="shrink-0 inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#9ee0fc]"
+                  >
+                    <Snowflake className="w-3 h-3 shrink-0" />
+                    <span className="hidden sm:inline">Лёд {iceThicknessCm}см</span>
+                  </span>
+                )}
+                {isHardcore && (
+                  <span
+                    data-testid="hardcore-badge"
+                    className="shrink-0 inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#ffa78a]"
+                    title="Режим «Хардкор»"
+                  >
+                    <Flame className="w-3 h-3 text-[#f27c54]" />
+                  </span>
+                )}
               </div>
-              {iceAvailable && (
-                <span
-                  data-testid="ice-mode-badge"
-                  className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#102d3b] border border-[#78c9eb]/60 text-[10px] font-bold text-[#a8e5ff]"
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onAdvanceTime}
+                  title="Перемотать время суток"
+                  className="text-[11px] sm:text-xs text-[#e0b65c] hover:text-[#f5d07a] cursor-pointer whitespace-nowrap font-mono-num"
                 >
-                  <Snowflake className="w-3 h-3 shrink-0" />
-                  <span>Лёд {iceThicknessCm} см</span>
+                  {formatTimeHours(save.weather.timeHours, save.weather.timeOfDay)}
+                </button>
+                <button
+                  type="button"
+                  data-testid="hud-weather-toggle"
+                  aria-expanded={weatherOpen}
+                  aria-label="Погода и условия клёва"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setWeatherOpen((v) => !v);
+                    setMoreMenuOpen(false);
+                  }}
+                  className="inline-flex items-center gap-0.5 text-[11px] text-[#bdd0c0] hover:text-white cursor-pointer whitespace-nowrap font-mono-num"
+                >
+                  {save.weather.condition === 'rain' || save.weather.condition === 'storm' ? (
+                    <CloudRain className="w-3.5 h-3.5 text-[#8cc4e8]" />
+                  ) : (
+                    <Sun className="w-3.5 h-3.5 text-[#e6bc65]" />
+                  )}
+                  <span className="hidden sm:inline">{save.weather.temperatureC}°C</span>
+                  {weatherOpen ? (
+                    <ChevronUp className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3 shrink-0" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 sm:gap-2 mt-0.5 text-[10px] sm:text-[11px] font-mono-num overflow-hidden">
+              <span className="text-[#ebc267] font-bold whitespace-nowrap">
+                {save.money.toLocaleString('ru-RU')} ₽
+              </span>
+              <span aria-hidden="true" className="text-white/25">·</span>
+              <span className="text-[#b2ccb9] whitespace-nowrap">Ур. {save.level}</span>
+              <span aria-hidden="true" className="text-white/25">·</span>
+              <span
+                data-testid="hud-keepnet-status"
+                title={`${keepnetCap.keepnet.name}: ${keepnetCap.currentWeightKg.toFixed(1)} / ${keepnetCap.maxWeightKg} кг`}
+                className={`whitespace-nowrap truncate ${
+                  keepnetCap.isFull
+                    ? 'text-[#f26649] font-bold'
+                    : keepnetCap.weightRatio >= 0.78
+                      ? 'text-[#e8b654] font-semibold'
+                      : 'text-[#9cc2ae]'
+                }`}
+              >
+                {keepnetCap.currentWeightKg.toFixed(1)}/{keepnetCap.maxWeightKg} кг
+              </span>
+              <span aria-hidden="true" className="text-white/25 hidden sm:inline">·</span>
+              <span
+                className="hidden sm:inline text-[#d2e4d3] whitespace-nowrap"
+                title={waterZone ? `${waterZone.name} — ${waterZone.tip}` : spotActivity.label}
+              >
+                Клёв {forecast.percent}%
+                {spotActivity.status === 'hotspot' && (
+                  <span className="ml-1 text-[#7fd19f] font-bold">Стая</span>
+                )}
+                {spotActivity.status === 'depleted' && (
+                  <span className="ml-1 text-[#f08b65] font-bold">Выбито</span>
+                )}
+              </span>
+            </div>
+          </div>
+
+          {weatherOpen && (
+            <div
+              data-testid="hud-weather-popover"
+              className="mt-1.5 hud-panel rounded-xl px-3 py-2.5 text-[11px] text-[#cfe0d2] space-y-1.5 w-[min(270px,82vw)] shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-2 font-semibold text-white">
+                <span>
+                  {SEASON_LABELS[save.weather.season]} · {TIME_LABELS[save.weather.timeOfDay]}
                 </span>
+                <span className="font-mono-num text-[#e6bc65]">{save.weather.temperatureC}°C</span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[#b8ccbc] font-mono-num">
+                <span>{WEATHER_LABELS[save.weather.condition]}</span>
+                <span className="inline-flex items-center gap-1">
+                  <Wind className="w-3 h-3" /> {save.weather.windSpeedMs} м/с
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[#b8ccbc] font-mono-num">
+                <span className="inline-flex items-center gap-1">
+                  <Gauge className="w-3 h-3" /> {save.weather.pressureMmHg} мм {pressureArrow}
+                </span>
+                <span className="text-[#8be0ad] font-semibold">Клёв: {forecast.percent}%</span>
+              </div>
+              {waterZone && (
+                <div className="pt-1.5 border-t border-white/10 text-[10px] leading-snug">
+                  <span data-testid="hud-water-zone" className="font-semibold text-[#8ed8e6]">
+                    {waterZone.name}
+                  </span>
+                  <span className="text-[#a9bfb0]"> — {waterZone.tip}</span>
+                </div>
               )}
-              {isHardcore && (
-                <span
-                  data-testid="hardcore-badge"
-                  className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#4a1c15] border border-[#e07048]/60 text-[10px] font-bold tracking-wider uppercase text-[#ffbfa6]"
-                >
-                  <Flame className="w-3 h-3 text-[#f27c54]" />
-                  Хардкор
-                </span>
+              {spotActivity.status !== 'normal' && (
+                <div className="text-[10px] font-semibold text-[#e6c473]">
+                  Точка: {spotActivity.label}
+                </div>
               )}
             </div>
-            <button
-              type="button"
-              onClick={onAdvanceTime}
-              title="Перемотать время суток"
-              className="text-[11px] sm:text-xs text-[#d4a853] hover:text-[#f0c774] cursor-pointer whitespace-nowrap shrink-0 font-mono-num"
-            >
-              {formatTimeHours(save.weather.timeHours, save.weather.timeOfDay)} · {TIME_LABELS[save.weather.timeOfDay]} ▸
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-1.5 sm:gap-x-2.5 gap-y-0.5 text-[10px] sm:text-xs text-[#bdd0c0] mt-0.5 font-mono-num">
-            <span>{SEASON_LABELS[save.weather.season]}</span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1">
-              {save.weather.condition === 'rain' || save.weather.condition === 'storm' ? (
-                <CloudRain className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#8cc4e8]" />
-              ) : (
-                <Sun className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#e6bc65]" />
-              )}
-              {WEATHER_LABELS[save.weather.condition]} {save.weather.temperatureC}°C
-            </span>
-            <span aria-hidden="true" className="hud-compact-hide-label">·</span>
-            <span className="hud-compact-hide-label inline-flex items-center gap-1" title="Атмосферное давление">
-              <Gauge className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#9eb9a8]" />
-              {save.weather.pressureMmHg} мм {pressureArrow}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1">
-              <Wind className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#9eb9a8]" />
-              {save.weather.windSpeedMs} м/с
-            </span>
-          </div>
-          <div className="flex items-center gap-2 sm:gap-2.5 mt-1 pt-1 border-t border-white/10 text-[10px] sm:text-xs font-mono-num">
-            <span className="text-[#e6b95c] font-bold whitespace-nowrap">{save.money.toLocaleString('ru-RU')} ₽</span>
-            <span className="text-[#a8c4b0] whitespace-nowrap">Ур. {save.level}</span>
-            <span
-              data-testid="hud-keepnet-status"
-              title={`${keepnetCap.keepnet.name}: ${keepnetCap.currentWeightKg.toFixed(1)} / ${keepnetCap.maxWeightKg} кг`}
-              className={`whitespace-nowrap ${
-                keepnetCap.isFull
-                  ? 'text-[#f26649] font-bold'
-                  : keepnetCap.weightRatio >= 0.78
-                    ? 'text-[#e8b654] font-semibold'
-                    : 'text-[#8fb5a1]'
-              }`}
-            >
-              Садок: {keepnetCap.currentWeightKg.toFixed(1)}/{keepnetCap.maxWeightKg} кг
-            </span>
-            <span className="hidden md:inline text-[#8fb5a1] whitespace-nowrap">Глуб: {castDepthM.toFixed(1)}м</span>
-            <span
-              className="text-[#c9dbc9] ml-auto flex items-center gap-1 whitespace-nowrap"
-              title={waterZone ? `${waterZone.name} — ${waterZone.tip}` : spotActivity.label}
-            >
-              <span>Клёв: {forecast.percent}%</span>
-              {waterZone && (
-                <span
-                  data-testid="hud-water-zone"
-                  className="hidden sm:inline text-[10px] font-semibold text-[#8ed8e6]"
-                >
-                  · {waterZone.name}
-                </span>
-              )}
-              {spotActivity.status === 'hotspot' && (
-                <span className="text-[10px] font-bold text-[#7fd19f] uppercase tracking-wide">
-                  Стая
-                </span>
-              )}
-              {spotActivity.status === 'depleted' && (
-                <span className="text-[10px] font-bold text-[#f08b65] uppercase tracking-wide">
-                  Выбито
-                </span>
-              )}
-            </span>
-          </div>
+          )}
         </div>
 
-        {/* Top-Right Compact Utility Controls */}
-        <div className="flex items-center justify-end gap-1 sm:gap-1.5 pointer-events-auto shrink-0">
-          <button
-            type="button"
-            tabIndex={-1}
-            data-testid="hud-go-home"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onGoHome();
-            }}
-            aria-label="Вернуться домой"
-            title="Вернуться домой к гаражу"
-            className="hud-panel hud-compact-utility-icon hover:border-[#d4a853]/60 w-9 lg:w-auto lg:px-2.5 h-9 sm:h-10 rounded-xl flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f0f5f0] cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Home className="w-4 h-4 text-[#d4a853] shrink-0" />
-            <span className="hidden lg:inline">Домой</span>
-          </button>
-
+        {/* Top-Right Compact Utility Controls (4 buttons instead of 7) */}
+        <div className="relative flex items-center justify-end gap-1 sm:gap-1.5 pointer-events-auto shrink-0">
           <button
             type="button"
             tabIndex={-1}
             data-testid="hud-open-hub"
             onClick={(e) => {
               e.currentTarget.blur();
+              setMoreMenuOpen(false);
               onOpenHub('waters');
             }}
             aria-label="Карта, магазины и работа"
-            className="hud-panel hud-compact-utility-btn hover:border-[#d4a853]/60 px-2 sm:px-3 h-9 sm:h-10 rounded-xl flex items-center gap-1 text-xs sm:text-sm font-semibold text-[#f0f5f0] cursor-pointer whitespace-nowrap shrink-0"
+            className="hud-panel hud-compact-utility-btn hover:border-[#d4a853]/60 px-2 sm:px-3 h-9 sm:h-10 rounded-xl flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f0f5f0] cursor-pointer whitespace-nowrap shrink-0"
           >
             <Map className="w-4 h-4 text-[#d4a853] shrink-0" />
-            <span>База</span>
+            <span className="hidden sm:inline">База</span>
           </button>
 
           <button
             type="button"
             tabIndex={-1}
-            data-testid="hud-open-diary"
+            data-testid="hud-open-quests"
             onClick={(e) => {
               e.currentTarget.blur();
-              onOpenDiary();
+              setMoreMenuOpen(false);
+              onOpenHub('quests');
             }}
-            aria-label="Справочник и дневник рыб"
-            className="hud-panel hud-compact-utility-icon hover:border-[#d4a853]/60 w-9 lg:w-auto lg:px-3 h-9 sm:h-10 rounded-xl flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f0f5f0] cursor-pointer whitespace-nowrap shrink-0"
+            aria-label="Квесты и задания"
+            title="Ежедневные, недельные и месячные квесты"
+            className="hud-panel hud-compact-utility-icon hover:border-[#d4a853]/60 relative w-9 sm:w-auto sm:px-2.5 h-9 sm:h-10 rounded-xl flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f0f5f0] cursor-pointer whitespace-nowrap shrink-0"
           >
-            <BookOpen className="w-4 h-4 text-[#87c7a3] shrink-0" />
-            <span className="hidden lg:inline">Справочник</span>
+            <ScrollText className="w-4 h-4 text-[#e8bc5c] shrink-0" />
+            <span className="hidden md:inline">Квесты</span>
+            {claimableQuestCount > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#e0522b] text-[10px] font-bold text-white flex items-center justify-center">
+                {claimableQuestCount}
+              </span>
+            )}
           </button>
 
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={(e) => {
+          <div className="relative">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-more-menu-btn"
+              aria-expanded={moreMenuOpen}
+              aria-label="Ещё меню"
+              title="Домой, справочник, камера, фото"
+              onClick={(e) => {
               e.currentTarget.blur();
-              onToggleCamera();
+              setMoreMenuOpen((v) => !v);
+              setWeatherOpen(false);
+              setActionsOpen(false);
+              setTackleOpen(false);
             }}
-            aria-label={cameraMode === 'first_person' ? 'Переключить на 3-е лицо' : 'Переключить на 1-е лицо'}
-            className="hud-panel hud-compact-utility-btn hover:border-[#d4a853]/60 px-2 sm:px-2.5 h-9 sm:h-10 rounded-xl flex items-center gap-1 text-xs font-semibold text-[#edf4ee] cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Eye className="w-4 h-4 text-[#d4a853] shrink-0" />
-            <span>{cameraMode === 'first_person' ? '1-е' : '3-е'}</span>
-          </button>
+              className={`hud-panel hud-compact-utility-icon hover:border-[#d4a853]/60 w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[#dce6dd] cursor-pointer shrink-0 ${
+                moreMenuOpen ? 'border-[#d4a853]/75 text-white' : ''
+              }`}
+            >
+              <LayoutGrid className="w-4 h-4 text-[#a9ccb5]" />
+            </button>
 
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onOpenPhotoMode();
-            }}
-            aria-label="Фоторежим"
-            title="Фоторежим"
-            className="hud-panel hud-compact-utility-icon hover:border-[#d4a853]/60 w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center text-[#dce6dd] cursor-pointer shrink-0"
-          >
-            <Camera className="w-4 h-4 text-[#d4a853]" />
-          </button>
+            {moreMenuOpen && (
+              <div
+                data-testid="hud-more-menu"
+                className="absolute right-0 top-full mt-1.5 z-40 hud-panel rounded-xl p-1.5 w-44 shadow-2xl space-y-1 text-xs"
+              >
+                <button
+                  type="button"
+                  data-testid="hud-go-home"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onGoHome();
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-white/10 text-left font-semibold text-[#f0f5f0] flex items-center gap-2 cursor-pointer"
+                >
+                  <Home className="w-4 h-4 text-[#d4a853] shrink-0" />
+                  <span>Домой к гаражу</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="hud-open-diary"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenDiary();
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-white/10 text-left font-semibold text-[#f0f5f0] flex items-center gap-2 cursor-pointer"
+                >
+                  <BookOpen className="w-4 h-4 text-[#87c7a3] shrink-0" />
+                  <span>Справочник рыб</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onToggleCamera();
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-white/10 text-left font-semibold text-[#f0f5f0] flex items-center gap-2 cursor-pointer"
+                >
+                  <Eye className="w-4 h-4 text-[#d4a853] shrink-0" />
+                  <span>Вид: {cameraMode === 'first_person' ? '1-е лицо' : '3-е лицо'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenPhotoMode();
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg hover:bg-white/10 text-left font-semibold text-[#f0f5f0] flex items-center gap-2 cursor-pointer"
+                >
+                  <Camera className="w-4 h-4 text-[#d4a853] shrink-0" />
+                  <span>Фоторежим</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -743,6 +849,7 @@ export function FishingHud({
             data-testid="hud-pause-btn"
             onClick={(e) => {
               e.currentTarget.blur();
+              setMoreMenuOpen(false);
               onOpenPause();
             }}
             aria-label="Пауза и настройки"
@@ -753,110 +860,194 @@ export function FishingHud({
         </div>
       </div>
 
-      {/* CENTER-TOP SUBTLE TOAST OR FIGHT TELEMETRY + BAIT DEPTH MINI-WINDOW */}
+      {/* CENTER PLAYFIELD: Clear 3D lake view + contextual prompts + Unified Collapsible Instruments Dock */}
       <div className="flex-1 min-h-0 relative flex flex-col items-center justify-center gap-1.5 pointer-events-none overflow-hidden">
-        {/* Live Water-Column Depth Mini-Window (top-right inside middle band) */}
+        {/* Contextual NPC Angler Prompt — appears ONLY when standing close to an angler */}
+        {phase === 'idle' && nearbyNpcName && onTalkToNpc && (
+          <button
+            type="button"
+            data-testid="hud-talk-npc-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTalkToNpc();
+            }}
+            className="pointer-events-auto absolute left-0 top-1 sm:top-2 z-10 hud-panel rounded-xl px-3 py-1.5 sm:py-2 flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold cursor-pointer border-[#e8bc5c]/75 text-[#fff2cd] bg-[#2a2312]/90 shadow-lg"
+          >
+            <MessageCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-[#f3c862]" />
+            <span>Поговорить: {nearbyNpcName} [E]</span>
+          </button>
+        )}
+
+        {/* Unified Collapsible Instruments Dock (replaces separate stacked Depth + Echo Sounder boxes) */}
         <div
-          data-testid="bait-depth-window"
-          className="hud-panel hud-compact-depth-window pointer-events-auto absolute right-0 top-1 sm:top-2 z-10 rounded-xl px-2.5 py-2 w-[144px] sm:w-[168px] border-[#6ec2cf]/35"
+          data-testid="hud-instruments-dock"
+          className="pointer-events-auto absolute right-0 top-1 sm:top-2 z-10 flex flex-col items-end"
         >
-          <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[#9fd7df] uppercase tracking-wider mb-1.5">
-            <span>Глубина</span>
-            <span className="font-mono-num text-[#d8e7da]">
-              Дно {castDepthM.toFixed(1)}м
-            </span>
-          </div>
-          <div className="flex items-stretch gap-2">
-            {/* Vertical Water Column Diagram */}
-            <div
-              className="relative w-3 rounded-full overflow-hidden border border-white/20 shrink-0"
-              style={{
-                background:
-                  'linear-gradient(180deg, rgba(64,174,196,0.9) 0%, rgba(28,96,118,0.92) 62%, rgba(72,56,36,0.96) 100%)',
+          <div className="hud-panel rounded-xl border-[#6ec2cf]/35 overflow-hidden w-[184px] sm:w-[208px]">
+            <button
+              type="button"
+              data-testid="instruments-toggle"
+              aria-expanded={instrumentsOpen}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setInstrumentsOpen((v) => !v);
+                setMoreMenuOpen(false);
+                setWeatherOpen(false);
               }}
-              aria-hidden="true"
+              className="w-full px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[11px] font-semibold text-[#e6f3f2] hover:bg-white/5 cursor-pointer"
             >
-              <div className="absolute inset-x-0 top-1/3 border-t border-dashed border-white/25" />
-              <div className="absolute inset-x-0 top-2/3 border-t border-dashed border-white/25" />
-              <div
-                className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-[#ffd678] border border-[#14201a] shadow"
-                style={{ top: `${depthMarkerPct}%` }}
-              />
-            </div>
-
-            {/* Depth Readout + Inline Float Adjustment */}
-            <div className="flex-1 min-w-0 flex flex-col justify-between gap-1">
-              <div className="leading-tight">
-                <div className="text-[10px] text-[#a9c1b1]">
-                  {rod.rigType === 'spinning'
-                    ? 'Блесна'
-                    : rod.rigType === 'feeder'
-                      ? 'Кормушка'
-                      : rod.rigType === 'ice'
-                        ? 'Мормышка'
-                        : 'Наживка'}
-                </div>
-                <div
-                  data-testid="bait-depth-value"
-                  className="font-mono-num text-sm sm:text-base font-bold text-[#f7e2aa]"
-                >
-                  {activeBaitDepthM.toFixed(1)} м
-                </div>
-                <div
-                  data-testid="bait-depth-layer"
-                  className="text-[10px] font-semibold text-[#84d8e2] truncate"
-                >
-                  {feedingLayerLabel}
-                </div>
-              </div>
-
-              {rod.rigType === 'float' || rod.rigType === 'ice' ? (
-                <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/10 font-mono-num">
-                  <button
-                    type="button"
-                    data-testid="depth-window-minus"
-                    disabled={phase !== 'idle' || floatDepthM <= 0.45}
-                    onClick={() =>
-                      onChangeFloatDepth(Math.max(0.4, Math.round((floatDepthM - 0.2) * 10) / 10))
-                    }
-                    title="Уменьшить глубину спуска"
-                    className="w-6 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer text-xs"
-                  >
-                    −
-                  </button>
-                  <span className="text-[10px] text-[#c3d5c6]">
-                    {rod.rigType === 'ice' ? 'Глубина' : 'Спуск'}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="depth-window-plus"
-                    disabled={phase !== 'idle' || floatDepthM >= 4.45}
-                    onClick={() =>
-                      onChangeFloatDepth(Math.min(4.5, Math.round((floatDepthM + 0.2) * 10) / 10))
-                    }
-                    title="Увеличить глубину спуска"
-                    className="w-6 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer text-xs"
-                  >
-                    +
-                  </button>
-                </div>
+              <span className="flex items-center gap-1.5 min-w-0 font-mono-num">
+                {equippedEchoSounder ? (
+                  <Radar className="w-3.5 h-3.5 text-[#6be0b2] shrink-0" />
+                ) : (
+                  <Gauge className="w-3.5 h-3.5 text-[#7fd2de] shrink-0" />
+                )}
+                <span className="truncate">
+                  {activeBaitDepthM.toFixed(1)}/{castDepthM.toFixed(1)}м
+                </span>
+                {sonarProfile?.hasCatfishSignal && (
+                  <span className="text-[9px] font-bold text-[#ffb84d] shrink-0">СОМ</span>
+                )}
+              </span>
+              {instrumentsOpen ? (
+                <ChevronUp className="w-3.5 h-3.5 text-[#9fbab4] shrink-0" />
               ) : (
-                <div className="text-[9px] text-[#9eb4a5] pt-0.5 border-t border-white/10 leading-tight">
-                  {rod.rigType === 'feeder'
-                    ? 'Строго со дна'
-                    : phase === 'idle'
-                      ? `Горизонт: ~${lureProfile.cruiseDepthM.toFixed(1)} м`
-                      : lureProfile.isTopwater
-                        ? 'Поверхностная'
-                        : 'Пауза — тонет'}
-                </div>
+                <ChevronDown className="w-3.5 h-3.5 text-[#9fbab4] shrink-0" />
               )}
-            </div>
+            </button>
+
+            {instrumentsOpen && (
+              <div className="border-t border-white/10 p-2 space-y-2">
+                {equippedEchoSounder && sonarProfile && (
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-black/35 text-[10px] font-semibold">
+                    <button
+                      type="button"
+                      data-testid="instrument-tab-sonar"
+                      onClick={() => setInstrumentTab('sonar')}
+                      className={`flex-1 py-1 rounded-md cursor-pointer transition-colors ${
+                        instrumentTab === 'sonar'
+                          ? 'bg-[#194a42] text-[#a7f2d0]'
+                          : 'text-[#9eb5af] hover:text-white'
+                      }`}
+                    >
+                      Эхолот
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="instrument-tab-depth"
+                      onClick={() => setInstrumentTab('depth')}
+                      className={`flex-1 py-1 rounded-md cursor-pointer transition-colors ${
+                        instrumentTab === 'depth'
+                          ? 'bg-[#1c4b59] text-[#a9ebf7]'
+                          : 'text-[#9eb5af] hover:text-white'
+                      }`}
+                    >
+                      Глубина
+                    </button>
+                  </div>
+                )}
+
+                {equippedEchoSounder && sonarProfile && instrumentTab === 'sonar' ? (
+                  <EchoSounderWidget
+                    sonar={equippedEchoSounder}
+                    profile={sonarProfile}
+                    castDepthM={castDepthM}
+                    embedded
+                  />
+                ) : (
+                  <div data-testid="bait-depth-window" className="flex items-stretch gap-2">
+                    <div
+                      className="relative w-3 rounded-full overflow-hidden border border-white/20 shrink-0"
+                      style={{
+                        background:
+                          'linear-gradient(180deg, rgba(64,174,196,0.9) 0%, rgba(28,96,118,0.92) 62%, rgba(72,56,36,0.96) 100%)',
+                      }}
+                      aria-hidden="true"
+                    >
+                      <div className="absolute inset-x-0 top-1/3 border-t border-dashed border-white/25" />
+                      <div className="absolute inset-x-0 top-2/3 border-t border-dashed border-white/25" />
+                      <div
+                        className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-[#ffd678] border border-[#14201a] shadow"
+                        style={{ top: `${depthMarkerPct}%` }}
+                      />
+                    </div>
+
+                    <div className="flex-1 min-w-0 flex flex-col justify-between gap-1">
+                      <div className="leading-tight">
+                        <div className="text-[10px] text-[#a9c1b1]">
+                          {rod.rigType === 'spinning'
+                            ? 'Блесна'
+                            : rod.rigType === 'feeder'
+                              ? 'Кормушка'
+                              : rod.rigType === 'ice'
+                                ? 'Мормышка'
+                                : 'Наживка'}
+                        </div>
+                        <div
+                          data-testid="bait-depth-value"
+                          className="font-mono-num text-sm font-bold text-[#f7e2aa]"
+                        >
+                          {activeBaitDepthM.toFixed(1)} м
+                        </div>
+                        <div
+                          data-testid="bait-depth-layer"
+                          className="text-[10px] font-semibold text-[#84d8e2] truncate"
+                        >
+                          {feedingLayerLabel}
+                        </div>
+                      </div>
+
+                      {rod.rigType === 'float' || rod.rigType === 'ice' ? (
+                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/10 font-mono-num">
+                          <button
+                            type="button"
+                            data-testid="depth-window-minus"
+                            disabled={phase !== 'idle' || floatDepthM <= 0.45}
+                            onClick={() =>
+                              onChangeFloatDepth(Math.max(0.4, Math.round((floatDepthM - 0.2) * 10) / 10))
+                            }
+                            title="Уменьшить глубину спуска"
+                            className="w-6 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer text-xs"
+                          >
+                            −
+                          </button>
+                          <span className="text-[10px] text-[#c3d5c6]">
+                            {rod.rigType === 'ice' ? 'Глубина' : 'Спуск'}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="depth-window-plus"
+                            disabled={phase !== 'idle' || floatDepthM >= 4.45}
+                            onClick={() =>
+                              onChangeFloatDepth(Math.min(4.5, Math.round((floatDepthM + 0.2) * 10) / 10))
+                            }
+                            title="Увеличить глубину спуска"
+                            className="w-6 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer text-xs"
+                          >
+                            +
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="text-[9px] text-[#9eb4a5] pt-0.5 border-t border-white/10 leading-tight">
+                          {rod.rigType === 'feeder'
+                            ? 'Строго со дна'
+                            : phase === 'idle'
+                              ? `Горизонт: ~${lureProfile.cruiseDepthM.toFixed(1)} м`
+                              : lureProfile.isTopwater
+                                ? 'Поверхностная'
+                                : 'Пауза — тонет'}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
         {statusMessage && (
-          <div className="hud-panel-warm px-3.5 py-1.5 rounded-xl text-[11px] sm:text-sm font-semibold text-[#f8e7c4] text-center max-w-[min(220px,54vw)] sm:max-w-md shrink-0">
+          <div className="absolute top-12 sm:top-2 left-1/2 -translate-x-1/2 hud-panel-warm px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold text-[#f8e7c4] text-center max-w-[min(280px,84vw)] sm:max-w-md shrink-0 pointer-events-none z-20">
             {statusMessage}
           </div>
         )}
@@ -993,7 +1184,10 @@ export function FishingHud({
             <button
               type="button"
               data-testid="quick-tackle-toggle"
-              onClick={() => setTackleOpen((v) => !v)}
+              onClick={() => {
+                setTackleOpen((v) => !v);
+                setActionsOpen(false);
+              }}
               aria-expanded={tackleOpen}
               className="sm:order-2 hud-panel hover:border-[#d4a853]/60 rounded-xl px-2 py-1.5 sm:px-3 sm:py-2 text-left cursor-pointer max-w-[126px] sm:max-w-[195px]"
             >
@@ -1035,231 +1229,255 @@ export function FishingHud({
           )}
 
           {phase === 'idle' && (
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {iceAvailable ? (
-                <>
-                  <button
-                    type="button"
-                    data-testid="ice-drill-btn"
-                    onClick={onDrillIceHole}
-                    className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                      iceHoleDrilled
-                        ? 'border-[#78c9eb]/70 text-[#a8e5ff]'
-                        : hasAuger
-                          ? 'border-[#d4a853]/70 text-[#f3dfb0]'
-                          : 'text-[#d6967a] border-[#d6967a]/40'
-                    }`}
+            <div className="relative z-40 flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="hud-actions-toggle"
+                aria-expanded={actionsOpen}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setActionsOpen((v) => !v);
+                  setTackleOpen(false);
+                }}
+                className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  actionsOpen ? 'border-[#d4a853]/75 text-white' : 'text-[#dbe8dd] hover:border-[#d4a853]/60'
+                }`}
+              >
+                <Compass className="w-3.5 h-3.5 text-[#d4a853] shrink-0" />
+                <span>Действия</span>
+                {iceAvailable && (
+                  <span
+                    data-testid="ice-warmth-meter"
+                    className={`font-mono-num ml-0.5 ${warmthPct < 30 ? 'text-[#ffb4a2] font-bold' : 'text-[#9ee0fc]'}`}
                   >
-                    <Snowflake className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      {drillingProgress > 0 && drillingProgress < 1
-                        ? `Бурим... ${Math.round(drillingProgress * 100)}%`
-                        : iceHoleDrilled
-                          ? 'Новая лунка'
-                          : 'Бурить лунку'}
-                    </span>
-                  </button>
+                    · {Math.round(warmthPct)}%
+                  </span>
+                )}
+              </button>
 
-                  {hasIceTent && iceHoleDrilled && (
-                    <button
-                      type="button"
-                      data-testid="ice-tent-btn"
-                      onClick={onToggleIceTent}
-                      className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                        insideTent
-                          ? 'border-[#e08b45]/80 text-[#ffcca0]'
-                          : 'text-[#cfe6f2] hover:border-[#78c9eb]/60'
-                      }`}
-                    >
-                      <Tent className="w-3.5 h-3.5 shrink-0" />
-                      <span>{insideTent ? 'Убрать палатку' : 'Палатка'}</span>
-                    </button>
-                  )}
-
-                  {onPlaceTipUp && (
-                    <div className="relative">
+              {actionsOpen && (
+                <div
+                  data-testid="hud-actions-popover"
+                  className="absolute bottom-full left-0 mb-2 z-50 bg-[#0e1914] border border-[#d4a853]/45 rounded-xl p-2 w-52 shadow-2xl space-y-1.5"
+                >
+                  {iceAvailable ? (
+                    <>
                       <button
                         type="button"
-                        data-testid="ice-place-tipup-btn"
+                        data-testid="ice-drill-btn"
                         onClick={() => {
-                          if (liveBaits.length === 1 && tipUpCapacity > tipUpCount && iceHoleDrilled) {
-                            onPlaceTipUp(liveBaits[0].id);
-                          } else {
-                            setTipUpPickerOpen((v) => !v);
-                          }
+                          setActionsOpen(false);
+                          onDrillIceHole();
                         }}
-                        className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                          tipUpCapacity > 0 && tipUpCount < tipUpCapacity
-                            ? 'border-[#e67e22]/65 text-[#ffd2a6]'
-                            : 'text-[#b7c4be] border-white/15'
+                        className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
+                          iceHoleDrilled ? 'text-[#a8e5ff]' : hasAuger ? 'text-[#f3dfb0]' : 'text-[#d6967a]'
                         }`}
                       >
-                        <Flag className="w-3.5 h-3.5 shrink-0 text-[#f26b5e]" />
+                        <Snowflake className="w-3.5 h-3.5 shrink-0" />
                         <span>
-                          Жерлицы {tipUpCount}/{tipUpCapacity}
+                          {drillingProgress > 0 && drillingProgress < 1
+                            ? `Бурим... ${Math.round(drillingProgress * 100)}%`
+                            : iceHoleDrilled
+                              ? 'Новая лунка'
+                              : 'Бурить лунку'}
                         </span>
                       </button>
 
-                      {tipUpPickerOpen && (
-                        <div
-                          data-testid="tipup-bait-picker"
-                          className="absolute bottom-full left-0 mb-2 w-56 hud-panel-warm rounded-xl p-2.5 shadow-2xl border border-[#e67e22]/55 z-40 space-y-1.5"
+                      {hasIceTent && iceHoleDrilled && (
+                        <button
+                          type="button"
+                          data-testid="ice-tent-btn"
+                          onClick={() => {
+                            setActionsOpen(false);
+                            onToggleIceTent();
+                          }}
+                          className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
+                            insideTent ? 'text-[#ffcca0]' : 'text-[#cfe6f2]'
+                          }`}
                         >
-                          <div className="text-[11px] font-bold text-[#ffd2a6]">
-                            Поставить жерлицу (лунок: {iceHoleCount})
-                          </div>
-                          {tipUpCapacity <= 0 ? (
-                            <p className="text-[11px] text-[#c4b5a6]">
-                              Купите набор жерлиц в Магазине → «Зимняя ловля».
-                            </p>
-                          ) : !iceHoleDrilled ? (
-                            <p className="text-[11px] text-[#c4b5a6]">
-                              Сначала пробурите лунку ледобуром!
-                            </p>
-                          ) : tipUpCount >= tipUpCapacity ? (
-                            <p className="text-[11px] text-[#c4b5a6]">
-                              Все {tipUpCapacity} жерлицы уже стоят на льду.
-                            </p>
-                          ) : liveBaits.length === 0 ? (
-                            <p className="text-[11px] text-[#c4b5a6]">
-                              Нет живца! Купите в Магазине → «Зимняя ловля».
-                            </p>
-                          ) : (
-                            liveBaits.map((lb) => (
-                              <button
-                                key={lb.id}
-                                type="button"
-                                data-testid={`place-tipup-with-${lb.id}`}
-                                onClick={() => {
-                                  onPlaceTipUp(lb.id);
-                                  setTipUpPickerOpen(false);
-                                }}
-                                className="w-full px-2.5 py-1.5 rounded-lg bg-[#1c2620] hover:bg-[#2a3b30] border border-white/10 text-left text-[11px] font-semibold text-[#edf3ee] flex items-center justify-between cursor-pointer"
-                              >
-                                <span className="truncate">{lb.name}</span>
-                                <span className="font-mono-num text-[#e8bc5c] ml-1.5">{lb.count}</span>
-                              </button>
-                            ))
+                          <Tent className="w-3.5 h-3.5 shrink-0" />
+                          <span>{insideTent ? 'Убрать палатку' : 'Поставить палатку'}</span>
+                        </button>
+                      )}
+
+                      {onPlaceTipUp && (
+                        <div className="relative">
+                          <button
+                            type="button"
+                            data-testid="ice-place-tipup-btn"
+                            onClick={() => {
+                              if (liveBaits.length === 1 && tipUpCapacity > tipUpCount && iceHoleDrilled) {
+                                onPlaceTipUp(liveBaits[0].id);
+                                setActionsOpen(false);
+                              } else {
+                                setTipUpPickerOpen((v) => !v);
+                              }
+                            }}
+                            className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
+                              tipUpCapacity > 0 && tipUpCount < tipUpCapacity ? 'text-[#ffd2a6]' : 'text-[#b7c4be]'
+                            }`}
+                          >
+                            <Flag className="w-3.5 h-3.5 shrink-0 text-[#f26b5e]" />
+                            <span>
+                              Жерлицы {tipUpCount}/{tipUpCapacity}
+                            </span>
+                          </button>
+
+                          {tipUpPickerOpen && (
+                            <div
+                              data-testid="tipup-bait-picker"
+                              className="mt-1.5 hud-panel-warm rounded-xl p-2 border border-[#e67e22]/55 space-y-1.5"
+                            >
+                              <div className="text-[11px] font-bold text-[#ffd2a6]">
+                                Поставить жерлицу (лунок: {iceHoleCount})
+                              </div>
+                              {tipUpCapacity <= 0 ? (
+                                <p className="text-[11px] text-[#c4b5a6]">
+                                  Купите набор жерлиц в Магазине → «Зимняя ловля».
+                                </p>
+                              ) : !iceHoleDrilled ? (
+                                <p className="text-[11px] text-[#c4b5a6]">
+                                  Сначала пробурите лунку ледобуром!
+                                </p>
+                              ) : tipUpCount >= tipUpCapacity ? (
+                                <p className="text-[11px] text-[#c4b5a6]">
+                                  Все {tipUpCapacity} жерлицы уже стоят на льду.
+                                </p>
+                              ) : liveBaits.length === 0 ? (
+                                <p className="text-[11px] text-[#c4b5a6]">
+                                  Нет живца! Купите в Магазине → «Зимняя ловля».
+                                </p>
+                              ) : (
+                                liveBaits.map((lb) => (
+                                  <button
+                                    key={lb.id}
+                                    type="button"
+                                    data-testid={`place-tipup-with-${lb.id}`}
+                                    onClick={() => {
+                                      onPlaceTipUp(lb.id);
+                                      setTipUpPickerOpen(false);
+                                      setActionsOpen(false);
+                                    }}
+                                    className="w-full px-2 py-1.5 rounded-lg bg-[#1c2620] hover:bg-[#2a3b30] border border-white/10 text-left text-[11px] font-semibold text-[#edf3ee] flex items-center justify-between cursor-pointer"
+                                  >
+                                    <span className="truncate">{lb.name}</span>
+                                    <span className="font-mono-num text-[#e8bc5c] ml-1.5">{lb.count}</span>
+                                  </button>
+                                ))
+                              )}
+                            </div>
                           )}
                         </div>
                       )}
-                    </div>
+
+                      <div className="px-2.5 py-1 text-[10px] font-mono-num text-[#b7d8e6] flex items-center gap-1.5">
+                        <Thermometer className="w-3.5 h-3.5 shrink-0" />
+                        <span>Тепло рыбака: {Math.round(warmthPct)}%</span>
+                      </div>
+                    </>
+                  ) : !inBoat ? (
+                    <button
+                      type="button"
+                      data-testid="boat-action-btn"
+                      onClick={() => {
+                        setActionsOpen(false);
+                        onRentOrBoardBoat();
+                      }}
+                      className="w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold text-[#f3dfb0] flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10"
+                    >
+                      <Ship className="w-3.5 h-3.5 text-[#d4a853] shrink-0" />
+                      <span>{boatRented ? 'Сесть в лодку' : `Лодка (${BOAT_RENTAL_COST} ₽)`}</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="boat-anchor-btn"
+                        onClick={() => {
+                          setActionsOpen(false);
+                          onToggleBoatAnchor();
+                        }}
+                        className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
+                          boatAnchored ? 'text-[#8ef0b2]' : 'text-[#e8d9b4]'
+                        }`}
+                      >
+                        <Anchor className="w-3.5 h-3.5 shrink-0" />
+                        <span>{boatAnchored ? 'С якоря (плыть)' : 'На якорь (ловить)'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="boat-exit-btn"
+                        onClick={() => {
+                          setActionsOpen(false);
+                          onExitBoat();
+                        }}
+                        className="w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold text-[#d2dfd4] text-left cursor-pointer bg-white/5 hover:bg-white/10"
+                      >
+                        Выйти на пирс
+                      </button>
+                    </>
                   )}
 
-                  <div
-                    data-testid="ice-warmth-meter"
-                    className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-mono-num font-semibold flex items-center gap-1.5 whitespace-nowrap ${
-                      warmthPct < 30
-                        ? 'border-[#e06d53]/75 text-[#ffb4a2]'
-                        : 'border-[#78c9eb]/40 text-[#c9ecf9]'
-                    }`}
-                  >
-                    <Thermometer className="w-3.5 h-3.5 shrink-0" />
-                    <span>{Math.round(warmthPct)}%</span>
-                  </div>
-                </>
-              ) : !inBoat ? (
-                <button
-                  type="button"
-                  data-testid="boat-action-btn"
-                  onClick={onRentOrBoardBoat}
-                  className="hud-panel hover:border-[#d4a853]/70 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-[#f3dfb0] flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
-                  <Ship className="w-3.5 h-3.5 text-[#d4a853] shrink-0" />
-                  <span>{boatRented ? 'Сесть в лодку' : `Лодка (${BOAT_RENTAL_COST} ₽)`}</span>
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    data-testid="boat-anchor-btn"
-                    onClick={onToggleBoatAnchor}
-                    className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                      boatAnchored
-                        ? 'border-[#7fd19f]/70 text-[#8ef0b2]'
-                        : 'text-[#e8d9b4] hover:border-[#d4a853]/70'
-                    }`}
-                  >
-                    <Anchor className="w-3.5 h-3.5 shrink-0" />
-                    <span>{boatAnchored ? 'С якоря (плыть)' : 'На якорь (ловить)'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="boat-exit-btn"
-                    onClick={onExitBoat}
-                    className="hud-panel hover:border-white/40 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-[#d2dfd4] cursor-pointer whitespace-nowrap"
-                  >
-                    На пирс
-                  </button>
-                </>
-              )}
+                  {!iceAvailable && (
+                    <button
+                      type="button"
+                      data-testid="spearfishing-entry-btn"
+                      onClick={() => {
+                        setActionsOpen(false);
+                        onEnterSpearfishing();
+                      }}
+                      className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
+                        spearAccess.allowed ? 'text-[#9ee8f2]' : 'text-[#9eb4a5]'
+                      }`}
+                    >
+                      <Waves className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {save.level < SPEARFISHING_UNLOCK_LEVEL
+                          ? `ПО (Ур. ${SPEARFISHING_UNLOCK_LEVEL})`
+                          : spearAccess.allowed
+                            ? 'Нырок (подвод. охота)'
+                            : 'ПО (нужно снаряж.)'}
+                      </span>
+                    </button>
+                  )}
 
-              {!iceAvailable && (
-                <button
-                  type="button"
-                  data-testid="spearfishing-entry-btn"
-                  onClick={onEnterSpearfishing}
-                  className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                    spearAccess.allowed
-                      ? 'border-[#6ec2cf]/65 text-[#9ee8f2] hover:border-[#9ee8f2]'
-                      : 'text-[#9eb4a5] opacity-85 hover:opacity-100'
-                  }`}
-                >
-                  <Waves className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {save.level < SPEARFISHING_UNLOCK_LEVEL
-                      ? `ПО (Ур. ${SPEARFISHING_UNLOCK_LEVEL})`
-                      : spearAccess.allowed
-                        ? 'Нырок (ПО)'
-                        : 'ПО (снаряж.)'}
-                  </span>
-                </button>
+                  {onTalkToNpc && (
+                    <button
+                      type="button"
+                      data-testid="hud-talk-npc-menu-btn"
+                      onClick={() => {
+                        setActionsOpen(false);
+                        onTalkToNpc();
+                      }}
+                      className="w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold text-[#e6cf93] flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 text-[#f0c766] shrink-0" />
+                      <span>Рыбаки на берегу</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
         </div>
 
-        {/* Bottom-Right: Rig-Specific Telemetry Strip + Cast/Hook/Reel Actions + 360° Joystick */}
+        {/* Bottom-Right: Minimal Rig Telemetry + Cast/Hook/Reel Actions + 360° Joystick */}
         <div className="flex flex-col items-end gap-1 sm:gap-1.5 pointer-events-auto">
           {phase !== 'fighting' && (
             <>
               {rod.rigType === 'float' && (
                 <div
                   data-testid="rig-hud-float"
-                  className="hud-panel hud-compact-rig-strip rounded-xl px-2 py-1 sm:px-3 sm:py-1.5 border-[#d4a853]/40 flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs"
+                  className="hud-panel hud-compact-rig-strip rounded-xl px-2.5 py-1 border-[#d4a853]/35 flex items-center gap-1.5 text-[10px] sm:text-xs font-mono-num"
                 >
                   <span className="font-semibold text-[#f0cb78] whitespace-nowrap">
-                    <span className="hidden sm:inline">Поплавок · </span>
+                    Поплавок ·{' '}
                     {phase === 'biting'
                       ? 'Клюёт!'
                       : phase === 'waiting'
                         ? 'На волне'
-                        : 'Готов'}
+                        : `${floatDepthM.toFixed(1)} м`}
                   </span>
-                  <div className="flex items-center gap-1 font-mono-num">
-                    <span className="text-[#b6cab9]">Спуск</span>
-                    <button
-                      type="button"
-                      data-testid="float-depth-minus"
-                      disabled={phase !== 'idle' || floatDepthM <= 0.45}
-                      onClick={() => onChangeFloatDepth(Math.max(0.4, Math.round((floatDepthM - 0.2) * 10) / 10))}
-                      className="w-5 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer"
-                    >
-                      −
-                    </button>
-                    <span className="text-[#f5e3b6] font-bold w-8 text-center">
-                      {floatDepthM.toFixed(1)}м
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="float-depth-plus"
-                      disabled={phase !== 'idle' || floatDepthM >= 4.45}
-                      onClick={() => onChangeFloatDepth(Math.min(4.5, Math.round((floatDepthM + 0.2) * 10) / 10))}
-                      className="w-5 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer"
-                    >
-                      +
-                    </button>
-                  </div>
                 </div>
               )}
 

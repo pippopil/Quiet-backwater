@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { computeHumanGaitPose } from './gaitMath';
+
+test('walking gait produces articulated knee flexion, ankle roll, elbow swing and shoulder counter-rotation', () => {
+  const p = computeHumanGaitPose(0.65, 1.0, 2.0, 0, 0, false);
+
+  // Opposite hip & knee motion across left/right legs
+  assert.ok(Math.abs(p.leftHipX - p.rightHipX) > 0.25);
+  assert.ok(p.leftKneeX > 0.05 || p.rightKneeX > 0.05);
+  assert.ok(Math.abs(p.leftAnkleX) > 0.01 || Math.abs(p.rightAnkleX) > 0.01);
+
+  // Counter-rotation between pelvis and torso prevents robotic stiffness
+  assert.ok(p.pelvisYawY * p.torsoCounterYawY <= 0);
+
+  // Free-handed arms swing in opposite phase with bent elbows
+  assert.ok(Math.abs(p.leftShoulderX - p.rightShoulderX) > 0.2);
+  assert.ok(p.leftElbowX < -0.15 && p.rightElbowX < -0.15);
+});
+
+test('idle gait settles smoothly with minimal sway and unlocked relaxed knees', () => {
+  const idle = computeHumanGaitPose(1.2, 0.0, 1.5, 0, 0, false);
+  assert.equal(idle.leftHipX, 0);
+  assert.equal(idle.rightHipX, 0);
+  assert.ok(idle.leftKneeX >= 0.03 && idle.leftKneeX <= 0.09);
+  assert.ok(Math.abs(idle.pelvisBobY) < 0.001);
+});
+
+test('carrying rod steadies right arm while left arm continues natural counter-swing', () => {
+  const a = computeHumanGaitPose(0.4, 1.0, 1.0, 0, 0, true);
+  const b = computeHumanGaitPose(0.4 + Math.PI, 1.0, 1.0, 0, 0, true);
+  assert.ok(Math.abs(a.leftShoulderX - b.leftShoulderX) > 0.25);
+  assert.ok(Math.abs(a.rightShoulderX - b.rightShoulderX) < 0.16);
+});

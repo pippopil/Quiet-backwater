@@ -147,6 +147,8 @@ export interface DrivingTelemetry {
   compassBearingRad: number;
   openWorld: boolean;
   currentTerrainLabel: string;
+  currentTerrain?: TerrainType;
+  throttle?: number;
   navTargets: OpenWorldNavTarget[];
   bodyIntegrity: number;
 }
@@ -165,6 +167,8 @@ export interface WorldCallbacks {
   onSpearfishingHit?: (target: SpearfishingTargetSpec) => void;
   onTimeUpdate?: (timeHours: number, timeOfDay: TimeOfDay) => void;
   onHomeProximityChange?: (nearCar: boolean, nearBench: boolean) => void;
+  onNearbyNpcChange?: (npcSlotIndex: number | null, distanceM: number) => void;
+  onFootstep?: (surface: 'grass' | 'snow' | 'wood' | 'gravel' | 'ice', speedNorm: number) => void;
 }
 
 function detectSoftwareGl(): boolean {
@@ -498,6 +502,8 @@ export class FishingWorld3D {
   private skyMat: THREE.ShaderMaterial;
   private skyMesh: THREE.Mesh;
   private windTimeUniform = { value: 0 };
+  private windStrengthUniform = { value: 1.0 };
+  private lastFootstepCycle = -1;
 
   // World Groups
   private homeGroup: THREE.Group;
@@ -526,6 +532,9 @@ export class FishingWorld3D {
   private parkedVehicleContainer: THREE.Group;
   private parkedVehicleRig: VehicleRig | null = null;
   private npcAnglers: NpcAnglerRig[] = [];
+  private lastNearNpcSlot: number | null = null;
+  private lastNpcCheckTime = 0;
+  private talkingNpcSlot: number | null = null;
   private fishingLine: THREE.Line;
   private fishingLinePositions: Float32Array;
   private rippleRing: THREE.Mesh;
@@ -3856,35 +3865,48 @@ export class FishingWorld3D {
     bushes.computeBoundingSphere();
     this.lakePropsGroup.add(bushes);
 
-    // 2. Lush Swaying Shoreline Grass Tufts around all 360° of the lake bank
-    const grassCount = 260;
+    // 2. Lush Swaying Shoreline & Meadow Grass Tufts around all 360° of the lake bank
+    const grassCount = this.graphicsQuality === 'eco' || this.isMobile ? 300 : 540;
+    const grassColorHex =
+      this.currentWeather.season === 'winter'
+        ? 0xcbd5d9
+        : this.currentWeather.season === 'autumn'
+          ? 0xd6b874
+          : this.currentWeather.season === 'spring'
+            ? 0xe8f5cf
+            : 0xffffff;
     const grassMat = new THREE.MeshStandardMaterial({
-      color: this.currentWeather.season === 'autumn' ? 0xd9c282 : 0xffffff,
+      color: grassColorHex,
       map: this.textures.grassClusterMap,
-      alphaTest: 0.36,
+      alphaTest: 0.34,
       side: THREE.DoubleSide,
       roughness: 0.88,
     });
-    applyWindSway(grassMat, this.windTimeUniform, 0.09, 0.08);
+    applyWindSway(grassMat, this.windTimeUniform, 0.16, 0.05, this.windStrengthUniform);
     const grassMesh = new THREE.InstancedMesh(this.grassTuftGeo, grassMat, grassCount);
     grassMesh.receiveShadow = true;
     let gIdx = 0;
     for (let i = 0; i < grassCount; i++) {
       const theta = hash01(i * 4.1) * Math.PI * 2;
-      const r = lakeRadiusAtAngle(theta) + 0.9 + hash01(i * 6.7) * 16;
+      const spread = i < grassCount * 0.68 ? 0.6 + hash01(i * 6.7) * 9.5 : 8.5 + hash01(i * 6.7) * 20;
+      const r = lakeRadiusAtAngle(theta) + spread;
       const x = LAKE_CENTER_X + Math.cos(theta) * r;
       const z = LAKE_CENTER_Z + Math.sin(theta) * r;
       if (Math.abs(x) < 3.4 && z > -10 && z < 5.5) continue;
       if (Math.hypot(x - -14.5, z - 11.8) < 4.5) continue;
       if (Math.hypot(x - 11.0, z - 9.2) < 3.4) continue;
-      const s = 0.72 + hash01(i * 8.3) * 0.92;
-      const baseY = shoreHeightAt(x, z) - 0.04;
+      const s = 0.78 + hash01(i * 8.3) * 1.15;
+      const baseY = shoreHeightAt(x, z) - 0.05;
       _v1.set(x, baseY, z);
       _quat.setFromAxisAngle(_v2.set(0, 1, 0), hash01(i * 2.9) * Math.PI * 2);
-      _scale.set(s, s, s);
+      _scale.set(s, s * (0.9 + hash01(i * 3.3) * 0.45), s);
       _mat.compose(_v1, _quat, _scale);
       grassMesh.setMatrixAt(gIdx, _mat);
-      _color.setHex(0xffffff).offsetHSL(0, 0, (hash01(i * 5.1) - 0.5) * 0.14);
+      _color.setHex(0xffffff).offsetHSL(
+        (hash01(i * 7.1) - 0.5) * 0.04,
+        0,
+        (hash01(i * 5.1) - 0.5) * 0.16,
+      );
       grassMesh.setColorAt(gIdx, _color);
       gIdx++;
     }
@@ -4069,16 +4091,23 @@ export class FishingWorld3D {
       this.lakePropsGroup.add(ice);
     }
 
-    // 7. Fellow NPC Anglers fishing quietly along the 360° lake shoreline
+    // 7. Fellow NPC Anglers fishing along the shoreline (including near pier entrance so players can converse)
     const npcConfigs = [
-      { theta: 0.22, jacket: 0x3b5842, cap: 0x8f552d, phase: 0.0 },
-      { theta: 2.55, jacket: 0x2d4a5c, cap: 0xb68a3b, phase: 2.1 },
-      { theta: -1.18, jacket: 0x5c4734, cap: 0x3b634a, phase: 4.3 },
+      { x: -5.2, z: 4.8, jacket: 0x3b5842, cap: 0x8f552d, phase: 0.0 },
+      { x: 6.1, z: 4.6, jacket: 0x2d4a5c, cap: 0xb68a3b, phase: 2.1 },
+      { theta: 2.55, jacket: 0x5c4734, cap: 0x3b634a, phase: 4.3 },
     ];
     for (const cfg of npcConfigs) {
-      const r = lakeRadiusAtAngle(cfg.theta) + 1.45;
-      const nx = LAKE_CENTER_X + Math.cos(cfg.theta) * r;
-      const nz = LAKE_CENTER_Z + Math.sin(cfg.theta) * r;
+      let nx: number;
+      let nz: number;
+      if ('theta' in cfg && typeof cfg.theta === 'number') {
+        const r = lakeRadiusAtAngle(cfg.theta) + 1.45;
+        nx = LAKE_CENTER_X + Math.cos(cfg.theta) * r;
+        nz = LAKE_CENTER_Z + Math.sin(cfg.theta) * r;
+      } else {
+        nx = cfg.x ?? -5.2;
+        nz = cfg.z ?? 4.8;
+      }
       const ny = Math.max(0.18, shoreHeightAt(nx, nz));
       const npc = createNpcAnglerRig(this.textures, cfg.jacket, cfg.cap, cfg.phase);
       npc.root.position.set(nx, ny, nz);
@@ -4089,6 +4118,13 @@ export class FishingWorld3D {
       this.fishingObstacles.push({ kind: 'circle', x: nx, z: nz, radius: 0.72 });
     }
     this.container.dataset.npcCount = String(this.npcAnglers.length);
+  }
+
+  public setTalkingNpcSlot(slotIndex: number | null): void {
+    this.talkingNpcSlot = slotIndex;
+    for (let i = 0; i < this.npcAnglers.length; i++) {
+      this.npcAnglers[i].setTalkingTarget(slotIndex === i ? this.anglerPos : null);
+    }
   }
 
   /**
@@ -4206,6 +4242,7 @@ export class FishingWorld3D {
     this.skyMat.uniforms.uCloudShadowColor.value.copy(_cCloudShadow);
     this.skyMat.uniforms.uCloudCoverage.value = cloudCoverage;
     this.skyMat.uniforms.uNightFactor.value = nightFactor;
+    this.windStrengthUniform.value = 0.48 + Math.min(1.8, (weather.windSpeedMs ?? 3.0) * 0.18);
 
     // Position texel-snapped dynamic shadow frustum around active actor (prevents shadow swimming!)
     const activeLightDir = sunY > -0.04 ? _v1 : _v2;
@@ -4299,7 +4336,28 @@ export class FishingWorld3D {
     this.mooredBoat.rotation.x = Math.cos(this.elapsed * 0.95) * 0.018 * waveEnergy;
 
     for (let i = 0; i < this.npcAnglers.length; i++) {
+      if (this.talkingNpcSlot === i) {
+        this.npcAnglers[i].setTalkingTarget(this.anglerPos);
+      }
       this.npcAnglers[i].update(this.elapsed, 0.06);
+    }
+
+    if (this.sceneMode === 'fishing' && this.elapsed - this.lastNpcCheckTime > 0.22) {
+      this.lastNpcCheckTime = this.elapsed;
+      let bestSlot: number | null = null;
+      let bestDist = Infinity;
+      for (let i = 0; i < this.npcAnglers.length; i++) {
+        const p = this.npcAnglers[i].root.position;
+        const d = Math.hypot(this.anglerPos.x - p.x, this.anglerPos.z - p.z);
+        if (d < 8.5 && d < bestDist) {
+          bestDist = d;
+          bestSlot = i;
+        }
+      }
+      if (bestSlot !== this.lastNearNpcSlot) {
+        this.lastNearNpcSlot = bestSlot;
+        this.callbacks.onNearbyNpcChange?.(bestSlot, Number.isFinite(bestDist) ? bestDist : 999);
+      }
     }
 
     // Animate real-time spinning ice auger & ice-chip spray
@@ -4495,7 +4553,22 @@ export class FishingWorld3D {
         walkSpeed = Math.hypot(actualDx, actualDz) / Math.max(0.001, dt);
         strafeSpeed = (actualDx * rX + actualDz * rZ) / Math.max(0.001, dt);
         if (walkSpeed > 0.12) {
-          this.walkBobPhase += dt * (2.6 + THREE.MathUtils.clamp(walkSpeed / moveSpeed, 0, 1) * 5.8);
+          const normSp = THREE.MathUtils.clamp(walkSpeed / moveSpeed, 0, 1);
+          this.walkBobPhase += dt * (2.6 + normSp * 5.8);
+          const stepCycle = Math.floor(this.walkBobPhase / Math.PI);
+          if (stepCycle !== this.lastFootstepCycle) {
+            this.lastFootstepCycle = stepCycle;
+            const onPier = Math.abs(this.anglerPos.x) < 3.2 && this.anglerPos.z >= -10.6 && this.anglerPos.z <= 4.6;
+            const onIce = this.iceModeActive && lakeSignedLandDist(this.anglerPos.x, this.anglerPos.z) < -0.5;
+            const surface: 'grass' | 'snow' | 'wood' | 'gravel' | 'ice' = onIce
+              ? this.currentWeather.season === 'winter' ? 'snow' : 'ice'
+              : onPier
+                ? 'wood'
+                : this.currentWeather.season === 'winter'
+                  ? 'snow'
+                  : 'grass';
+            this.callbacks.onFootstep?.(surface, normSp);
+          }
         }
       }
 
@@ -5239,6 +5312,8 @@ export class FishingWorld3D {
           compassBearingRad: bearing,
           openWorld: true,
           currentTerrainLabel: surfLabelMap[surf.terrain],
+          currentTerrain: surf.terrain,
+          throttle: Math.abs(this.input.moveY),
           navTargets,
           bodyIntegrity: Math.round(this.currentVehicleDamage.bodyIntegrity),
         });
@@ -5318,6 +5393,8 @@ export class FishingWorld3D {
         compassBearingRad: bearing,
         openWorld: false,
         currentTerrainLabel: '',
+        currentTerrain: this.driveTerrain,
+        throttle: Math.abs(this.input.moveY),
         navTargets: [],
         bodyIntegrity: Math.round(this.currentVehicleDamage.bodyIntegrity),
       });

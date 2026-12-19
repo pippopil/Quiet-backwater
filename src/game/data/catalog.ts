@@ -1,5 +1,6 @@
 import type {
   BaitItem,
+  EchoSounderItem,
   GroundbaitIngredient,
   IceGearItem,
   JobSpec,
@@ -257,6 +258,26 @@ export const RODS: RodItem[] = [
       preferredSpeciesIds: ['catfish', 'sturgeon', 'rare_albino_catfish', 'rare_beluga'],
       preferredLayers: ['bottom'],
       heavyFishBonus: 0.22,
+    },
+  },
+  {
+    id: 'rod_quest_legend',
+    name: 'Легенда «Мастер Всех Вод 2.9м»',
+    rigType: 'spinning',
+    maxLoadKg: 98.0,
+    castRangeM: 76,
+    sensitivity: 1.65,
+    price: 0,
+    questOnly: true,
+    description:
+      'Штучный кастинг ручной сборки из титана и нанокарбона. Не продаётся — выдаётся только за выполнение межводоёмного легендарного квеста.',
+    specialization: {
+      tags: ['trophy_heavy', 'predator', 'fast_current', 'wary'],
+      targetSummary: 'Все трофеи и легенды мира · максимальный запас прочности',
+      preferredLayers: ['surface', 'mid', 'bottom'],
+      preferredCurrents: ['still', 'moderate', 'fast'],
+      stealthBonus: 0.28,
+      heavyFishBonus: 0.28,
     },
   },
   {
@@ -1065,6 +1086,38 @@ export const BAITS: BaitItem[] = [
       predatorAffinity: 'predator',
     },
   },
+  {
+    id: 'chicken_liver',
+    name: 'Куриная печень (на сома)',
+    rigTypes: ['feeder'],
+    isLure: false,
+    price: 320,
+    packSize: 6,
+    description: 'Мощнейшая ароматная насадка для ловли сомов на донку в глубоких ямах, особенно в сумерках и ночью.',
+    specialization: {
+      tags: ['predator', 'bottom', 'trophy_heavy'],
+      targetSummary: 'Сом, сом-альбинос, налим · донка на ямах',
+      preferredSpeciesIds: ['catfish', 'rare_albino_catfish', 'burbot'],
+      preferredLayers: ['bottom'],
+      predatorAffinity: 'predator',
+    },
+  },
+  {
+    id: 'catfish_pellet',
+    name: 'Пеллетс сомовий «Гром»',
+    rigTypes: ['feeder'],
+    isLure: false,
+    price: 410,
+    packSize: 8,
+    description: 'Плотный жирный рыбно-печёночный пеллетс, который держит след на дне ямы и собирает трофейного сома.',
+    specialization: {
+      tags: ['predator', 'bottom', 'trophy_heavy'],
+      targetSummary: 'Сом, сом-альбинос, осётр, белуга · трофейная донка',
+      preferredSpeciesIds: ['catfish', 'rare_albino_catfish', 'sturgeon', 'rare_beluga'],
+      preferredLayers: ['bottom'],
+      predatorAffinity: 'predator',
+    },
+  },
 ];
 
 export const VEHICLES: VehicleSpec[] = [
@@ -1526,6 +1579,102 @@ export const SPEARFISHING_GEAR: SpearfishingGearItem[] = [
   },
 ];
 
+export const ECHO_SOUNDERS: EchoSounderItem[] = [
+  {
+    id: 'sonar_pocket',
+    name: 'Глубиномер «Капелька»',
+    tier: 1,
+    maxDepthM: 14,
+    scanRangeM: 18,
+    price: 1850,
+    showRelief: true,
+    showFishDots: false,
+    showFishArcs: false,
+    showDeepPits: false,
+    showThermocline: false,
+    showSpeciesHint: false,
+    description: 'Компактный поплавковый глубиномер: точно показывает глубину и примерный рельеф дна в точке заброса.',
+  },
+  {
+    id: 'sonar_river',
+    name: 'Эхолот «Речник-М»',
+    tier: 2,
+    maxDepthM: 22,
+    scanRangeM: 26,
+    price: 4900,
+    showRelief: true,
+    showFishDots: true,
+    showFishArcs: false,
+    showDeepPits: false,
+    showThermocline: false,
+    showSpeciesHint: false,
+    description: 'Чёрно-зелёный сонар для берега и лодки: строит профиль дна и отображает проплывающую рыбу точками.',
+  },
+  {
+    id: 'sonar_dual',
+    name: 'Двухлучевой «Практик-Дуо»',
+    tier: 3,
+    maxDepthM: 32,
+    scanRangeM: 34,
+    price: 11800,
+    showRelief: true,
+    showFishDots: true,
+    showFishArcs: true,
+    showDeepPits: false,
+    showThermocline: true,
+    showSpeciesHint: false,
+    description: 'Два луча рисуют дуги рыб, показывают размер цели и границу термоклина, где любит стоять хищник.',
+  },
+  {
+    id: 'sonar_pitfinder',
+    name: 'Картплоттер «Омут-HD»',
+    tier: 4,
+    maxDepthM: 44,
+    scanRangeM: 42,
+    price: 25500,
+    showRelief: true,
+    showFishDots: true,
+    showFishArcs: true,
+    showDeepPits: true,
+    showThermocline: true,
+    showSpeciesHint: false,
+    description: 'Выделяет цветом глубокие ямы, свалы и русловые канавы — незаменим для охоты на сома и судака с донкой.',
+  },
+  {
+    id: 'sonar_sidescan',
+    name: 'Структурсканер «Тайга-3D Pro»',
+    tier: 5,
+    maxDepthM: 60,
+    scanRangeM: 52,
+    price: 48500,
+    showRelief: true,
+    showFishDots: true,
+    showFishArcs: true,
+    showDeepPits: true,
+    showThermocline: true,
+    showSpeciesHint: true,
+    description: 'Топовый сонар бокового обзора: подсвечивает сомовьи ямы, отмечает донных гигантов и даёт подсказки по виду рыбы.',
+  },
+];
+
+// Progressive economy rebalance: moderate step-up keeps progression rewarding without feeling grindy.
+function scalePrice(price: number, mult: number, roundTo: number): number {
+  if (price <= 0) return 0;
+  return Math.max(roundTo, Math.round((price * mult) / roundTo) * roundTo);
+}
+
+for (const r of RODS) {
+  if (!r.questOnly) r.price = scalePrice(r.price, r.price > 25000 ? 1.4 : 1.32, 50);
+}
+for (const r of REELS) r.price = scalePrice(r.price, r.price > 20000 ? 1.4 : 1.32, 50);
+for (const l of LINES) l.price = scalePrice(l.price, 1.3, 50);
+for (const b of BAITS) b.price = scalePrice(b.price, b.isLure ? 1.35 : 1.28, 10);
+for (const k of KEEPNETS) k.price = scalePrice(k.price, 1.34, 50);
+for (const n of LANDING_NETS) n.price = scalePrice(n.price, 1.32, 50);
+for (const g of ICE_GEAR) g.price = scalePrice(g.price, 1.3, 50);
+for (const s of SPEARFISHING_GEAR) s.price = scalePrice(s.price, 1.32, 50);
+for (const v of VEHICLES) v.price = scalePrice(v.price, 1.35, 500);
+
 export const ROD_BY_ID = Object.fromEntries(RODS.map((r) => [r.id, r]));
 export const REEL_BY_ID = Object.fromEntries(REELS.map((r) => [r.id, r]));
 export const LINE_BY_ID = Object.fromEntries(LINES.map((l) => [l.id, l]));
@@ -1537,6 +1686,7 @@ export const ICE_GEAR_BY_ID = Object.fromEntries(ICE_GEAR.map((g) => [g.id, g]))
 export const SPEARFISHING_GEAR_BY_ID = Object.fromEntries(
   SPEARFISHING_GEAR.map((g) => [g.id, g]),
 );
+export const ECHO_SOUNDER_BY_ID = Object.fromEntries(ECHO_SOUNDERS.map((e) => [e.id, e]));
 export const INGREDIENT_BY_ID = Object.fromEntries(
   GROUNDBAIT_INGREDIENTS.map((i) => [i.id, i]),
 );

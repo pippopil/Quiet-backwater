@@ -8,11 +8,19 @@ import { FishDiaryModal } from './components/FishDiaryModal';
 import { FishingHud, type TackleConfirmPayload } from './components/FishingHud';
 import { HomeHud } from './components/HomeHud';
 import { IceDrillModal } from './components/IceDrillModal';
+import { NpcDialogueModal } from './components/NpcDialogueModal';
 import { PauseModal } from './components/PauseModal';
 import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 import { SpearfishingHud } from './components/SpearfishingHud';
 import { TitleScreen } from './components/TitleScreen';
 import { WorldHubModal, type HubTab } from './components/WorldHubModal';
+import { getNpcsForWater } from './game/npcDialogue';
+import {
+  advanceQuestsOnCatch,
+  claimQuestReward,
+  countClaimableQuests,
+  syncPeriodicQuests,
+} from './game/quests';
 import { writeLocalBackup } from './game/appUpdate';
 import { useAppUpdater } from './game/useAppUpdater';
 import { ARTIFACT_BY_ID } from './game/data/artifacts';
@@ -20,6 +28,7 @@ import { FISH_BY_ID } from './game/data/fishCatalog';
 import {
   BAIT_BY_ID,
   BOAT_RENTAL_COST,
+  ECHO_SOUNDER_BY_ID,
   ICE_GEAR_BY_ID,
   INGREDIENT_BY_ID,
   KEEPNET_BY_ID,
@@ -33,6 +42,11 @@ import {
   WORK_JOBS,
 } from './game/data/catalog';
 import { WATER_BY_ID } from './game/data/waters';
+import {
+  buildSonarProfile,
+  evaluateDepthAtPoint,
+  type SonarProfile,
+} from './game/echoSounder';
 import { createDeliveryJobState } from './game/deliveryJobs';
 import {
   FishingWorld3D,
@@ -128,7 +142,14 @@ import type {
 } from './game/types';
 
 export default function App() {
-  const [save, setSave] = useState<PlayerSaveState>(() => loadSaveState());
+  const [save, setSave] = useState<PlayerSaveState>(() => syncPeriodicQuests(loadSaveState()));
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setSave((prev) => syncPeriodicQuests(prev));
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [existingSaveFlag, setExistingSaveFlag] = useState<boolean>(() => hasSavedGame());
   const [shellState, setShellState] = useState<AppShellState>(() => {
     if (typeof window !== 'undefined') {
@@ -192,6 +213,9 @@ export default function App() {
   const [pendingCatch, setPendingCatch] = useState<CaughtFish | null>(null);
   const [pendingArtifact, setPendingArtifact] = useState<CaughtArtifact | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [nearbyNpcSlot, setNearbyNpcSlot] = useState<number | null>(null);
+  const [talkingNpcSlot, setTalkingNpcSlot] = useState<number | null>(null);
+  const [sonarProfile, setSonarProfile] = useState<SonarProfile | null>(null);
   const [waterZone, setWaterZone] = useState<WaterZoneEvaluation>(() =>
     evaluateWaterZoneBite(0, -14),
   );
@@ -228,6 +252,8 @@ export default function App() {
   // Refs for stable WebGL & 60Hz fishing loop without remounting Three.js canvas
   const mountRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<FishingWorld3D | null>(null);
+  const nearbyNpcSlotRef = useRef<number | null>(null);
+  const talkingNpcSlotRef = useRef<number | null>(null);
   const saveRef = useRef(save);
   const shellStateRef = useRef(shellState);
   const sceneModeRef = useRef(sceneMode);
@@ -428,6 +454,53 @@ export default function App() {
   }, [save.soundMuted]);
 
   useEffect(() => {
+    soundEngine.setVoiceEnabled(save.anglerVoiceEnabled !== false);
+  }, [save.anglerVoiceEnabled]);
+
+  // Continuous seasonal & time-of-day nature soundscape + live echo sounder scan updates
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const playing = shellStateRef.current === 'playing';
+      const outdoor = sceneModeRef.current === 'fishing' || sceneModeRef.current === 'home';
+      const w = saveRef.current.weather;
+      soundEngine.updateAmbience(
+        playing && outdoor,
+        w.season,
+        w.timeOfDay,
+        w.condition,
+        w.windSpeedMs ?? 3.0,
+        sceneModeRef.current === 'fishing',
+      );
+
+      const eqSonarId = saveRef.current.equippedEchoSounderId;
+      const sonar = eqSonarId ? ECHO_SOUNDER_BY_ID[eqSonarId] : null;
+      if (playing && sceneModeRef.current === 'fishing' && sonar && worldRef.current) {
+        const curWater = WATER_BY_ID[saveRef.current.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
+        const target =
+          phaseRef.current === 'idle'
+            ? worldRef.current.getAimedCastPosition(18)
+            : worldRef.current.getLureWorldPosition();
+        setSonarProfile(
+          buildSonarProfile(
+            curWater,
+            sonar,
+            target.x,
+            target.z,
+            castDepthRef.current,
+            w.waterTempC,
+            performance.now() / 1000,
+            castDistanceRef.current,
+            false,
+          ),
+        );
+      } else if (!sonar) {
+        setSonarProfile(null);
+      }
+    }, 850);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     worldRef.current?.setGraphicsQuality(graphicsQuality);
   }, [graphicsQuality]);
 
@@ -551,6 +624,13 @@ export default function App() {
             sceneModeRef.current === 'driving' && shellStateRef.current === 'playing',
             tel.speedKmh / Math.max(1, spec.maxSpeedKmh),
             saveRef.current.selectedVehicleId,
+            {
+              terrain: tel.currentTerrain,
+              bogLevel: tel.bogLevel,
+              isStuck: tel.isStuck,
+              isWinter: saveRef.current.weather.season === 'winter',
+              throttle: tel.throttle,
+            },
           );
         },
         onDrivingArrived: (reachedWaterId) => {
@@ -663,7 +743,17 @@ export default function App() {
           );
           const cap = evaluateKeepnetCapacity(saveRef.current, caught.weightKg);
           if (cap.canFitIncoming) {
-            setSave((prev) => recordCatchInSave(prev, caught, true));
+            setSave((prev) => {
+              const afterCatch = recordCatchInSave(prev, caught, true);
+              const { nextProgress, newlyCompleted } = advanceQuestsOnCatch(afterCatch, caught);
+              if (newlyCompleted.length > 0) {
+                window.setTimeout(
+                  () => showToast(`Квест выполнен: «${newlyCompleted[0].title}»! Заберите награду в «Квестах».`, 3600),
+                  400,
+                );
+              }
+              return { ...afterCatch, questProgress: nextProgress };
+            });
             setSpearCaughtCount((c) => c + 1);
             soundEngine.playCatchFanfare(caught.trophyRank === 'trophy' || caught.trophyRank === 'legendary');
             haptics.pulseCatch(false);
@@ -674,6 +764,15 @@ export default function App() {
           }
           if (spearMsgTimerRef.current) window.clearTimeout(spearMsgTimerRef.current);
           spearMsgTimerRef.current = window.setTimeout(() => setSpearMsg(null), 2800);
+        },
+        onNearbyNpcChange: (slot) => {
+          nearbyNpcSlotRef.current = slot;
+          setNearbyNpcSlot(slot);
+        },
+        onFootstep: (surface, speedNorm) => {
+          if (shellStateRef.current === 'playing' && sceneModeRef.current === 'fishing') {
+            soundEngine.playFootstep(surface, speedNorm);
+          }
         },
         onHomeProximityChange: (nearCar, nearBench) => {
           setHomeNearCar(nearCar);
@@ -904,23 +1003,28 @@ export default function App() {
     }
 
     const equippedRod = ROD_BY_ID[st.equipped.rodId];
+    const lurePos = worldRef.current?.getLureWorldPosition() ?? { x: 0, z: -20 };
+    const pitEval = evaluateDepthAtPoint(water, lurePos.x, lurePos.z, castDepthRef.current);
+    const effectiveDepthM = pitEval.depthM;
     const activeBaitDepth =
       equippedRod?.rigType === 'float'
-        ? Math.min(castDepthRef.current, floatDepthRef.current)
+        ? Math.min(effectiveDepthM, floatDepthRef.current)
         : equippedRod?.rigType === 'feeder'
-          ? castDepthRef.current
+          ? effectiveDepthM
           : lureDepthRef.current;
     const picked = selectHookedFish(
       water,
       st.weather,
       st.equipped,
       st.activeGroundbait,
-      castDepthRef.current,
+      effectiveDepthM,
       Math.random,
       spinningStyleRef.current,
       activeBaitDepth,
+      pitEval.catfishPitBonus,
     );
     if (!picked) {
+      soundEngine.playAnglerCue('missed');
       setPhase('idle');
       showToast('Рыба сорвалась при подсечке.');
       return;
@@ -928,6 +1032,9 @@ export default function App() {
 
     soundEngine.playSplash(pan);
     haptics.pulseHookSet();
+    if (picked.weightKg >= 6.5 || picked.species.id === 'catfish') {
+      soundEngine.playAnglerCue('exert');
+    }
     const activeStartDist =
       equippedRod?.rigType === 'spinning' ? lureDistanceRef.current : castDistanceRef.current;
     const newFight = createActiveFight(
@@ -1101,6 +1208,7 @@ export default function App() {
         caught.trophyRank === 'trophy' ||
         caught.trophyRank === 'legendary';
       soundEngine.playCatchFanfare(isSpecialCatch);
+      soundEngine.playAnglerCue(isSpecialCatch ? 'trophy' : 'catch');
       haptics.pulseCatch(isSpecialCatch);
       setFight(null);
       setPhase('idle');
@@ -1493,6 +1601,7 @@ export default function App() {
           worldRef.current?.setInputState({ reeling: false });
           const pan = worldRef.current?.getLureStereoPan() ?? 0;
           soundEngine.playSplash(pan);
+          soundEngine.playAnglerCue('snap');
           haptics.pulseSnap();
           setFight(null);
           setPhase('idle');
@@ -1500,6 +1609,7 @@ export default function App() {
         } else if (nextFight.status === 'escaped') {
           primaryHeldRef.current = false;
           worldRef.current?.setInputState({ reeling: false });
+          soundEngine.playAnglerCue('missed');
           setFight(null);
           setPhase('idle');
           showToast(
@@ -1566,6 +1676,9 @@ export default function App() {
           setAuctionArtifact(null);
         } else if (diaryOpenRef.current) {
           setDiaryOpen(false);
+        } else if (talkingNpcSlotRef.current !== null) {
+          setTalkingNpcSlot(null);
+          worldRef.current?.setTalkingNpcSlot(null);
         } else if (hubOpenRef.current) {
           setHubTab(null);
         } else {
@@ -1602,6 +1715,12 @@ export default function App() {
       }
       if (e.code === 'KeyR' && !e.repeat && sceneModeRef.current === 'fishing') {
         handleToggleRodEquipped();
+        return;
+      }
+      if (e.code === 'KeyE' && !e.repeat && sceneModeRef.current === 'fishing' && phaseRef.current === 'idle') {
+        const slot = nearbyNpcSlotRef.current ?? 0;
+        setTalkingNpcSlot(slot);
+        worldRef.current?.setTalkingNpcSlot(slot);
         return;
       }
       if (e.code === 'Space' && !e.repeat && sceneModeRef.current === 'spearfishing') {
@@ -1662,7 +1781,17 @@ export default function App() {
         return;
       }
     }
-    setSave((prev) => recordCatchInSave(prev, pendingCatch, keep));
+    setSave((prev) => {
+      const afterCatch = recordCatchInSave(prev, pendingCatch, keep);
+      const { nextProgress, newlyCompleted } = advanceQuestsOnCatch(afterCatch, pendingCatch);
+      if (newlyCompleted.length > 0) {
+        window.setTimeout(
+          () => showToast(`Квест выполнен: «${newlyCompleted[0].title}»! Заберите награду в «Квестах».`, 3800),
+          350,
+        );
+      }
+      return { ...afterCatch, questProgress: nextProgress };
+    });
     showToast(
       keep
         ? `${pendingCatch.speciesName} (${pendingCatch.weightKg.toFixed(2)} кг) отправлена в садок.`
@@ -1885,7 +2014,7 @@ export default function App() {
 
   const handleBuyRod = (rodId: string) => {
     const rod = ROD_BY_ID[rodId];
-    if (!rod || save.money < rod.price || save.ownedRodIds.includes(rodId)) return;
+    if (!rod || rod.questOnly || save.money < rod.price || save.ownedRodIds.includes(rodId)) return;
     soundEngine.playCoin();
     setSave((prev) => ({
       ...prev,
@@ -1893,6 +2022,57 @@ export default function App() {
       ownedRodIds: [...prev.ownedRodIds, rodId],
       equipped: { ...prev.equipped, rodId },
     }));
+  };
+
+  const handleClaimQuest = (questId: string) => {
+    setSave((prev) => {
+      const { nextState, claimed, rewardLabel } = claimQuestReward(prev, questId);
+      if (claimed) {
+        soundEngine.playCatchFanfare(true);
+        haptics.pulseCatch(true);
+        window.setTimeout(() => showToast(`Награда получена: ${rewardLabel}`, 3800), 60);
+      }
+      return nextState;
+    });
+  };
+
+  useEffect(() => {
+    talkingNpcSlotRef.current = talkingNpcSlot;
+  }, [talkingNpcSlot]);
+
+  useEffect(() => {
+    if (sceneMode !== 'fishing') {
+      setTalkingNpcSlot(null);
+      worldRef.current?.setTalkingNpcSlot(null);
+    }
+  }, [sceneMode, save.currentWaterId]);
+
+  const handleOpenNpcDialogue = (slotOverride?: number) => {
+    const slot = slotOverride ?? nearbyNpcSlot ?? 0;
+    setTalkingNpcSlot(slot);
+    worldRef.current?.setTalkingNpcSlot(slot);
+  };
+
+  const handleCloseNpcDialogue = () => {
+    setTalkingNpcSlot(null);
+    worldRef.current?.setTalkingNpcSlot(null);
+  };
+
+  const handleBribeNpc = (npc: { id: string; bribeCostRubles: number }, tip: import('./game/types').NpcSecretTip) => {
+    setSave((prev) => {
+      if (prev.npcBribedIds?.includes(npc.id) || prev.money < npc.bribeCostRubles) return prev;
+      soundEngine.playCoin();
+      return {
+        ...prev,
+        money: prev.money - npc.bribeCostRubles,
+        npcBribedIds: [...(prev.npcBribedIds ?? []), npc.id],
+        npcTips: {
+          ...(prev.npcTips ?? {}),
+          [tip.id]: tip,
+        },
+      };
+    });
+    showToast(`Получен секрет: ${tip.speciesName} на «${tip.waterName}»!`, 3600);
   };
 
   const handleBuyReel = (reelId: string) => {
@@ -2213,6 +2393,36 @@ export default function App() {
       return { ...prev, equippedIceGear: nextEq };
     });
     showToast(`Выбрано: ${item.name}.`, 1600);
+  };
+
+  const handleBuyEchoSounder = (sonarId: string) => {
+    const sonar = ECHO_SOUNDER_BY_ID[sonarId];
+    if (!sonar) return;
+    const owned = save.ownedEchoSounderIds ?? [];
+    if (owned.includes(sonarId) || save.money < sonar.price) return;
+    soundEngine.playCoin();
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money - sonar.price,
+      ownedEchoSounderIds: [...(prev.ownedEchoSounderIds ?? []), sonarId],
+      equippedEchoSounderId: sonarId,
+    }));
+    showToast(`Куплен и включён эхолот: ${sonar.name}!`, 2600);
+  };
+
+  const handleEquipEchoSounder = (sonarId: string) => {
+    if (!(save.ownedEchoSounderIds ?? []).includes(sonarId)) return;
+    setSave((prev) => ({ ...prev, equippedEchoSounderId: sonarId }));
+    const sonar = ECHO_SOUNDER_BY_ID[sonarId];
+    if (sonar) showToast(`Активен эхолот: ${sonar.name}.`, 1800);
+  };
+
+  const handleToggleAnglerVoice = () => {
+    setSave((prev) => {
+      const next = prev.anglerVoiceEnabled === false;
+      soundEngine.setVoiceEnabled(next);
+      return { ...prev, anglerVoiceEnabled: next };
+    });
   };
 
   const handleRestoreSave = useCallback(
@@ -2648,6 +2858,17 @@ export default function App() {
             name: entry.item.name,
             count: entry.count,
           }))}
+          claimableQuestCount={countClaimableQuests(save)}
+          nearbyNpcName={
+            nearbyNpcSlot !== null
+              ? getNpcsForWater(currentWater.id)[nearbyNpcSlot]?.name ?? null
+              : null
+          }
+          onTalkToNpc={() => handleOpenNpcDialogue()}
+          equippedEchoSounder={
+            save.equippedEchoSounderId ? ECHO_SOUNDER_BY_ID[save.equippedEchoSounderId] ?? null : null
+          }
+          sonarProfile={sonarProfile}
           onToggleCamera={handleToggleCamera}
           onToggleRodEquipped={handleToggleRodEquipped}
           onOpenPhotoMode={() => setPhotoMode(true)}
@@ -2795,6 +3016,8 @@ export default function App() {
           onEquipSpearfishingGearItem={handleEquipSpearfishingGearItem}
           onBuyIceGear={handleBuyIceGear}
           onEquipIceGear={handleEquipIceGear}
+          onBuyEchoSounder={handleBuyEchoSounder}
+          onEquipEchoSounder={handleEquipEchoSounder}
           onBuyIngredient={handleBuyIngredient}
           onBuyVehicle={handleBuyVehicle}
           onSelectVehicle={(vehicleId) => setSave((prev) => ({ ...prev, selectedVehicleId: vehicleId }))}
@@ -2807,6 +3030,23 @@ export default function App() {
           onCraftGroundbait={handleCraftGroundbait}
           onThrowGroundbait={handleThrowGroundbait}
           onSellGroundbait={handleSellGroundbait}
+          onClaimQuest={handleClaimQuest}
+        />
+      )}
+
+      {/* Shoreline NPC Conversation Modal */}
+      {shellState === 'playing' && sceneMode === 'fishing' && talkingNpcSlot !== null && !hubTab && !diaryOpen && (
+        <NpcDialogueModal
+          npc={getNpcsForWater(currentWater.id)[talkingNpcSlot] ?? getNpcsForWater(currentWater.id)[0]}
+          allNpcs={getNpcsForWater(currentWater.id)}
+          water={currentWater}
+          save={save}
+          onSelectNpc={(next) => {
+            setTalkingNpcSlot(next.slotIndex);
+            worldRef.current?.setTalkingNpcSlot(next.slotIndex);
+          }}
+          onBribeNpc={handleBribeNpc}
+          onClose={handleCloseNpcDialogue}
         />
       )}
 
@@ -2817,10 +3057,12 @@ export default function App() {
           hardcoreMode={Boolean(save.hardcoreMode)}
           touchSensitivity={save.touchSensitivity ?? 0.65}
           muted={muted}
+          anglerVoiceEnabled={save.anglerVoiceEnabled !== false}
           graphicsQuality={graphicsQuality}
           onChangeTouchSensitivity={handleChangeTouchSensitivity}
           onToggleHardcore={handleToggleHardcore}
           onToggleMute={handleToggleMute}
+          onToggleAnglerVoice={handleToggleAnglerVoice}
           onChangeGraphicsQuality={handleChangeGraphicsQuality}
           onResume={() => setShellState('playing')}
           onChangeSeason={handleChangeSeason}
