@@ -7,6 +7,7 @@ import {
   CloudRain,
   Eye,
   Fish,
+  Flag,
   Flame,
   Gauge,
   Home,
@@ -14,8 +15,11 @@ import {
   Pause,
   Ship,
   SlidersHorizontal,
+  Snowflake,
   Sparkles,
   Sun,
+  Tent,
+  Thermometer,
   Waves,
   Wind,
   Zap,
@@ -29,6 +33,7 @@ import {
   ROD_BY_ID,
   SPEARFISHING_UNLOCK_LEVEL,
 } from '../game/data/catalog';
+import { canAccessSpearfishing } from '../game/spearfishing';
 import {
   RIG_LABELS,
   SEASON_LABELS,
@@ -356,6 +361,19 @@ interface FishingHudProps {
   boatRented: boolean;
   inBoat: boolean;
   boatAnchored: boolean;
+  iceAvailable: boolean;
+  iceThicknessCm: number;
+  iceHoleDrilled: boolean;
+  drillingProgress: number;
+  warmthPct: number;
+  hasIceTent: boolean;
+  insideTent: boolean;
+  hasAuger: boolean;
+  iceHoleCount?: number;
+  tipUpCount?: number;
+  tipUpCapacity?: number;
+  flaggedTipUpCount?: number;
+  liveBaits?: Array<{ id: string; name: string; count: number }>;
   onToggleCamera: () => void;
   onToggleRodEquipped: () => void;
   onOpenPhotoMode: () => void;
@@ -367,6 +385,11 @@ interface FishingHudProps {
   onToggleBoatAnchor: () => void;
   onExitBoat: () => void;
   onEnterSpearfishing: () => void;
+  onDrillIceHole: () => void;
+  onToggleIceTent: () => void;
+  onIceJig: () => void;
+  onPlaceTipUp?: (liveBaitId: string) => void;
+  onCheckFlaggedTipUp?: () => void;
   onMoveInput: (x: number, y: number) => void;
   onLookInput: (lookX: number, lookY: number) => void;
   onPrimaryActionDown: () => void;
@@ -401,6 +424,19 @@ export function FishingHud({
   boatRented,
   inBoat,
   boatAnchored,
+  iceAvailable,
+  iceThicknessCm,
+  iceHoleDrilled,
+  drillingProgress,
+  warmthPct,
+  hasIceTent,
+  insideTent,
+  hasAuger,
+  iceHoleCount = 0,
+  tipUpCount = 0,
+  tipUpCapacity = 0,
+  flaggedTipUpCount = 0,
+  liveBaits = [],
   onToggleCamera,
   onToggleRodEquipped,
   onOpenPhotoMode,
@@ -412,6 +448,11 @@ export function FishingHud({
   onToggleBoatAnchor,
   onExitBoat,
   onEnterSpearfishing,
+  onDrillIceHole,
+  onToggleIceTent,
+  onIceJig,
+  onPlaceTipUp,
+  onCheckFlaggedTipUp,
   onMoveInput,
   onLookInput,
   onPrimaryActionDown,
@@ -426,6 +467,7 @@ export function FishingHud({
   onAdvanceTime,
 }: FishingHudProps) {
   const [tackleOpen, setTackleOpen] = useState(false);
+  const [tipUpPickerOpen, setTipUpPickerOpen] = useState(false);
 
   const rod = ROD_BY_ID[save.equipped.rodId] ?? ROD_BY_ID['rod_float_bamboo'];
   const line = LINE_BY_ID[save.equipped.lineId] ?? LINE_BY_ID['line_mono_4'];
@@ -434,7 +476,7 @@ export function FishingHud({
   const keepnetCap = evaluateKeepnetCapacity(save);
   const lureProfile = getLureDepthProfile(save.equipped.baitId);
   const activeBaitDepthM =
-    rod.rigType === 'float'
+    rod.rigType === 'float' || rod.rigType === 'ice'
       ? Math.min(castDepthM, floatDepthM)
       : rod.rigType === 'feeder'
         ? castDepthM
@@ -473,10 +515,15 @@ export function FishingHud({
 
   const isHardcore = Boolean(save.hardcoreMode);
   const showHookSetButton = !isHardcore && (phase === 'waiting' || phase === 'biting');
+  const spearAccess = canAccessSpearfishing(save);
 
   const primaryLabel =
     phase === 'idle'
-      ? 'Забросить'
+      ? rod.rigType === 'ice' && iceAvailable
+        ? iceHoleDrilled
+          ? 'В лунку'
+          : 'Бурить'
+        : 'Забросить'
       : phase === 'charging'
         ? `Сила ${Math.round(castPower * 100)}%`
         : phase === 'casting'
@@ -484,7 +531,9 @@ export function FishingHud({
           : phase === 'waiting' || (phase === 'biting' && isHardcore)
             ? rod.rigType === 'spinning'
               ? 'Проводка'
-              : 'Подмотать'
+              : rod.rigType === 'ice'
+                ? 'Подмотать'
+                : 'Подмотать'
             : phase === 'biting'
               ? rod.rigType === 'spinning'
                 ? 'Проводка'
@@ -496,9 +545,11 @@ export function FishingHud({
       ? 'bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] border-2 border-[#fff0c2]'
       : rod.rigType === 'spinning'
         ? 'bg-[#1f6a75] hover:bg-[#28818f] text-[#f2fafb] border border-[#82d9e4]/50'
-        : rod.rigType === 'feeder'
-          ? 'bg-[#6b4d2a] hover:bg-[#825e35] text-[#faf5ec] border border-[#dfb885]/45'
-          : 'bg-[#2a6b4e] hover:bg-[#347f5d] text-[#f4f7f2] border border-[#72b895]/45';
+        : rod.rigType === 'ice'
+          ? 'bg-[#1c5978] hover:bg-[#257196] text-[#eef9ff] border border-[#8cd6f5]/55'
+          : rod.rigType === 'feeder'
+            ? 'bg-[#6b4d2a] hover:bg-[#825e35] text-[#faf5ec] border border-[#dfb885]/45'
+            : 'bg-[#2a6b4e] hover:bg-[#347f5d] text-[#f4f7f2] border border-[#72b895]/45';
 
   const hookSetButtonClass =
     phase === 'biting'
@@ -516,6 +567,15 @@ export function FishingHud({
               <div className="truncate font-display text-sm sm:text-base lg:text-lg font-semibold text-[#f3f7f2] tracking-wide">
                 {water.name}
               </div>
+              {iceAvailable && (
+                <span
+                  data-testid="ice-mode-badge"
+                  className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#102d3b] border border-[#78c9eb]/60 text-[10px] font-bold text-[#a8e5ff]"
+                >
+                  <Snowflake className="w-3 h-3 shrink-0" />
+                  <span>Лёд {iceThicknessCm} см</span>
+                </span>
+              )}
               {isHardcore && (
                 <span
                   data-testid="hardcore-badge"
@@ -732,7 +792,9 @@ export function FishingHud({
                     ? 'Блесна'
                     : rod.rigType === 'feeder'
                       ? 'Кормушка'
-                      : 'Наживка'}
+                      : rod.rigType === 'ice'
+                        ? 'Мормышка'
+                        : 'Наживка'}
                 </div>
                 <div
                   data-testid="bait-depth-value"
@@ -748,7 +810,7 @@ export function FishingHud({
                 </div>
               </div>
 
-              {rod.rigType === 'float' ? (
+              {rod.rigType === 'float' || rod.rigType === 'ice' ? (
                 <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/10 font-mono-num">
                   <button
                     type="button"
@@ -762,7 +824,9 @@ export function FishingHud({
                   >
                     −
                   </button>
-                  <span className="text-[10px] text-[#c3d5c6]">Спуск</span>
+                  <span className="text-[10px] text-[#c3d5c6]">
+                    {rod.rigType === 'ice' ? 'Глубина' : 'Спуск'}
+                  </span>
                   <button
                     type="button"
                     data-testid="depth-window-plus"
@@ -958,9 +1022,143 @@ export function FishingHud({
             </div>
           </div>
 
+          {iceAvailable && flaggedTipUpCount > 0 && onCheckFlaggedTipUp && phase !== 'fighting' && (
+            <button
+              type="button"
+              data-testid="tipup-flag-alert-btn"
+              onClick={onCheckFlaggedTipUp}
+              className="rounded-xl px-3 py-1.5 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer bg-[#d12f24] hover:bg-[#e63c30] text-white border border-[#ffb3ad] shadow-lg animate-pulse"
+            >
+              <Flag className="w-3.5 h-3.5 fill-current shrink-0" />
+              <span>ФЛАЖОК ({flaggedTipUpCount})! Проверить</span>
+            </button>
+          )}
+
           {phase === 'idle' && (
             <div className="flex items-center gap-1.5 flex-wrap">
-              {!inBoat ? (
+              {iceAvailable ? (
+                <>
+                  <button
+                    type="button"
+                    data-testid="ice-drill-btn"
+                    onClick={onDrillIceHole}
+                    className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                      iceHoleDrilled
+                        ? 'border-[#78c9eb]/70 text-[#a8e5ff]'
+                        : hasAuger
+                          ? 'border-[#d4a853]/70 text-[#f3dfb0]'
+                          : 'text-[#d6967a] border-[#d6967a]/40'
+                    }`}
+                  >
+                    <Snowflake className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {drillingProgress > 0 && drillingProgress < 1
+                        ? `Бурим... ${Math.round(drillingProgress * 100)}%`
+                        : iceHoleDrilled
+                          ? 'Новая лунка'
+                          : 'Бурить лунку'}
+                    </span>
+                  </button>
+
+                  {hasIceTent && iceHoleDrilled && (
+                    <button
+                      type="button"
+                      data-testid="ice-tent-btn"
+                      onClick={onToggleIceTent}
+                      className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                        insideTent
+                          ? 'border-[#e08b45]/80 text-[#ffcca0]'
+                          : 'text-[#cfe6f2] hover:border-[#78c9eb]/60'
+                      }`}
+                    >
+                      <Tent className="w-3.5 h-3.5 shrink-0" />
+                      <span>{insideTent ? 'Убрать палатку' : 'Палатка'}</span>
+                    </button>
+                  )}
+
+                  {onPlaceTipUp && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        data-testid="ice-place-tipup-btn"
+                        onClick={() => {
+                          if (liveBaits.length === 1 && tipUpCapacity > tipUpCount && iceHoleDrilled) {
+                            onPlaceTipUp(liveBaits[0].id);
+                          } else {
+                            setTipUpPickerOpen((v) => !v);
+                          }
+                        }}
+                        className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                          tipUpCapacity > 0 && tipUpCount < tipUpCapacity
+                            ? 'border-[#e67e22]/65 text-[#ffd2a6]'
+                            : 'text-[#b7c4be] border-white/15'
+                        }`}
+                      >
+                        <Flag className="w-3.5 h-3.5 shrink-0 text-[#f26b5e]" />
+                        <span>
+                          Жерлицы {tipUpCount}/{tipUpCapacity}
+                        </span>
+                      </button>
+
+                      {tipUpPickerOpen && (
+                        <div
+                          data-testid="tipup-bait-picker"
+                          className="absolute bottom-full left-0 mb-2 w-56 hud-panel-warm rounded-xl p-2.5 shadow-2xl border border-[#e67e22]/55 z-40 space-y-1.5"
+                        >
+                          <div className="text-[11px] font-bold text-[#ffd2a6]">
+                            Поставить жерлицу (лунок: {iceHoleCount})
+                          </div>
+                          {tipUpCapacity <= 0 ? (
+                            <p className="text-[11px] text-[#c4b5a6]">
+                              Купите набор жерлиц в Магазине → «Зимняя ловля».
+                            </p>
+                          ) : !iceHoleDrilled ? (
+                            <p className="text-[11px] text-[#c4b5a6]">
+                              Сначала пробурите лунку ледобуром!
+                            </p>
+                          ) : tipUpCount >= tipUpCapacity ? (
+                            <p className="text-[11px] text-[#c4b5a6]">
+                              Все {tipUpCapacity} жерлицы уже стоят на льду.
+                            </p>
+                          ) : liveBaits.length === 0 ? (
+                            <p className="text-[11px] text-[#c4b5a6]">
+                              Нет живца! Купите в Магазине → «Зимняя ловля».
+                            </p>
+                          ) : (
+                            liveBaits.map((lb) => (
+                              <button
+                                key={lb.id}
+                                type="button"
+                                data-testid={`place-tipup-with-${lb.id}`}
+                                onClick={() => {
+                                  onPlaceTipUp(lb.id);
+                                  setTipUpPickerOpen(false);
+                                }}
+                                className="w-full px-2.5 py-1.5 rounded-lg bg-[#1c2620] hover:bg-[#2a3b30] border border-white/10 text-left text-[11px] font-semibold text-[#edf3ee] flex items-center justify-between cursor-pointer"
+                              >
+                                <span className="truncate">{lb.name}</span>
+                                <span className="font-mono-num text-[#e8bc5c] ml-1.5">{lb.count}</span>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div
+                    data-testid="ice-warmth-meter"
+                    className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-mono-num font-semibold flex items-center gap-1.5 whitespace-nowrap ${
+                      warmthPct < 30
+                        ? 'border-[#e06d53]/75 text-[#ffb4a2]'
+                        : 'border-[#78c9eb]/40 text-[#c9ecf9]'
+                    }`}
+                  >
+                    <Thermometer className="w-3.5 h-3.5 shrink-0" />
+                    <span>{Math.round(warmthPct)}%</span>
+                  </div>
+                </>
+              ) : !inBoat ? (
                 <button
                   type="button"
                   data-testid="boat-action-btn"
@@ -996,25 +1194,27 @@ export function FishingHud({
                 </>
               )}
 
-              <button
-                type="button"
-                data-testid="spearfishing-entry-btn"
-                onClick={onEnterSpearfishing}
-                className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
-                  save.level >= SPEARFISHING_UNLOCK_LEVEL && save.spearfishingGearOwned
-                    ? 'border-[#6ec2cf]/65 text-[#9ee8f2] hover:border-[#9ee8f2]'
-                    : 'text-[#9eb4a5] opacity-85 hover:opacity-100'
-                }`}
-              >
-                <Waves className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {save.level < SPEARFISHING_UNLOCK_LEVEL
-                    ? `ПО (Ур. ${SPEARFISHING_UNLOCK_LEVEL})`
-                    : save.spearfishingGearOwned
-                      ? 'Нырок (ПО)'
-                      : 'ПО (снаряж.)'}
-                </span>
-              </button>
+              {!iceAvailable && (
+                <button
+                  type="button"
+                  data-testid="spearfishing-entry-btn"
+                  onClick={onEnterSpearfishing}
+                  className={`hud-panel rounded-xl px-2.5 py-1.5 text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    spearAccess.allowed
+                      ? 'border-[#6ec2cf]/65 text-[#9ee8f2] hover:border-[#9ee8f2]'
+                      : 'text-[#9eb4a5] opacity-85 hover:opacity-100'
+                  }`}
+                >
+                  <Waves className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {save.level < SPEARFISHING_UNLOCK_LEVEL
+                      ? `ПО (Ур. ${SPEARFISHING_UNLOCK_LEVEL})`
+                      : spearAccess.allowed
+                        ? 'Нырок (ПО)'
+                        : 'ПО (снаряж.)'}
+                  </span>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1123,6 +1323,37 @@ export function FishingHud({
                         : 'Фидер готов'}
                   </span>
                   <span className="text-[#bfd0c2]">Дно {castDepthM.toFixed(1)}м</span>
+                </div>
+              )}
+
+              {rod.rigType === 'ice' && (
+                <div
+                  data-testid="rig-hud-ice"
+                  className="hud-panel hud-compact-rig-strip rounded-xl px-2.5 py-1 sm:px-3 sm:py-1.5 border-[#78c9eb]/55 flex items-center gap-2 text-[10px] sm:text-xs"
+                >
+                  <span className="font-semibold text-[#a8e5ff] flex items-center gap-1 whitespace-nowrap">
+                    <Snowflake className="w-3 h-3 shrink-0" />
+                    <span>
+                      Кивок ·{' '}
+                      {phase === 'biting'
+                        ? 'Поклёвка!'
+                        : phase === 'waiting'
+                          ? 'Игра в лунке'
+                          : iceHoleDrilled
+                            ? 'Лунка готова'
+                            : 'Нужна лунка'}
+                    </span>
+                  </span>
+                  {phase === 'waiting' && (
+                    <button
+                      type="button"
+                      data-testid="ice-jig-btn"
+                      onClick={onIceJig}
+                      className="px-2 py-0.5 rounded-md bg-[#1f6e94] hover:bg-[#2a86b3] text-white font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      Игра
+                    </button>
+                  )}
                 </div>
               )}
             </>

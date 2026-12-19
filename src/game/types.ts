@@ -2,7 +2,7 @@ export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 export type WeatherCondition = 'clear' | 'partly_cloudy' | 'overcast' | 'rain' | 'storm' | 'fog';
 export type TimeOfDay = 'dawn' | 'day' | 'dusk' | 'night';
 
-export type RigType = 'float' | 'feeder' | 'spinning';
+export type RigType = 'float' | 'feeder' | 'spinning' | 'ice';
 export type SpinningRetrieveStyle = 'steady' | 'jig' | 'twitch';
 export type FishTraitTag =
   | 'peaceful'
@@ -188,6 +188,12 @@ export interface WaterBody {
   featurePredatorBoost?: number;
   featureTrophyBoost?: number;
   featureMorningBoost?: number;
+  iceFishing?: {
+    enabled: boolean;
+    iceThicknessCm: number;
+    alwaysFrozen?: boolean;
+    description: string;
+  };
   palette: WaterBiomePalette;
 }
 
@@ -228,6 +234,7 @@ export interface BaitItem {
   name: string;
   rigTypes: RigType[];
   isLure: boolean; // lures don't consume per cast
+  isLiveBait?: boolean; // live baitfish for winter tip-ups (жерлицы)
   price: number;
   packSize: number;
   description: string;
@@ -250,6 +257,77 @@ export interface LandingNetItem {
   maxSafeWeightKg: number; // Big fish safety bonus
   price: number;
   description: string;
+}
+
+export type SpearfishingGearSlot = 'gun' | 'wetsuit' | 'mask_fins' | 'flashlight';
+
+export interface SpearfishingGearItem {
+  id: string;
+  name: string;
+  slot: SpearfishingGearSlot;
+  price: number;
+  unlockLevel?: number;
+  description: string;
+  statsSummary: string;
+  oxygenBonusPct?: number; // extra breath time / slower O2 drain %
+  swimSpeedMult?: number; // underwater swim speed multiplier bonus (e.g. 0.25 => +25%)
+  visibilityBoost?: number; // fog distance boost under water (e.g. 0.75 => +75%)
+  harpoonSpeedMult?: number; // harpoon velocity bonus
+  harpoonHitRadius?: number; // effective hit radius bonus in meters
+}
+
+export interface EquippedSpearfishingGear {
+  gunId?: string;
+  wetsuitId?: string;
+  maskFinsId?: string;
+  flashlightId?: string;
+}
+
+export type IceGearSlot = 'auger' | 'suit' | 'tent' | 'tipup';
+
+export interface IceGearItem {
+  id: string;
+  name: string;
+  slot: IceGearSlot;
+  price: number;
+  description: string;
+  statsSummary: string;
+  maxIceThicknessCm?: number; // max ice thickness this auger can drill through
+  drillSpeedMult?: number; // drilling speed multiplier
+  warmthProtection?: number; // 0..0.85 reduction in cold drain
+  warmthRegenBonus?: number; // warmth recovery per second inside tent
+  tipUpCount?: number; // max simultaneously armed tip-ups (жерлицы)
+  tipUpBiteSpeedPct?: number; // % faster predator strike on tip-up
+}
+
+export interface EquippedIceGear {
+  augerId?: string;
+  suitId?: string;
+  tentId?: string;
+  tipUpId?: string;
+}
+
+export interface IceHoleState {
+  id: string;
+  x: number;
+  z: number;
+  depthCm: number;
+  maxDepthCm: number;
+  completed: boolean;
+}
+
+export interface ActiveTipUp {
+  id: string;
+  holeId: string;
+  x: number;
+  z: number;
+  liveBaitId: string;
+  status: 'armed' | 'flag_up';
+  biteTimerSec: number;
+  hookedSpeciesId?: string;
+  hookedWeightKg?: number;
+  hookedLengthCm?: number;
+  hookedTrophyRank?: 'common' | 'large' | 'trophy' | 'legendary';
 }
 
 export interface VehicleSpec {
@@ -449,6 +527,11 @@ export interface PlayerSaveState {
   soundMuted?: boolean;
   graphicsQuality?: GraphicsQuality;
   spearfishingGearOwned?: boolean;
+  ownedSpearfishingGearIds?: string[];
+  equippedSpearfishingGear?: EquippedSpearfishingGear;
+  ownedIceGearIds?: string[];
+  equippedIceGear?: EquippedIceGear;
   rentedBoatWaterIds?: string[];
   boatRentalExpiresDay?: Record<string, number>;
+  updateSchemaVersion?: number;
 }

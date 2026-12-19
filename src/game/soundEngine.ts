@@ -208,6 +208,88 @@ class ProceduralSoundEngine {
     noise.start(now);
   }
 
+  private lastDrillSoundMs = 0;
+
+  public playIceDrillCrunch(intensity = 0.65): void {
+    const perfNow = performance.now();
+    if (perfNow - this.lastDrillSoundMs < 95) return;
+    this.lastDrillSoundMs = perfNow;
+
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const k = Math.max(0.2, Math.min(1.0, intensity));
+
+    const len = Math.floor(ctx.sampleRate * 0.085);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.sin((i / len) * Math.PI);
+      const grit = (Math.random() * 2 - 1) * (0.65 + 0.35 * Math.sin(i * 0.42));
+      data[i] = grit * env;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1450 + Math.random() * 750, now);
+    bp.Q.value = 1.4;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.085 * k, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
+
+    noise.connect(bp);
+    bp.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start(now);
+
+    const osc = ctx.createOscillator();
+    const og = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(92 + k * 28, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.07);
+    og.gain.setValueAtTime(0.045 * k, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    osc.connect(og);
+    og.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  public playFlagSnap(pan = 0): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Crisp metallic spring twang + alert double-ping
+    const twang = ctx.createOscillator();
+    const tGain = ctx.createGain();
+    twang.type = 'triangle';
+    twang.frequency.setValueAtTime(340, now);
+    twang.frequency.exponentialRampToValueAtTime(980, now + 0.08);
+    twang.frequency.exponentialRampToValueAtTime(620, now + 0.22);
+    tGain.gain.setValueAtTime(0.18, now);
+    tGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    twang.connect(tGain);
+    this.connectToOutput(ctx, tGain, pan);
+    twang.start(now);
+    twang.stop(now + 0.25);
+
+    [1520, 1980].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + 0.06 + idx * 0.09);
+      g.gain.setValueAtTime(0.12, now + 0.06 + idx * 0.09);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.06 + idx * 0.09 + 0.18);
+      osc.connect(g);
+      this.connectToOutput(ctx, g, pan);
+      osc.start(now + 0.06 + idx * 0.09);
+      osc.stop(now + 0.06 + idx * 0.09 + 0.19);
+    });
+  }
+
   public playImpact(strength = 0.6): void {
     const ctx = this.ensureContext();
     if (!ctx) return;

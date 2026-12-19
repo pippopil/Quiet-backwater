@@ -19,6 +19,11 @@ export const WATER_BODIES: WaterBody[] = [
     rareSpeciesId: 'rare_golden_koi',
     featureRigBonus: 'float',
     featureMorningBoost: 0.3,
+    iceFishing: {
+      enabled: true,
+      iceThicknessCm: 24,
+      description: 'Зимой пруд встаёт ровным льдом (~24 см) — отличный клёв окуня, плотвы и ротана на мормышку.',
+    },
     palette: {
       skyTop: 0x4c7ba6,
       skyHorizon: 0xd9cdb8,
@@ -52,6 +57,11 @@ export const WATER_BODIES: WaterBody[] = [
     rareSpeciesId: 'rare_sterlet',
     featureRigBonus: 'spinning',
     featurePredatorBoost: 0.2,
+    iceFishing: {
+      enabled: true,
+      iceThicknessCm: 28,
+      description: 'В зимних затишках за перекатом (~28 см льда) активно клюёт окунь, елец и щука на блесну.',
+    },
     palette: {
       skyTop: 0x3f78b2,
       skyHorizon: 0xcce0e8,
@@ -116,6 +126,11 @@ export const WATER_BODIES: WaterBody[] = [
     speciesIds: ['bream', 'zander', 'pike', 'perch', 'roach', 'carp', 'rare_bersh_ghost'],
     rareSpeciesId: 'rare_bersh_ghost',
     featureRigBonus: 'feeder',
+    iceFishing: {
+      enabled: true,
+      iceThicknessCm: 38,
+      description: 'Крепкий лёд над затопленным руслом (~38 см) — царство зимнего судака и леща на вибы и мотыля.',
+    },
     palette: {
       skyTop: 0x366596,
       skyHorizon: 0xc9d7df,
@@ -181,6 +196,12 @@ export const WATER_BODIES: WaterBody[] = [
     rareSpeciesId: 'rare_black_pike',
     featurePredatorBoost: 0.25,
     featureTrophyBoost: 0.25,
+    iceFishing: {
+      enabled: true,
+      iceThicknessCm: 32,
+      alwaysFrozen: true,
+      description: 'Затенённый таёжный залив держит лёд круглый год (~32 см) — трофейный налим, окунь и щука.',
+    },
     palette: {
       skyTop: 0x44595c,
       skyHorizon: 0xb6c1b7,
@@ -213,6 +234,12 @@ export const WATER_BODIES: WaterBody[] = [
     speciesIds: ['trout', 'grayling', 'perch', 'burbot', 'pike', 'rare_onega_salmon'],
     rareSpeciesId: 'rare_onega_salmon',
     featureRigBonus: 'spinning',
+    iceFishing: {
+      enabled: true,
+      iceThicknessCm: 44,
+      alwaysFrozen: true,
+      description: 'Северная бухта у скал скована прозрачным льдом (~44 см) — форель, хариус и налим из лунки.',
+    },
     palette: {
       skyTop: 0x355c82,
       skyHorizon: 0xc2d5e3,
@@ -245,6 +272,12 @@ export const WATER_BODIES: WaterBody[] = [
     speciesIds: ['taimen', 'sturgeon', 'grayling', 'ide', 'burbot', 'rare_nelma'],
     rareSpeciesId: 'rare_nelma',
     featurePredatorBoost: 0.3,
+    iceFishing: {
+      enabled: true,
+      iceThicknessCm: 58,
+      alwaysFrozen: true,
+      description: 'Толстый сибирский лёд (~58 см) требует титанового или мотоледобура! Клёв налима, тайменя и нельмы.',
+    },
     palette: {
       skyTop: 0x2f5373,
       skyHorizon: 0xbacbd6,
@@ -309,6 +342,12 @@ export const WATER_BODIES: WaterBody[] = [
     speciesIds: ['arctic_char', 'taimen', 'trout', 'sturgeon', 'burbot', 'grayling', 'rare_polar_salmon'],
     rareSpeciesId: 'rare_polar_salmon',
     featureTrophyBoost: 0.42,
+    iceFishing: {
+      enabled: true,
+      iceThicknessCm: 82,
+      alwaysFrozen: true,
+      description: 'Арктический панцирь льда (~82 см)! Нужен мотоледобур «Тайга-200» для охоты на гольца и полярную сёмгу.',
+    },
     palette: {
       skyTop: 0x264366,
       skyHorizon: 0xd0e2f0,

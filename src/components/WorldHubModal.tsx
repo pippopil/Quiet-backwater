@@ -8,6 +8,7 @@ import {
   Lock,
   MapPin,
   ShoppingBag,
+  Snowflake,
   Sparkles,
   Store,
   Truck,
@@ -22,11 +23,13 @@ import {
 import {
   BAITS,
   GROUNDBAIT_INGREDIENTS,
+  ICE_GEAR,
   KEEPNETS,
   LANDING_NETS,
   LINES,
   REELS,
   RODS,
+  SPEARFISHING_GEAR,
   SPEARFISHING_GEAR_PRICE,
   SPEARFISHING_UNLOCK_LEVEL,
   VEHICLES,
@@ -35,6 +38,7 @@ import {
 } from '../game/data/catalog';
 import { FISH_BY_ID } from '../game/data/fishCatalog';
 import { WATER_BODIES } from '../game/data/waters';
+import { isIceFishingAvailable } from '../game/iceFishing';
 import {
   RIG_LABELS,
   calculateLevelFromXp,
@@ -74,6 +78,10 @@ interface WorldHubModalProps {
   onBuyLandingNet: (landingNetId: string) => void;
   onEquipLandingNet: (landingNetId: string) => void;
   onBuySpearfishingGear: () => void;
+  onBuySpearfishingGearItem: (itemId: string) => void;
+  onEquipSpearfishingGearItem: (itemId: string) => void;
+  onBuyIceGear: (itemId: string) => void;
+  onEquipIceGear: (itemId: string) => void;
   onBuyIngredient: (ingId: string) => void;
   onBuyVehicle: (vehicleId: VehicleClass) => void;
   onSelectVehicle: (vehicleId: VehicleClass) => void;
@@ -93,7 +101,9 @@ const SHOP_CATEGORIES = [
   { id: 'reels', label: 'Катушки' },
   { id: 'lines', label: 'Лески' },
   { id: 'baits', label: 'Наживки' },
-  { id: 'nets', label: 'Садки и снаряжение' },
+  { id: 'nets', label: 'Садки' },
+  { id: 'ice', label: 'Зимняя ловля' },
+  { id: 'spear', label: 'Подводная охота' },
   { id: 'vehicles', label: 'Техника' },
 ] as const;
 
@@ -121,6 +131,10 @@ export function WorldHubModal({
   onBuyLandingNet,
   onEquipLandingNet,
   onBuySpearfishingGear,
+  onBuySpearfishingGearItem,
+  onEquipSpearfishingGearItem,
+  onBuyIceGear,
+  onEquipIceGear,
   onBuyIngredient,
   onBuyVehicle,
   onSelectVehicle,
@@ -304,9 +318,27 @@ export function WorldHubModal({
                             {water.name}
                           </h4>
                         </div>
-                        {isCurrent && (
-                          <span className="text-xs font-bold text-[#e6be6c] shrink-0">Выбрано</span>
-                        )}
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          {isCurrent && (
+                            <span className="text-xs font-bold text-[#e6be6c]">Выбрано</span>
+                          )}
+                          {water.iceFishing?.enabled && (
+                            <span
+                              data-testid={`water-ice-badge-${water.id}`}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                                isIceFishingAvailable(water, save.weather.season)
+                                  ? 'bg-[#122e3d] border-[#78c9eb]/55 text-[#a8e5ff]'
+                                  : 'bg-[#132026] border-[#6ca6c2]/35 text-[#8cc4de]'
+                              }`}
+                            >
+                              <Snowflake className="w-3 h-3 shrink-0" />
+                              <span>
+                                Подлёдная · {water.iceFishing.iceThicknessCm} см
+                                {water.iceFishing.alwaysFrozen ? ' (круглый год)' : ' (зимой)'}
+                              </span>
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {/* Unique Feature ("Фишка водоёма") */}
@@ -615,6 +647,7 @@ export function WorldHubModal({
                       <div key={bait.id} className="bg-[#121f19] border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
                         <div>
                           <div className="text-[11px] text-[#87d1a5] font-semibold">
+                            {bait.isLiveBait ? 'Живец для жерлиц · ' : ''}
                             {bait.rigTypes.map((r) => RIG_LABELS[r]).join(' / ')} ·{' '}
                             {bait.isLure ? 'Многоразовая' : `Упаковка ${bait.packSize} шт`}
                           </div>
@@ -782,54 +815,282 @@ export function WorldHubModal({
                     </div>
                   </div>
 
-                  {/* Spearfishing Gear Card */}
-                  <div className="space-y-2.5 pt-3 border-t border-white/10">
+                  <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-[#a5b9a8]">
+                    <span>Снаряжение для льда и подводной охоты вынесено в отдельные разделы магазина.</span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShopCat('ice')}
+                        className="px-3 py-1.5 rounded-lg bg-[#14303e] hover:bg-[#1c4254] border border-[#78c9eb]/40 text-[#a8e5ff] font-semibold cursor-pointer"
+                      >
+                        Зимняя ловля
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShopCat('spear')}
+                        className="px-3 py-1.5 rounded-lg bg-[#10262c] hover:bg-[#183840] border border-[#5cc4d8]/40 text-[#8de0ee] font-semibold cursor-pointer"
+                      >
+                        Подводная охота
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {shopCat === 'ice' && (
+                <div className="space-y-4">
+                  <div className="rounded-xl p-3.5 bg-[#0f222c] border border-[#78c9eb]/35 flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h4 className="font-display text-base font-bold text-[#7ad9e8] flex items-center gap-1.5">
-                        <Waves className="w-4 h-4" />
-                        <span>Подводная охота (с {SPEARFISHING_UNLOCK_LEVEL}-го уровня)</span>
+                      <h4 className="font-display text-base font-bold text-[#a8e5ff] flex items-center gap-1.5">
+                        <Snowflake className="w-4 h-4" />
+                        <span>Снаряжение для зимней подлёдной рыбалки</span>
                       </h4>
-                      <p className="text-xs text-[#a5b9a8]">
-                        Позволяет нырять в водоём с ружьём и добывать крупную рыбу под водой. Следите за запасом воздуха!
+                      <p className="text-xs text-[#b5d0dc] mt-0.5">
+                        Ледобур нужен, чтобы сверлить лунку (проверяйте толщину льда на карте водоёмов). Костюм и палатка спасают от холода. Зимние удочки, катушки, лески и приманки также доступны во вкладках сверху.
                       </p>
                     </div>
-                    <div className="rounded-xl p-4 border bg-[#102026] border-[#5cc4d8]/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div>
-                        <div className="text-[11px] text-[#7ad9e8] font-semibold">
-                          Маска · Ласты · Гидрокостюм · Подводное ружьё
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {ICE_GEAR.map((item) => {
+                      const ownedIds = save.ownedIceGearIds ?? [];
+                      const owned = ownedIds.includes(item.id);
+                      const eq = save.equippedIceGear ?? {};
+                      const equipped =
+                        (item.slot === 'auger' && eq.augerId === item.id) ||
+                        (item.slot === 'suit' && eq.suitId === item.id) ||
+                        (item.slot === 'tent' && eq.tentId === item.id) ||
+                        (item.slot === 'tipup' && eq.tipUpId === item.id);
+                      const slotLabel =
+                        item.slot === 'auger'
+                          ? `Ледобур · ${item.statsSummary}`
+                          : item.slot === 'suit'
+                            ? `Зимний костюм · ${item.statsSummary}`
+                            : item.slot === 'tipup'
+                              ? `Жерлицы · ${item.statsSummary}`
+                              : `Палатка · ${item.statsSummary}`;
+
+                      return (
+                        <div
+                          key={item.id}
+                          data-testid={`ice-gear-card-${item.id}`}
+                          className={`rounded-xl p-4 border flex flex-col justify-between gap-3 ${
+                            equipped
+                              ? 'bg-[#132b36] border-[#78c9eb]/75'
+                              : 'bg-[#101c22] border-white/10'
+                          }`}
+                        >
+                          <div>
+                            <div className="text-[11px] text-[#8fd4f2] font-semibold font-mono-num">
+                              {slotLabel}
+                            </div>
+                            <div className="font-display text-lg font-bold text-white mt-0.5">
+                              {item.name}
+                            </div>
+                            <p className="text-xs text-[#adc2cc] mt-1">{item.description}</p>
+                          </div>
+                          <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                            <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
+                              {item.price.toLocaleString('ru-RU')} ₽
+                            </span>
+                            {owned ? (
+                              <button
+                                type="button"
+                                data-testid={`equip-ice-gear-${item.id}`}
+                                onClick={() => onEquipIceGear(item.id)}
+                                className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                                  equipped
+                                    ? 'bg-[#2a6b4e] text-white'
+                                    : 'bg-white/10 hover:bg-white/20 text-white'
+                                }`}
+                              >
+                                {equipped ? 'Экипировано' : 'Надеть / взять'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`buy-ice-gear-${item.id}`}
+                                disabled={save.money < item.price}
+                                onClick={() => onBuyIceGear(item.id)}
+                                className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                              >
+                                Купить
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <div className="font-display text-lg font-bold text-white mt-0.5">
-                          Комплект подводного охотника
-                        </div>
-                        <p className="text-xs text-[#b5ced4] mt-1">
-                          Открывает кнопку «Подводная охота» на любом водоёме.
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-3 shrink-0">
-                        <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
-                          {SPEARFISHING_GEAR_PRICE.toLocaleString('ru-RU')} ₽
-                        </span>
-                        {save.spearfishingGearOwned ? (
-                          <span className="text-xs font-semibold text-[#7fd19f] flex items-center gap-1">
-                            <Check className="w-4 h-4" /> Куплено
-                          </span>
-                        ) : save.level < SPEARFISHING_UNLOCK_LEVEL ? (
-                          <span className="text-xs text-[#d6967a] flex items-center gap-1">
-                            <Lock className="w-3.5 h-3.5" /> Нужен Ур. {SPEARFISHING_UNLOCK_LEVEL}
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            data-testid="buy-spearfishing-gear"
-                            disabled={save.money < SPEARFISHING_GEAR_PRICE}
-                            onClick={onBuySpearfishingGear}
-                            className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                      );
+                    })}
+                  </div>
+
+                  {/* Quick-buy Live Bait («Живец для жерлиц») */}
+                  <div className="pt-2">
+                    <h4 className="font-display text-base font-bold text-[#ffd2a6] mb-2">
+                      Живец для зимних жерлиц
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {BAITS.filter((b) => b.isLiveBait).map((bait) => {
+                        const count = save.baitInventory[bait.id] ?? 0;
+                        return (
+                          <div
+                            key={bait.id}
+                            data-testid={`live-bait-card-${bait.id}`}
+                            className="bg-[#18191e] border border-[#e67e22]/35 rounded-xl p-3.5 flex flex-col justify-between gap-2.5"
                           >
-                            Купить
-                          </button>
-                        )}
-                      </div>
+                            <div>
+                              <div className="text-[11px] text-[#f5b076] font-semibold">
+                                Живец · упаковка {bait.packSize} шт
+                              </div>
+                              <div className="font-display text-base font-bold text-white mt-0.5">
+                                {bait.name}
+                              </div>
+                              {bait.specialization && (
+                                <div className="text-[11px] text-[#dfb96c] mt-0.5">
+                                  Для рыбы: {bait.specialization.targetSummary}
+                                </div>
+                              )}
+                              <p className="text-xs text-[#b7bcc4] mt-1">{bait.description}</p>
+                            </div>
+                            <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                              <div className="text-xs font-mono-num">
+                                <span className="text-sm font-bold text-[#e8bc5c]">
+                                  {bait.price.toLocaleString('ru-RU')} ₽
+                                </span>
+                                <span className="text-[#a4b0b8] ml-2">У вас: {count} шт</span>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid={`buy-live-bait-${bait.id}`}
+                                disabled={save.money < bait.price}
+                                onClick={() => onBuyBait(bait.id)}
+                                className="px-4 py-1.5 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                              >
+                                Купить
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {shopCat === 'spear' && (
+                <div className="space-y-4">
+                  <div className="rounded-xl p-4 border bg-[#102026] border-[#5cc4d8]/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[11px] text-[#7ad9e8] font-semibold flex items-center gap-1.5">
+                        <Waves className="w-3.5 h-3.5" />
+                        <span>Подводная охота · Открывается с {SPEARFISHING_UNLOCK_LEVEL}-го уровня</span>
+                      </div>
+                      <div className="font-display text-lg font-bold text-white mt-0.5">
+                        Стартовый комплект подводного охотника
+                      </div>
+                      <p className="text-xs text-[#b5ced4] mt-1">
+                        Сразу открывает кнопку «Нырок (ПО)» на любом водоёме. Ниже можно докупать улучшенные ружья, маски, гидрокостюмы и фонарь.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
+                        {SPEARFISHING_GEAR_PRICE.toLocaleString('ru-RU')} ₽
+                      </span>
+                      {save.spearfishingGearOwned ? (
+                        <span className="text-xs font-semibold text-[#7fd19f] flex items-center gap-1">
+                          <Check className="w-4 h-4" /> Куплено
+                        </span>
+                      ) : save.level < SPEARFISHING_UNLOCK_LEVEL ? (
+                        <span className="text-xs text-[#d6967a] flex items-center gap-1">
+                          <Lock className="w-3.5 h-3.5" /> Нужен Ур. {SPEARFISHING_UNLOCK_LEVEL}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="buy-spearfishing-gear"
+                          disabled={save.money < SPEARFISHING_GEAR_PRICE}
+                          onClick={onBuySpearfishingGear}
+                          className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                        >
+                          Купить комплект
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {SPEARFISHING_GEAR.map((item) => {
+                      const ownedIds = save.ownedSpearfishingGearIds ?? [];
+                      const owned = ownedIds.includes(item.id);
+                      const eq = save.equippedSpearfishingGear ?? {};
+                      const equipped =
+                        (item.slot === 'gun' && eq.gunId === item.id) ||
+                        (item.slot === 'mask_fins' && eq.maskFinsId === item.id) ||
+                        (item.slot === 'wetsuit' && eq.wetsuitId === item.id) ||
+                        (item.slot === 'flashlight' && eq.flashlightId === item.id);
+                      const slotTitle =
+                        item.slot === 'gun'
+                          ? 'Подводное ружьё'
+                          : item.slot === 'mask_fins'
+                            ? 'Маска и ласты'
+                            : item.slot === 'wetsuit'
+                              ? 'Гидрокостюм'
+                              : 'Подводный фонарь';
+
+                      return (
+                        <div
+                          key={item.id}
+                          data-testid={`spear-gear-card-${item.id}`}
+                          className={`rounded-xl p-4 border flex flex-col justify-between gap-3 ${
+                            equipped
+                              ? 'bg-[#122a30] border-[#5cc4d8]/75'
+                              : 'bg-[#0f1d21] border-white/10'
+                          }`}
+                        >
+                          <div>
+                            <div className="text-[11px] text-[#7ad9e8] font-semibold font-mono-num">
+                              {slotTitle} · {item.statsSummary}
+                            </div>
+                            <div className="font-display text-lg font-bold text-white mt-0.5">
+                              {item.name}
+                            </div>
+                            <p className="text-xs text-[#aec5ca] mt-1">{item.description}</p>
+                          </div>
+                          <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                            <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
+                              {item.price.toLocaleString('ru-RU')} ₽
+                            </span>
+                            {owned ? (
+                              <button
+                                type="button"
+                                data-testid={`equip-spear-gear-${item.id}`}
+                                onClick={() => onEquipSpearfishingGearItem(item.id)}
+                                className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                                  equipped
+                                    ? 'bg-[#2a6b4e] text-white'
+                                    : 'bg-white/10 hover:bg-white/20 text-white'
+                                }`}
+                              >
+                                {equipped ? 'Экипировано' : 'Экипировать'}
+                              </button>
+                            ) : save.level < SPEARFISHING_UNLOCK_LEVEL ? (
+                              <span className="text-xs text-[#d6967a] flex items-center gap-1">
+                                <Lock className="w-3.5 h-3.5" /> Нужен Ур. {SPEARFISHING_UNLOCK_LEVEL}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`buy-spear-gear-${item.id}`}
+                                disabled={save.money < item.price}
+                                onClick={() => onBuySpearfishingGearItem(item.id)}
+                                className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                              >
+                                Купить
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

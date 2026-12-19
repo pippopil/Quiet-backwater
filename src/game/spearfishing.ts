@@ -1,7 +1,7 @@
 import { FISH_BY_ID } from './data/fishCatalog';
-import { SPEARFISHING_UNLOCK_LEVEL } from './data/catalog';
+import { SPEARFISHING_GEAR_BY_ID, SPEARFISHING_UNLOCK_LEVEL } from './data/catalog';
 import { calculateFishMarketPrice, classifyTrophyRank, computeFishLengthCm } from './fishingEngine';
-import type { CaughtFish, FishSpecies, PlayerSaveState, WaterBody } from './types';
+import type { CaughtFish, FishSpecies, PlayerSaveState, SpearfishingGearItem, WaterBody } from './types';
 
 export interface SpearfishingTargetSpec {
   id: string;
@@ -16,6 +16,52 @@ export interface SpearfishingTargetSpec {
   depthM: number;
 }
 
+export interface SpearfishingGearBonuses {
+  gun: SpearfishingGearItem | null;
+  wetsuit: SpearfishingGearItem | null;
+  maskFins: SpearfishingGearItem | null;
+  flashlight: SpearfishingGearItem | null;
+  hasAnyGunOrBundle: boolean;
+  oxygenBonusPct: number;
+  swimSpeedMult: number;
+  visibilityBoost: number;
+  harpoonSpeedMult: number;
+  harpoonHitRadiusBonus: number;
+}
+
+export function getSpearfishingGearBonuses(save: PlayerSaveState): SpearfishingGearBonuses {
+  const eq = save.equippedSpearfishingGear ?? {};
+  const owned = new Set(save.ownedSpearfishingGearIds ?? []);
+
+  const pickOwned = (id: string | undefined): SpearfishingGearItem | null => {
+    if (!id || !owned.has(id)) return null;
+    return SPEARFISHING_GEAR_BY_ID[id] ?? null;
+  };
+
+  const gun = pickOwned(eq.gunId);
+  const wetsuit = pickOwned(eq.wetsuitId);
+  const maskFins = pickOwned(eq.maskFinsId);
+  const flashlight = pickOwned(eq.flashlightId);
+
+  const hasAnyGunOrBundle =
+    Boolean(save.spearfishingGearOwned) ||
+    Boolean(gun) ||
+    (save.ownedSpearfishingGearIds ?? []).some((id) => SPEARFISHING_GEAR_BY_ID[id]?.slot === 'gun');
+
+  return {
+    gun,
+    wetsuit,
+    maskFins,
+    flashlight,
+    hasAnyGunOrBundle,
+    oxygenBonusPct: wetsuit?.oxygenBonusPct ?? 0,
+    swimSpeedMult: 1.0 + (maskFins?.swimSpeedMult ?? 0),
+    visibilityBoost: (maskFins?.visibilityBoost ?? 0) + (flashlight?.visibilityBoost ?? 0),
+    harpoonSpeedMult: gun?.harpoonSpeedMult ?? 1.0,
+    harpoonHitRadiusBonus: gun?.harpoonHitRadius ?? 0,
+  };
+}
+
 export function canAccessSpearfishing(save: PlayerSaveState): {
   allowed: boolean;
   reason?: string;
@@ -26,10 +72,11 @@ export function canAccessSpearfishing(save: PlayerSaveState): {
       reason: `Подводная охота открывается с ${SPEARFISHING_UNLOCK_LEVEL}-го уровня (сейчас ${save.level}).`,
     };
   }
-  if (!save.spearfishingGearOwned) {
+  const bonuses = getSpearfishingGearBonuses(save);
+  if (!bonuses.hasAnyGunOrBundle) {
     return {
       allowed: false,
-      reason: 'Купите комплект для подводной охоты (маска, ласты, ружьё) в магазине базы.',
+      reason: 'Купите комплект или подводное ружьё в Магазине → «Подводная охота».',
     };
   }
   return { allowed: true };
@@ -40,12 +87,14 @@ export function stepOxygenLevel(
   dt: number,
   isSubmerged: boolean,
   swimmingFast: boolean,
+  oxygenBonusPct = 0,
 ): number {
   const clampedDt = Math.min(0.25, Math.max(0.001, dt));
   if (!isSubmerged) {
     return Math.min(100, currentOxygen + clampedDt * 24);
   }
-  const drainRate = swimmingFast ? 5.6 : 3.2;
+  const capacityMult = 1 + Math.max(0, oxygenBonusPct) / 100;
+  const drainRate = (swimmingFast ? 5.6 : 3.2) / capacityMult;
   return Math.max(0, currentOxygen - clampedDt * drainRate);
 }
 

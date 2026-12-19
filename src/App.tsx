@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppUpdateBanner } from './components/AppUpdatePanel';
 import { ArtifactAuctionModal } from './components/ArtifactAuctionModal';
 import { ArtifactModal } from './components/ArtifactModal';
 import { CatchModal } from './components/CatchModal';
@@ -6,21 +7,27 @@ import { DrivingHud } from './components/DrivingHud';
 import { FishDiaryModal } from './components/FishDiaryModal';
 import { FishingHud, type TackleConfirmPayload } from './components/FishingHud';
 import { HomeHud } from './components/HomeHud';
+import { IceDrillModal } from './components/IceDrillModal';
 import { PauseModal } from './components/PauseModal';
 import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 import { SpearfishingHud } from './components/SpearfishingHud';
 import { TitleScreen } from './components/TitleScreen';
 import { WorldHubModal, type HubTab } from './components/WorldHubModal';
+import { writeLocalBackup } from './game/appUpdate';
+import { useAppUpdater } from './game/useAppUpdater';
 import { ARTIFACT_BY_ID } from './game/data/artifacts';
+import { FISH_BY_ID } from './game/data/fishCatalog';
 import {
   BAIT_BY_ID,
   BOAT_RENTAL_COST,
+  ICE_GEAR_BY_ID,
   INGREDIENT_BY_ID,
   KEEPNET_BY_ID,
   LANDING_NET_BY_ID,
   LINE_BY_ID,
   REEL_BY_ID,
   ROD_BY_ID,
+  SPEARFISHING_GEAR_BY_ID,
   SPEARFISHING_GEAR_PRICE,
   VEHICLE_BY_ID,
   WORK_JOBS,
@@ -74,8 +81,23 @@ import {
 import { haptics } from './game/haptics';
 import { soundEngine } from './game/soundEngine';
 import {
+  canDrillIceHole,
+  computeTipUpBiteTimeSec,
+  getIceGearBonuses,
+  getIceJigHint,
+  getIceThicknessCm,
+  getOwnedLiveBaits,
+  getOwnedTipUpCapacity,
+  getTipUpBiteSpeedBonus,
+  isIceFishingAvailable,
+  stepManualDrilling,
+  stepTipUps,
+  stepWarmthLevel,
+} from './game/iceFishing';
+import {
   canAccessSpearfishing,
   createSpearfishingCatch,
+  getSpearfishingGearBonuses,
   stepOxygenLevel,
   type SpearfishingTargetSpec,
 } from './game/spearfishing';
@@ -88,6 +110,7 @@ import {
 } from './game/storage';
 import type {
   ActiveFightState,
+  ActiveTipUp,
   AppShellState,
   CaughtArtifact,
   CaughtFish,
@@ -95,6 +118,7 @@ import type {
   DrivingDestination,
   FishingPhase,
   GraphicsQuality,
+  IceHoleState,
   PlayerSaveState,
   SceneMode,
   Season,
@@ -139,6 +163,21 @@ export default function App() {
   const [spearTargetName, setSpearTargetName] = useState<string | null>(null);
   const [spearMsg, setSpearMsg] = useState<string | null>(null);
   const [spearCaughtCount, setSpearCaughtCount] = useState(0);
+
+  // Live winter ice fishing state
+  const [iceHoleDrilled, setIceHoleDrilled] = useState(false);
+  const [drillingProgress, setDrillingProgress] = useState(0);
+  const [drillModalOpen, setDrillModalOpen] = useState(false);
+  const [drillHolding, setDrillHolding] = useState(false);
+  const [drillDepthCm, setDrillDepthCm] = useState(0);
+  const [iceHoles, setIceHoles] = useState<IceHoleState[]>([]);
+  const [activeTipUps, setActiveTipUps] = useState<ActiveTipUp[]>([]);
+  const [warmthPct, setWarmthPct] = useState(100);
+  const [insideTent, setInsideTent] = useState(false);
+
+  // In-app update manager (preserves all user data & history across updates)
+  const appUpdater = useAppUpdater(save);
+  const [dismissedUpdateBanner, setDismissedUpdateBanner] = useState(false);
 
   // Live fishing state
   const [phase, setPhase] = useState<FishingPhase>('idle');
@@ -225,6 +264,16 @@ export default function App() {
   const spearLastTickMsRef = useRef(0);
   const spearMsgTimerRef = useRef<number | null>(null);
   const spearOxygenRef = useRef(100);
+  const iceHoleDrilledRef = useRef(false);
+  const warmthRef = useRef(100);
+  const insideTentRef = useRef(false);
+  const drillActiveRef = useRef(false);
+  const drillHoldingRef = useRef(false);
+  const drillProgressRef = useRef(0);
+  const drillTargetRef = useRef<{ x: number; z: number } | null>(null);
+  const iceHolesRef = useRef<IceHoleState[]>([]);
+  const activeTipUpsRef = useRef<ActiveTipUp[]>([]);
+  const iceWarnedRef = useRef(false);
 
   // Input flags
   const primaryHeldRef = useRef(false);
@@ -258,6 +307,13 @@ export default function App() {
   spotActivityRef.current = spotActivity;
   waterZoneRef.current = waterZone;
   rodEquippedRef.current = rodEquipped;
+  iceHoleDrilledRef.current = iceHoleDrilled;
+  warmthRef.current = warmthPct;
+  insideTentRef.current = insideTent;
+  drillHoldingRef.current = drillHolding;
+  drillProgressRef.current = drillingProgress;
+  iceHolesRef.current = iceHoles;
+  activeTipUpsRef.current = activeTipUps;
   inBoatRef.current = inBoat;
   boatAnchoredRef.current = boatAnchored;
   spearOxygenRef.current = spearOxygen;
@@ -296,6 +352,25 @@ export default function App() {
     setInBoat(false);
     setBoatAnchored(false);
     worldRef.current?.setBoatState(false, false);
+    setIceHoleDrilled(false);
+    setDrillingProgress(0);
+    setDrillModalOpen(false);
+    setDrillHolding(false);
+    setDrillDepthCm(0);
+    setIceHoles([]);
+    setActiveTipUps([]);
+    iceHolesRef.current = [];
+    activeTipUpsRef.current = [];
+    drillProgressRef.current = 0;
+    drillTargetRef.current = null;
+    worldRef.current?.setAugerDrillingState(false, 0, false);
+    worldRef.current?.syncIceHoles([]);
+    worldRef.current?.syncTipUps([]);
+    setInsideTent(false);
+    setWarmthPct(100);
+    warmthRef.current = 100;
+    drillActiveRef.current = false;
+    iceWarnedRef.current = false;
     setSpotActivity({
       multiplier: 1.0,
       status: 'normal',
@@ -303,6 +378,20 @@ export default function App() {
       nearestSchoolDistM: 12,
     });
   }, [currentWater]);
+
+  // Keep 3D winter ice sheet & underwater spearfishing gear bonuses synced
+  useEffect(() => {
+    const iceActive = isIceFishingAvailable(currentWater, save.weather.season);
+    const iceBonuses = getIceGearBonuses(save);
+    worldRef.current?.setIceFishingMode(iceActive, Boolean(iceBonuses.tent));
+    if (!iceBonuses.tent) {
+      setInsideTent(false);
+    }
+  }, [currentWater, save.weather.season, save.equippedIceGear, save.ownedIceGearIds]);
+
+  useEffect(() => {
+    worldRef.current?.setSpearfishingGearStats(getSpearfishingGearBonuses(save));
+  }, [save.equippedSpearfishingGear, save.ownedSpearfishingGearIds]);
 
   useEffect(() => {
     worldRef.current?.setWeather(save.weather);
@@ -547,7 +636,14 @@ export default function App() {
           spearLastTickMsRef.current = now;
           setSpearDepthM(depthM);
           setSpearTargetName(targetName);
-          const nextO2 = stepOxygenLevel(spearOxygenRef.current, dt, depthM > 0.35, swimmingFast);
+          const spearBonus = getSpearfishingGearBonuses(saveRef.current);
+          const nextO2 = stepOxygenLevel(
+            spearOxygenRef.current,
+            dt,
+            depthM > 0.35,
+            swimmingFast,
+            spearBonus.oxygenBonusPct,
+          );
           spearOxygenRef.current = nextO2;
           setSpearOxygen(nextO2);
           if (nextO2 <= 0 && sceneModeRef.current === 'spearfishing') {
@@ -611,6 +707,12 @@ export default function App() {
     world.setVehicleDamage(
       initial.vehicleDamage?.[initial.selectedVehicleId] ?? createHealthyVehicleDamage(),
     );
+    const initWater = WATER_BY_ID[initial.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
+    world.setIceFishingMode(
+      isIceFishingAvailable(initWater, initial.weather.season),
+      Boolean(getIceGearBonuses(initial).tent),
+    );
+    world.setSpearfishingGearStats(getSpearfishingGearBonuses(initial));
     worldRef.current = world;
 
     return () => {
@@ -694,6 +796,18 @@ export default function App() {
 
     if (!bait.isLure && (st.baitInventory[bait.id] ?? 0) <= 0) {
       showToast('Закончилась наживка! Смените её или купите в магазине.');
+      setPhase('idle');
+      return;
+    }
+
+    const iceActiveNow = isIceFishingAvailable(water, st.weather.season);
+    if (iceActiveNow && !iceHoleDrilledRef.current) {
+      showToast('Водоём подо льдом! Сначала пробурите лунку ледобуром.', 2400);
+      setPhase('idle');
+      return;
+    }
+    if (rod.rigType === 'ice' && !iceActiveNow) {
+      showToast('Зимняя удочка работает только на замёрзшем водоёме (выберите зимнюю локацию или сезон «Зима»).', 2800);
       setPhase('idle');
       return;
     }
@@ -859,6 +973,17 @@ export default function App() {
       if (!rodEquippedRef.current) {
         setRodEquipped(true);
         worldRef.current?.setRodEquipped(true);
+      }
+      const curWaterNow = WATER_BY_ID[saveRef.current.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
+      const curRodNow = ROD_BY_ID[saveRef.current.equipped.rodId];
+      const iceActiveNow = isIceFishingAvailable(curWaterNow, saveRef.current.weather.season);
+      if (iceActiveNow && curRodNow?.rigType === 'ice') {
+        if (!iceHoleDrilledRef.current) {
+          handleDrillIceHole();
+          return;
+        }
+        releaseCast();
+        return;
       }
       setCastPower(0.25);
       setPhase('charging');
@@ -1067,6 +1192,108 @@ export default function App() {
         pendingArtifactRef.current
       ) {
         return;
+      }
+
+      // Step real-time manual ice-hole drilling (only advances while user holds or cranks!)
+      const curLoopWater = WATER_BY_ID[saveRef.current.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
+      const curLoopIce = isIceFishingAvailable(curLoopWater, saveRef.current.weather.season);
+      if (curLoopIce) {
+        if (drillActiveRef.current && drillHoldingRef.current) {
+          const stepRes = stepManualDrilling(
+            drillProgressRef.current,
+            dt,
+            saveRef.current,
+            curLoopWater,
+            saveRef.current.weather.season,
+            true,
+            0,
+          );
+          drillProgressRef.current = stepRes.nextProgress;
+          setDrillingProgress(stepRes.nextProgress);
+          setDrillDepthCm(stepRes.depthCm);
+          const tgt = drillTargetRef.current;
+          worldRef.current?.setAugerDrillingState(
+            true,
+            stepRes.nextProgress,
+            true,
+            tgt?.x,
+            tgt?.z,
+          );
+          soundEngine.playIceDrillCrunch(0.75);
+          if (stepRes.completed) {
+            drillActiveRef.current = false;
+            drillHoldingRef.current = false;
+            setDrillHolding(false);
+            setDrillModalOpen(false);
+            worldRef.current?.setAugerDrillingState(false, 1, false);
+            const holePos = worldRef.current?.drillIceHoleAtPlayer(tgt?.x, tgt?.z) ?? tgt ?? { x: 0, z: -14 };
+            const newHole: IceHoleState = {
+              id: `hole_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+              x: holePos.x,
+              z: holePos.z,
+              depthCm: stepRes.thicknessCm,
+              maxDepthCm: stepRes.thicknessCm,
+              completed: true,
+            };
+            const nextHoles = [...iceHolesRef.current, newHole];
+            iceHolesRef.current = nextHoles;
+            setIceHoles(nextHoles);
+            setIceHoleDrilled(true);
+            iceHoleDrilledRef.current = true;
+            worldRef.current?.syncIceHoles(nextHoles);
+            drillTargetRef.current = null;
+            drillProgressRef.current = 0;
+            setDrillingProgress(0);
+            setDrillDepthCm(0);
+            soundEngine.playSplash(0);
+            haptics.pulseHookSet();
+            showToast(
+              `Лунка №${nextHoles.length} пробурена (${stepRes.thicknessCm} см)! Ловите или ставьте жерлицу.`,
+              2600,
+            );
+          }
+        } else if (drillActiveRef.current && !drillHoldingRef.current) {
+          worldRef.current?.setAugerDrillingState(
+            true,
+            drillProgressRef.current,
+            false,
+            drillTargetRef.current?.x,
+            drillTargetRef.current?.z,
+          );
+        }
+
+        // Step armed winter tip-ups («жерлицы») waiting for predator strikes
+        if (activeTipUpsRef.current.length > 0) {
+          const tuStep = stepTipUps(activeTipUpsRef.current, dt, curLoopWater);
+          if (tuStep.triggeredIds.length > 0) {
+            activeTipUpsRef.current = tuStep.nextTipUps;
+            setActiveTipUps(tuStep.nextTipUps);
+            worldRef.current?.syncTipUps(tuStep.nextTipUps);
+            soundEngine.playFlagSnap(0);
+            haptics.pulseBite();
+            showToast('ФЛАЖОК СРАБОТАЛ! Скорее проверяйте жерлицу!', 3800);
+          } else {
+            activeTipUpsRef.current = tuStep.nextTipUps;
+          }
+        }
+
+        const nextWarmth = stepWarmthLevel(
+          warmthRef.current,
+          dt,
+          saveRef.current,
+          true,
+          insideTentRef.current,
+        );
+        warmthRef.current = nextWarmth;
+        if (Math.abs(nextWarmth - warmthPct) >= 0.4 || nextWarmth <= 0 || nextWarmth >= 100) {
+          setWarmthPct(nextWarmth);
+        }
+        if (nextWarmth < 25 && !iceWarnedRef.current) {
+          iceWarnedRef.current = true;
+          showToast('Холодно! Наденьте зимний костюм или зайдите в палатку.', 2800);
+        } else if (nextWarmth > 45) {
+          iceWarnedRef.current = false;
+        }
       }
 
       // Advance migrating fish schools, emit ambient surface rings & predator hunting splashes
@@ -1913,6 +2140,292 @@ export default function App() {
     showToast('Комплект для подводной охоты куплен! Нажмите «Нырок (ПО)» у воды.', 3000);
   };
 
+  const handleBuySpearfishingGearItem = (itemId: string) => {
+    const item = SPEARFISHING_GEAR_BY_ID[itemId];
+    if (!item) return;
+    const owned = save.ownedSpearfishingGearIds ?? [];
+    if (owned.includes(itemId) || save.money < item.price) return;
+    soundEngine.playCoin();
+    setSave((prev) => {
+      const nextOwned = [...(prev.ownedSpearfishingGearIds ?? []), itemId];
+      const prevEq = prev.equippedSpearfishingGear ?? {};
+      const nextEq = { ...prevEq };
+      if (item.slot === 'gun') nextEq.gunId = itemId;
+      if (item.slot === 'mask_fins') nextEq.maskFinsId = itemId;
+      if (item.slot === 'wetsuit') nextEq.wetsuitId = itemId;
+      if (item.slot === 'flashlight') nextEq.flashlightId = itemId;
+      return {
+        ...prev,
+        money: prev.money - item.price,
+        ownedSpearfishingGearIds: nextOwned,
+        equippedSpearfishingGear: nextEq,
+        spearfishingGearOwned: item.slot === 'gun' ? true : prev.spearfishingGearOwned,
+      };
+    });
+    showToast(`Куплено и экипировано: ${item.name}.`, 2400);
+  };
+
+  const handleEquipSpearfishingGearItem = (itemId: string) => {
+    const item = SPEARFISHING_GEAR_BY_ID[itemId];
+    if (!item || !(save.ownedSpearfishingGearIds ?? []).includes(itemId)) return;
+    setSave((prev) => {
+      const nextEq = { ...(prev.equippedSpearfishingGear ?? {}) };
+      if (item.slot === 'gun') nextEq.gunId = itemId;
+      if (item.slot === 'mask_fins') nextEq.maskFinsId = itemId;
+      if (item.slot === 'wetsuit') nextEq.wetsuitId = itemId;
+      if (item.slot === 'flashlight') nextEq.flashlightId = itemId;
+      return { ...prev, equippedSpearfishingGear: nextEq };
+    });
+    showToast(`Экипировано: ${item.name}.`, 1600);
+  };
+
+  const handleBuyIceGear = (itemId: string) => {
+    const item = ICE_GEAR_BY_ID[itemId];
+    if (!item) return;
+    const owned = save.ownedIceGearIds ?? [];
+    if (owned.includes(itemId) || save.money < item.price) return;
+    soundEngine.playCoin();
+    setSave((prev) => {
+      const nextOwned = [...(prev.ownedIceGearIds ?? []), itemId];
+      const nextEq = { ...(prev.equippedIceGear ?? {}) };
+      if (item.slot === 'auger') nextEq.augerId = itemId;
+      if (item.slot === 'suit') nextEq.suitId = itemId;
+      if (item.slot === 'tent') nextEq.tentId = itemId;
+      return {
+        ...prev,
+        money: prev.money - item.price,
+        ownedIceGearIds: nextOwned,
+        equippedIceGear: nextEq,
+      };
+    });
+    showToast(`Куплено и взято с собой: ${item.name}.`, 2400);
+  };
+
+  const handleEquipIceGear = (itemId: string) => {
+    const item = ICE_GEAR_BY_ID[itemId];
+    if (!item || !(save.ownedIceGearIds ?? []).includes(itemId)) return;
+    setSave((prev) => {
+      const nextEq = { ...(prev.equippedIceGear ?? {}) };
+      if (item.slot === 'auger') nextEq.augerId = itemId;
+      if (item.slot === 'suit') nextEq.suitId = itemId;
+      if (item.slot === 'tent') nextEq.tentId = itemId;
+      if (item.slot === 'tipup') nextEq.tipUpId = itemId;
+      return { ...prev, equippedIceGear: nextEq };
+    });
+    showToast(`Выбрано: ${item.name}.`, 1600);
+  };
+
+  const handleRestoreSave = useCallback(
+    (restored: PlayerSaveState) => {
+      saveGameState(restored);
+      writeLocalBackup(restored);
+      setSave(restored);
+      setExistingSaveFlag(true);
+      showToast('Данные и история прохождения успешно восстановлены!', 3200);
+    },
+    [showToast],
+  );
+
+  const handleDrillIceHole = () => {
+    const curW = WATER_BY_ID[saveRef.current.currentWaterId] ?? currentWater;
+    const curSeason = saveRef.current.weather.season;
+    const check = canDrillIceHole(saveRef.current, curW, curSeason);
+    if (!check.allowed) {
+      showToast(check.reason ?? 'Нужен ледобур подходящего размера (Магазин → Зимняя ловля).', 3000);
+      return;
+    }
+    if (!drillTargetRef.current) {
+      drillTargetRef.current = worldRef.current?.getNewIceHoleTarget() ?? { x: 0, z: -14 };
+    }
+    drillActiveRef.current = true;
+    setDrillModalOpen(true);
+    setInsideTent(false);
+    worldRef.current?.setIceTentVisible(false);
+    worldRef.current?.setAugerDrillingState(
+      true,
+      drillProgressRef.current,
+      false,
+      drillTargetRef.current.x,
+      drillTargetRef.current.z,
+    );
+  };
+
+  const handleDrillCrankDelta = useCallback(
+    (absRadians: number) => {
+      if (!drillActiveRef.current) return;
+      const curW = WATER_BY_ID[saveRef.current.currentWaterId] ?? currentWater;
+      const curSeason = saveRef.current.weather.season;
+      const stepRes = stepManualDrilling(
+        drillProgressRef.current,
+        0,
+        saveRef.current,
+        curW,
+        curSeason,
+        false,
+        absRadians,
+      );
+      if (stepRes.delta <= 0) return;
+      drillProgressRef.current = stepRes.nextProgress;
+      setDrillingProgress(stepRes.nextProgress);
+      setDrillDepthCm(stepRes.depthCm);
+      const tgt = drillTargetRef.current;
+      worldRef.current?.setAugerDrillingState(
+        true,
+        stepRes.nextProgress,
+        true,
+        tgt?.x,
+        tgt?.z,
+      );
+      soundEngine.playIceDrillCrunch(0.85);
+      if (stepRes.completed) {
+        drillActiveRef.current = false;
+        drillHoldingRef.current = false;
+        setDrillHolding(false);
+        setDrillModalOpen(false);
+        worldRef.current?.setAugerDrillingState(false, 1, false);
+        const holePos = worldRef.current?.drillIceHoleAtPlayer(tgt?.x, tgt?.z) ?? tgt ?? { x: 0, z: -14 };
+        const newHole: IceHoleState = {
+          id: `hole_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+          x: holePos.x,
+          z: holePos.z,
+          depthCm: stepRes.thicknessCm,
+          maxDepthCm: stepRes.thicknessCm,
+          completed: true,
+        };
+        const nextHoles = [...iceHolesRef.current, newHole];
+        iceHolesRef.current = nextHoles;
+        setIceHoles(nextHoles);
+        setIceHoleDrilled(true);
+        iceHoleDrilledRef.current = true;
+        worldRef.current?.syncIceHoles(nextHoles);
+        drillTargetRef.current = null;
+        drillProgressRef.current = 0;
+        setDrillingProgress(0);
+        setDrillDepthCm(0);
+        soundEngine.playSplash(0);
+        haptics.pulseHookSet();
+        showToast(
+          `Лунка №${nextHoles.length} пробурена (${stepRes.thicknessCm} см)! Ловите или ставьте жерлицу.`,
+          2600,
+        );
+      }
+    },
+    [currentWater, showToast],
+  );
+
+  const handleCloseDrillModal = useCallback(() => {
+    drillHoldingRef.current = false;
+    setDrillHolding(false);
+    setDrillModalOpen(false);
+    drillActiveRef.current = false;
+    worldRef.current?.setAugerDrillingState(false, drillProgressRef.current, false);
+  }, []);
+
+  const handlePlaceTipUp = useCallback(
+    (liveBaitId: string) => {
+      const cap = getOwnedTipUpCapacity(saveRef.current);
+      if (cap <= 0) {
+        showToast('Купите набор жерлиц в Магазине → «Зимняя ловля».', 2600);
+        return;
+      }
+      if (activeTipUpsRef.current.length >= cap) {
+        showToast(`Все ${cap} жерлицы уже выставлены на льду!`, 2400);
+        return;
+      }
+      const baitCount = saveRef.current.baitInventory[liveBaitId] ?? 0;
+      if (baitCount <= 0) {
+        showToast('Закончился живец — купите в Магазине → «Зимняя ловля».', 2600);
+        return;
+      }
+      if (iceHolesRef.current.length === 0) {
+        showToast('Сначала пробурите лунку ледобуром!', 2400);
+        return;
+      }
+
+      const usedHoleIds = new Set(activeTipUpsRef.current.map((t) => t.holeId));
+      // Pick first unoccupied drilled hole (preferring extra holes so the main fishing hole stays open if available)
+      const openHoles = iceHolesRef.current.filter((h) => !usedHoleIds.has(h.id));
+      const targetHole = openHoles.length > 1 ? openHoles[openHoles.length - 1] : openHoles[0];
+      if (!targetHole) {
+        showToast('Все лунки заняты жерлицами — пробурите ещё одну лунку!', 2800);
+        return;
+      }
+
+      const speedBonus = getTipUpBiteSpeedBonus(saveRef.current);
+      const newTipUp: ActiveTipUp = {
+        id: `tu_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+        holeId: targetHole.id,
+        x: targetHole.x,
+        z: targetHole.z,
+        liveBaitId,
+        status: 'armed',
+        biteTimerSec: computeTipUpBiteTimeSec(liveBaitId, speedBonus),
+      };
+
+      setSave((prev) => ({
+        ...prev,
+        baitInventory: {
+          ...prev.baitInventory,
+          [liveBaitId]: Math.max(0, (prev.baitInventory[liveBaitId] ?? 0) - 1),
+        },
+      }));
+      const nextTipUps = [...activeTipUpsRef.current, newTipUp];
+      activeTipUpsRef.current = nextTipUps;
+      setActiveTipUps(nextTipUps);
+      worldRef.current?.syncTipUps(nextTipUps);
+      soundEngine.playPlop(0);
+      const baitName = BAIT_BY_ID[liveBaitId]?.name ?? 'живец';
+      showToast(
+        `Жерлица установлена (${baitName}). Ждите срабатывания красного флажка!`,
+        2600,
+      );
+    },
+    [showToast],
+  );
+
+  const handleCheckFlaggedTipUp = useCallback(() => {
+    const flagged = activeTipUpsRef.current.find((t) => t.status === 'flag_up');
+    if (!flagged) return;
+
+    const remaining = activeTipUpsRef.current.filter((t) => t.id !== flagged.id);
+    activeTipUpsRef.current = remaining;
+    setActiveTipUps(remaining);
+    worldRef.current?.syncTipUps(remaining);
+
+    const species = FISH_BY_ID[flagged.hookedSpeciesId ?? 'pike'] ?? FISH_BY_ID.pike;
+    const weightKg = flagged.hookedWeightKg ?? species.avgWeightKg;
+    const lengthCm = flagged.hookedLengthCm ?? Math.round(species.lengthCoeff * Math.pow(weightKg, species.lengthExp));
+    const trophyRank = flagged.hookedTrophyRank ?? 'common';
+
+    soundEngine.playSplash(0);
+    haptics.pulseHookSet();
+    const newFight = createActiveFight(species, weightKg, lengthCm, trophyRank, 8.5);
+    setFight(newFight);
+    setPhase('fighting');
+    showToast(`Жерлица сработала! На крючке ${species.name} (${weightKg} кг) — тяните!`, 3200);
+  }, [showToast]);
+
+  const handleToggleIceTent = () => {
+    if (!iceHoleDrilledRef.current) {
+      showToast('Сначала пробурите лунку, чтобы поставить над ней палатку.', 2000);
+      return;
+    }
+    setInsideTent((prev) => {
+      const next = !prev;
+      worldRef.current?.setIceTentVisible(next);
+      showToast(next ? 'Палатка установлена — вы в тепле!' : 'Палатка убрана.', 1800);
+      return next;
+    });
+  };
+
+  const handleIceJig = () => {
+    if (phaseRef.current !== 'waiting') return;
+    biteCountdownRef.current = Math.max(0.35, biteCountdownRef.current - 1.45);
+    worldRef.current?.triggerStrikeImpulse(true);
+    haptics.pulseSpinningTug();
+    showToast(getIceJigHint(saveRef.current.equipped.baitId), 1500);
+  };
+
   const handleStartArtifactAuction = (artifact: CaughtArtifact) => {
     setHubTab(null);
     setAuctionArtifact(artifact);
@@ -2118,6 +2631,23 @@ export default function App() {
           boatRented={boatRented}
           inBoat={inBoat}
           boatAnchored={boatAnchored}
+          iceAvailable={isIceFishingAvailable(currentWater, save.weather.season)}
+          iceThicknessCm={getIceThicknessCm(currentWater, save.weather.season)}
+          iceHoleDrilled={iceHoleDrilled}
+          drillingProgress={drillingProgress}
+          warmthPct={warmthPct}
+          hasIceTent={Boolean(getIceGearBonuses(save).tent)}
+          insideTent={insideTent}
+          hasAuger={getIceGearBonuses(save).maxIceThicknessCm > 0}
+          iceHoleCount={iceHoles.length}
+          tipUpCount={activeTipUps.length}
+          tipUpCapacity={getOwnedTipUpCapacity(save)}
+          flaggedTipUpCount={activeTipUps.filter((t) => t.status === 'flag_up').length}
+          liveBaits={getOwnedLiveBaits(save).map((entry) => ({
+            id: entry.item.id,
+            name: entry.item.name,
+            count: entry.count,
+          }))}
           onToggleCamera={handleToggleCamera}
           onToggleRodEquipped={handleToggleRodEquipped}
           onOpenPhotoMode={() => setPhotoMode(true)}
@@ -2128,6 +2658,11 @@ export default function App() {
           onToggleBoatAnchor={handleToggleBoatAnchor}
           onExitBoat={handleExitBoat}
           onEnterSpearfishing={handleEnterSpearfishing}
+          onDrillIceHole={handleDrillIceHole}
+          onToggleIceTent={handleToggleIceTent}
+          onIceJig={handleIceJig}
+          onPlaceTipUp={handlePlaceTipUp}
+          onCheckFlaggedTipUp={handleCheckFlaggedTipUp}
           onGoHome={handleGoHome}
           onMoveInput={(x, y) => worldRef.current?.setInputState({ moveX: x, moveY: y })}
           onLookInput={(lookX, lookY) => worldRef.current?.setInputState({ lookX, lookY })}
@@ -2256,6 +2791,10 @@ export default function App() {
           onBuyLandingNet={handleBuyLandingNet}
           onEquipLandingNet={handleEquipLandingNet}
           onBuySpearfishingGear={handleBuySpearfishingGear}
+          onBuySpearfishingGearItem={handleBuySpearfishingGearItem}
+          onEquipSpearfishingGearItem={handleEquipSpearfishingGearItem}
+          onBuyIceGear={handleBuyIceGear}
+          onEquipIceGear={handleEquipIceGear}
           onBuyIngredient={handleBuyIngredient}
           onBuyVehicle={handleBuyVehicle}
           onSelectVehicle={(vehicleId) => setSave((prev) => ({ ...prev, selectedVehicleId: vehicleId }))}
@@ -2296,8 +2835,37 @@ export default function App() {
             setShellState('title');
           }}
           onResetSave={handleResetSave}
+          save={save}
+          updateStatus={appUpdater.status}
+          updateNeedRefresh={appUpdater.needRefresh}
+          updateLastCheckLabel={appUpdater.lastCheckLabel}
+          onCheckUpdates={appUpdater.checkForUpdates}
+          onApplyUpdate={appUpdater.applyUpdatePreservingData}
+          onRestoreSave={handleRestoreSave}
         />
       )}
+
+      {/* Real-time Interactive Ice-Hole Drilling Panel (hold button / Space OR crank wheel) */}
+      {shellState === 'playing' && sceneMode === 'fishing' && !hubTab && !diaryOpen && !photoMode && (
+        <IceDrillModal
+          visible={drillModalOpen}
+          augerName={getIceGearBonuses(save).auger?.name ?? 'Ледобур'}
+          progress={drillingProgress}
+          depthCm={drillDepthCm}
+          thicknessCm={getIceThicknessCm(currentWater, save.weather.season)}
+          isHolding={drillHolding}
+          onHoldChange={setDrillHolding}
+          onCrankDelta={handleDrillCrankDelta}
+          onClose={handleCloseDrillModal}
+        />
+      )}
+
+      {/* Floating In-App Update Ready Banner */}
+      <AppUpdateBanner
+        visible={appUpdater.needRefresh && !dismissedUpdateBanner}
+        onApply={() => void appUpdater.applyUpdatePreservingData()}
+        onDismiss={() => setDismissedUpdateBanner(true)}
+      />
     </div>
   );
 }

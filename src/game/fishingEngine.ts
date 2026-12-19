@@ -66,6 +66,7 @@ export const RIG_LABELS = {
   float: 'Поплавок',
   feeder: 'Фидер / Донка',
   spinning: 'Спиннинг',
+  ice: 'Зимняя удочка',
 } as const;
 
 export const VEHICLE_RANK: Record<VehicleClass, number> = {
@@ -363,6 +364,10 @@ export function calculateBiteScore(
     score *= 0.78;
   } else if (rod.rigType === 'spinning' && species.predator) {
     score *= 1.12;
+  } else if (rod.rigType === 'ice') {
+    if (species.feedingLayer === 'bottom' || species.feedingLayer === 'mid') score *= 1.16;
+    if (bait.isLure && species.predator) score *= 1.15;
+    else if (!bait.isLure && !species.predator) score *= 1.12;
   }
   if (rod.rigType === 'spinning') {
     if (spinningStyle === 'jig') {

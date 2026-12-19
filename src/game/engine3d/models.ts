@@ -815,10 +815,16 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
 
   const setRigVisual = (rigType: RigType) => {
     blankMat.color.setHex(
-      rigType === 'spinning' ? 0x1f3640 : rigType === 'feeder' ? 0x2c241d : 0x334029,
+      rigType === 'spinning'
+        ? 0x1f3640
+        : rigType === 'feeder'
+          ? 0x2c241d
+          : rigType === 'ice'
+            ? 0x3b6e8c
+            : 0x334029,
     );
     bobberMesh.visible = rigType === 'float';
-    lureMesh.visible = rigType === 'spinning';
+    lureMesh.visible = rigType === 'spinning' || rigType === 'ice';
     feederMesh.visible = rigType === 'feeder';
   };
 

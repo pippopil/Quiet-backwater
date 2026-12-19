@@ -1,7 +1,8 @@
 import { generateWeather } from './fishingEngine';
+import { readLocalBackup, SAVE_KEY, SAVE_SCHEMA_VERSION, writeLocalBackup } from './appUpdate';
 import type { GraphicsQuality, PlayerSaveState } from './types';
 
-const SAVE_KEY = 'tikhaya_zavod_3d_save_v1';
+let lastBackupWriteMs = 0;
 
 export function detectDefaultGraphicsQuality(): GraphicsQuality {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'balanced';
@@ -82,8 +83,96 @@ export function createInitialSaveState(): PlayerSaveState {
     soundMuted: false,
     graphicsQuality: detectDefaultGraphicsQuality(),
     spearfishingGearOwned: false,
+    ownedSpearfishingGearIds: [],
+    equippedSpearfishingGear: {},
+    ownedIceGearIds: [],
+    equippedIceGear: {},
     rentedBoatWaterIds: [],
     boatRentalExpiresDay: {},
+    updateSchemaVersion: SAVE_SCHEMA_VERSION,
+  };
+}
+
+export function normalizeSaveState(parsed: Partial<PlayerSaveState>): PlayerSaveState {
+  const initial = createInitialSaveState();
+  return {
+    ...initial,
+    ...parsed,
+    hardcoreMode: Boolean(parsed.hardcoreMode),
+    touchSensitivity:
+      typeof parsed.touchSensitivity === 'number' && Number.isFinite(parsed.touchSensitivity)
+        ? Math.min(1.6, Math.max(0.25, parsed.touchSensitivity))
+        : initial.touchSensitivity,
+    soundMuted: Boolean(parsed.soundMuted),
+    graphicsQuality:
+      parsed.graphicsQuality === 'eco' ||
+      parsed.graphicsQuality === 'balanced' ||
+      parsed.graphicsQuality === 'high'
+        ? parsed.graphicsQuality
+        : initial.graphicsQuality,
+    spearfishingGearOwned: Boolean(parsed.spearfishingGearOwned),
+    ownedSpearfishingGearIds: Array.isArray(parsed.ownedSpearfishingGearIds)
+      ? parsed.ownedSpearfishingGearIds
+      : [],
+    equippedSpearfishingGear:
+      parsed.equippedSpearfishingGear && typeof parsed.equippedSpearfishingGear === 'object'
+        ? parsed.equippedSpearfishingGear
+        : {},
+    ownedIceGearIds: Array.isArray(parsed.ownedIceGearIds) ? parsed.ownedIceGearIds : [],
+    equippedIceGear:
+      parsed.equippedIceGear && typeof parsed.equippedIceGear === 'object'
+        ? parsed.equippedIceGear
+        : {},
+    rentedBoatWaterIds: Array.isArray(parsed.rentedBoatWaterIds) ? parsed.rentedBoatWaterIds : [],
+    boatRentalExpiresDay:
+      parsed.boatRentalExpiresDay && typeof parsed.boatRentalExpiresDay === 'object'
+        ? parsed.boatRentalExpiresDay
+        : {},
+    baitInventory: { ...initial.baitInventory, ...(parsed.baitInventory ?? {}) },
+    ingredientInventory: { ...initial.ingredientInventory, ...(parsed.ingredientInventory ?? {}) },
+    equipped: { ...initial.equipped, ...(parsed.equipped ?? {}) },
+    weather: { ...initial.weather, ...(parsed.weather ?? {}) },
+    diary: parsed.diary ?? {},
+    keepnet: Array.isArray(parsed.keepnet) ? parsed.keepnet : [],
+    artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : [],
+    foundArtifactIds: Array.isArray(parsed.foundArtifactIds) ? parsed.foundArtifactIds : [],
+    groundbaitBatches:
+      Array.isArray(parsed.groundbaitBatches) &&
+      (parsed.groundbaitBatches.length > 0 ||
+        (parsed.totalFishCaught ?? 0) > 0 ||
+        Boolean(parsed.activeGroundbait))
+        ? parsed.groundbaitBatches
+        : initial.groundbaitBatches,
+    unlockedWaterIds:
+      Array.isArray(parsed.unlockedWaterIds) && parsed.unlockedWaterIds.length > 0
+        ? parsed.unlockedWaterIds
+        : initial.unlockedWaterIds,
+    ownedRodIds:
+      Array.isArray(parsed.ownedRodIds) && parsed.ownedRodIds.length > 0
+        ? parsed.ownedRodIds
+        : initial.ownedRodIds,
+    ownedReelIds:
+      Array.isArray(parsed.ownedReelIds) && parsed.ownedReelIds.length > 0
+        ? parsed.ownedReelIds
+        : initial.ownedReelIds,
+    ownedLineIds:
+      Array.isArray(parsed.ownedLineIds) && parsed.ownedLineIds.length > 0
+        ? parsed.ownedLineIds
+        : initial.ownedLineIds,
+    ownedKeepnetIds:
+      Array.isArray(parsed.ownedKeepnetIds) && parsed.ownedKeepnetIds.length > 0
+        ? parsed.ownedKeepnetIds
+        : initial.ownedKeepnetIds,
+    ownedLandingNetIds:
+      Array.isArray(parsed.ownedLandingNetIds) && parsed.ownedLandingNetIds.length > 0
+        ? parsed.ownedLandingNetIds
+        : initial.ownedLandingNetIds,
+    ownedVehicleIds:
+      Array.isArray(parsed.ownedVehicleIds) && parsed.ownedVehicleIds.length > 0
+        ? parsed.ownedVehicleIds
+        : initial.ownedVehicleIds,
+    vehicleDamage: parsed.vehicleDamage && typeof parsed.vehicleDamage === 'object' ? parsed.vehicleDamage : {},
+    updateSchemaVersion: SAVE_SCHEMA_VERSION,
   };
 }
 
@@ -92,75 +181,24 @@ export function loadSaveState(): PlayerSaveState {
   if (typeof window === 'undefined') return initial;
   try {
     const raw = window.localStorage.getItem(SAVE_KEY);
-    if (!raw) return initial;
+    if (!raw) {
+      const backup = readLocalBackup();
+      if (backup?.save) {
+        const recovered = normalizeSaveState(backup.save);
+        saveGameState(recovered);
+        return recovered;
+      }
+      return initial;
+    }
     const parsed = JSON.parse(raw) as Partial<PlayerSaveState>;
-    return {
-      ...initial,
-      ...parsed,
-      hardcoreMode: Boolean(parsed.hardcoreMode),
-      touchSensitivity:
-        typeof parsed.touchSensitivity === 'number' && Number.isFinite(parsed.touchSensitivity)
-          ? Math.min(1.6, Math.max(0.25, parsed.touchSensitivity))
-          : initial.touchSensitivity,
-      soundMuted: Boolean(parsed.soundMuted),
-      graphicsQuality:
-        parsed.graphicsQuality === 'eco' ||
-        parsed.graphicsQuality === 'balanced' ||
-        parsed.graphicsQuality === 'high'
-          ? parsed.graphicsQuality
-          : initial.graphicsQuality,
-      spearfishingGearOwned: Boolean(parsed.spearfishingGearOwned),
-      rentedBoatWaterIds: Array.isArray(parsed.rentedBoatWaterIds) ? parsed.rentedBoatWaterIds : [],
-      boatRentalExpiresDay:
-        parsed.boatRentalExpiresDay && typeof parsed.boatRentalExpiresDay === 'object'
-          ? parsed.boatRentalExpiresDay
-          : {},
-      baitInventory: { ...initial.baitInventory, ...(parsed.baitInventory ?? {}) },
-      ingredientInventory: { ...initial.ingredientInventory, ...(parsed.ingredientInventory ?? {}) },
-      equipped: { ...initial.equipped, ...(parsed.equipped ?? {}) },
-      weather: { ...initial.weather, ...(parsed.weather ?? {}) },
-      diary: parsed.diary ?? {},
-      keepnet: Array.isArray(parsed.keepnet) ? parsed.keepnet : [],
-      artifacts: Array.isArray(parsed.artifacts) ? parsed.artifacts : [],
-      foundArtifactIds: Array.isArray(parsed.foundArtifactIds) ? parsed.foundArtifactIds : [],
-      groundbaitBatches:
-        Array.isArray(parsed.groundbaitBatches) &&
-        (parsed.groundbaitBatches.length > 0 ||
-          (parsed.totalFishCaught ?? 0) > 0 ||
-          Boolean(parsed.activeGroundbait))
-          ? parsed.groundbaitBatches
-          : initial.groundbaitBatches,
-      unlockedWaterIds:
-        Array.isArray(parsed.unlockedWaterIds) && parsed.unlockedWaterIds.length > 0
-          ? parsed.unlockedWaterIds
-          : initial.unlockedWaterIds,
-      ownedRodIds:
-        Array.isArray(parsed.ownedRodIds) && parsed.ownedRodIds.length > 0
-          ? parsed.ownedRodIds
-          : initial.ownedRodIds,
-      ownedReelIds:
-        Array.isArray(parsed.ownedReelIds) && parsed.ownedReelIds.length > 0
-          ? parsed.ownedReelIds
-          : initial.ownedReelIds,
-      ownedLineIds:
-        Array.isArray(parsed.ownedLineIds) && parsed.ownedLineIds.length > 0
-          ? parsed.ownedLineIds
-          : initial.ownedLineIds,
-      ownedKeepnetIds:
-        Array.isArray(parsed.ownedKeepnetIds) && parsed.ownedKeepnetIds.length > 0
-          ? parsed.ownedKeepnetIds
-          : initial.ownedKeepnetIds,
-      ownedLandingNetIds:
-        Array.isArray(parsed.ownedLandingNetIds) && parsed.ownedLandingNetIds.length > 0
-          ? parsed.ownedLandingNetIds
-          : initial.ownedLandingNetIds,
-      ownedVehicleIds:
-        Array.isArray(parsed.ownedVehicleIds) && parsed.ownedVehicleIds.length > 0
-          ? parsed.ownedVehicleIds
-          : initial.ownedVehicleIds,
-      vehicleDamage: parsed.vehicleDamage && typeof parsed.vehicleDamage === 'object' ? parsed.vehicleDamage : {},
-    };
+    return normalizeSaveState(parsed);
   } catch {
+    const backup = readLocalBackup();
+    if (backup?.save) {
+      const recovered = normalizeSaveState(backup.save);
+      saveGameState(recovered);
+      return recovered;
+    }
     return initial;
   }
 }
@@ -168,7 +206,13 @@ export function loadSaveState(): PlayerSaveState {
 export function saveGameState(state: PlayerSaveState): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(SAVE_KEY, JSON.stringify(state));
+    const withVersion: PlayerSaveState = { ...state, updateSchemaVersion: SAVE_SCHEMA_VERSION };
+    window.localStorage.setItem(SAVE_KEY, JSON.stringify(withVersion));
+    const now = Date.now();
+    if (now - lastBackupWriteMs > 15000) {
+      lastBackupWriteMs = now;
+      writeLocalBackup(withVersion);
+    }
   } catch {
     // Ignore storage quota errors
   }
@@ -186,7 +230,7 @@ export function clearSaveState(): void {
 export function hasSavedGame(): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    return window.localStorage.getItem(SAVE_KEY) !== null;
+    return window.localStorage.getItem(SAVE_KEY) !== null || readLocalBackup() !== null;
   } catch {
     return false;
   }

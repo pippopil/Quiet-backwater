@@ -1,6 +1,8 @@
 import { Home, Play, RotateCcw, Settings, Volume2, VolumeX } from 'lucide-react';
 import { SEASONS, SEASON_LABELS, TIMES_OF_DAY, TIME_LABELS } from '../game/fishingEngine';
-import type { GraphicsQuality, Season, TimeOfDay, WeatherState } from '../game/types';
+import { AppUpdatePanel } from './AppUpdatePanel';
+import type { UpdateCheckStatus } from '../game/useAppUpdater';
+import type { GraphicsQuality, PlayerSaveState, Season, TimeOfDay, WeatherState } from '../game/types';
 
 interface PauseModalProps {
   weather: WeatherState;
@@ -17,6 +19,13 @@ interface PauseModalProps {
   onChangeTime: (time: TimeOfDay) => void;
   onReturnTitle: () => void;
   onResetSave: () => void;
+  save?: PlayerSaveState;
+  updateStatus?: UpdateCheckStatus;
+  updateNeedRefresh?: boolean;
+  updateLastCheckLabel?: string | null;
+  onCheckUpdates?: () => Promise<UpdateCheckStatus>;
+  onApplyUpdate?: () => Promise<void>;
+  onRestoreSave?: (restored: PlayerSaveState) => void;
 }
 
 export function PauseModal({
@@ -34,6 +43,13 @@ export function PauseModal({
   onChangeTime,
   onReturnTitle,
   onResetSave,
+  save,
+  updateStatus = 'idle',
+  updateNeedRefresh = false,
+  updateLastCheckLabel = null,
+  onCheckUpdates,
+  onApplyUpdate,
+  onRestoreSave,
 }: PauseModalProps) {
   const sensPct = Math.round(touchSensitivity * 100);
   return (
@@ -190,6 +206,18 @@ export function PauseModal({
             </p>
           </div>
         </div>
+
+        {save && onCheckUpdates && onApplyUpdate && onRestoreSave && (
+          <AppUpdatePanel
+            save={save}
+            status={updateStatus}
+            needRefresh={updateNeedRefresh}
+            lastCheckLabel={updateLastCheckLabel}
+            onCheckUpdates={onCheckUpdates}
+            onApplyUpdate={onApplyUpdate}
+            onRestoreSave={onRestoreSave}
+          />
+        )}
 
         {/* Season & Time of Day Selector */}
         <div className="space-y-3 mb-5">

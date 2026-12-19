@@ -26,7 +26,11 @@ import type {
   WeatherState,
 } from '../types';
 import { evaluateWaterZoneBite, type WaterZoneEvaluation } from '../fishMigration';
-import { pickSpearfishingTargets, type SpearfishingTargetSpec } from '../spearfishing';
+import {
+  pickSpearfishingTargets,
+  type SpearfishingGearBonuses,
+  type SpearfishingTargetSpec,
+} from '../spearfishing';
 import {
   createAnglerRig,
   createLakesideCabin,
@@ -450,6 +454,43 @@ export class FishingWorld3D {
     alive: boolean;
   }> = [];
   private lastSpearEmitTime = 0;
+  private spearGearStats: SpearfishingGearBonuses = {
+    gun: null,
+    wetsuit: null,
+    maskFins: null,
+    flashlight: null,
+    hasAnyGunOrBundle: false,
+    swimSpeedMult: 1,
+    visibilityBoost: 0,
+    harpoonSpeedMult: 1,
+    harpoonHitRadiusBonus: 0,
+    oxygenBonusPct: 0,
+  };
+
+  // 3D Winter Ice Fishing Overlay (ice sheet, drilled holes, portable winter tent, auger & tip-ups)
+  private iceModeActive = false;
+  private iceHasTent = false;
+  private iceTentVisible = false;
+  private iceHoleDrilled = false;
+  private iceHolePos = new THREE.Vector3(0, 0.03, -13.2);
+  private iceOverlayGroup: THREE.Group;
+  private iceSheetMesh: THREE.Mesh;
+  private iceHoleGroup: THREE.Group;
+  private iceExtraHolesGroup: THREE.Group;
+  private iceTipUpsGroup: THREE.Group;
+  private iceTentGroup: THREE.Group;
+  private iceAugerGroup: THREE.Group;
+  private iceAugerSpinPivot: THREE.Group;
+  private iceAugerChips: Array<{ mesh: THREE.Mesh; vx: number; vy: number; vz: number; life: number }> = [];
+  private iceAugerActive = false;
+  private iceAugerSpinning = false;
+  private iceAugerProgress = 0;
+  private iceAugerTargetPos = new THREE.Vector3(0, 0, -13.2);
+  private iceHoleRecords: Array<{ id: string; x: number; z: number }> = [];
+  private iceTipUpMeshes = new Map<
+    string,
+    { group: THREE.Group; flagPivot: THREE.Group; status: 'armed' | 'flag_up'; phase: number }
+  >();
 
   // Dynamic Lighting & Atmospheric Sky
   private sunLight: THREE.DirectionalLight;
@@ -965,6 +1006,183 @@ export class FishingWorld3D {
     );
     mooringRope.castShadow = true;
     this.fishingGroup.add(mooringRope);
+
+    // 3D Winter Ice Fishing Layer (hidden unless current water body is frozen)
+    this.iceOverlayGroup = new THREE.Group();
+    this.iceOverlayGroup.visible = false;
+    this.iceSheetMesh = new THREE.Mesh(
+      new THREE.CircleGeometry(130, 56),
+      new THREE.MeshStandardMaterial({
+        color: 0xdff1fc,
+        roughness: 0.25,
+        metalness: 0.06,
+        transparent: true,
+        opacity: 0.96,
+      }),
+    );
+    this.iceSheetMesh.rotation.x = -Math.PI / 2;
+    this.iceSheetMesh.position.set(0, 0.085, -24);
+    this.iceSheetMesh.receiveShadow = true;
+    this.iceOverlayGroup.add(this.iceSheetMesh);
+
+    // Crisp snow-drift patches across the frozen lake surface
+    const snowMat = new THREE.MeshStandardMaterial({ color: 0xf4f9fd, roughness: 0.9 });
+    for (let i = 0; i < 20; i++) {
+      const a = (i / 20) * Math.PI * 2 + 0.18;
+      const r = 8 + (i % 5) * 9.2;
+      const drift = new THREE.Mesh(new THREE.CircleGeometry(2.8 + (i % 3) * 1.6, 14), snowMat);
+      drift.rotation.x = -Math.PI / 2;
+      drift.position.set(Math.cos(a) * r, 0.095, -24 + Math.sin(a) * r * 0.72);
+      drift.scale.set(1.45, 0.72, 1);
+      this.iceOverlayGroup.add(drift);
+    }
+
+    // Drilled ice hole («лунка») with dark icy water & natural flat slush snow collar
+    this.iceHoleGroup = new THREE.Group();
+    this.iceHoleGroup.visible = false;
+    const holeWater = new THREE.Mesh(
+      new THREE.CircleGeometry(0.46, 24),
+      new THREE.MeshStandardMaterial({
+        color: 0x061a24,
+        roughness: 0.1,
+        metalness: 0.32,
+      }),
+    );
+    holeWater.rotation.x = -Math.PI / 2;
+    holeWater.position.y = 0.115;
+    const holeRim = new THREE.Mesh(
+      new THREE.RingGeometry(0.44, 0.72, 24),
+      new THREE.MeshStandardMaterial({ color: 0xbfdced, roughness: 0.65 }),
+    );
+    holeRim.rotation.x = -Math.PI / 2;
+    holeRim.position.y = 0.108;
+    const slushCollar = new THREE.Mesh(
+      new THREE.TorusGeometry(0.56, 0.08, 6, 24),
+      snowMat,
+    );
+    slushCollar.rotation.x = Math.PI / 2;
+    slushCollar.scale.set(1, 1, 0.28);
+    slushCollar.position.y = 0.102;
+    this.iceHoleGroup.add(holeWater, holeRim, slushCollar);
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + (i % 2) * 0.2;
+      const r = 0.68 + (i % 3) * 0.16;
+      const chip = new THREE.Mesh(
+        new THREE.CircleGeometry(0.08 + (i % 3) * 0.045, 7),
+        snowMat,
+      );
+      chip.rotation.x = -Math.PI / 2;
+      chip.position.set(Math.cos(a) * r, 0.104, Math.sin(a) * r);
+      this.iceHoleGroup.add(chip);
+    }
+    this.iceOverlayGroup.add(this.iceHoleGroup);
+
+    // Insulated winter cube fishing tent («зимняя палатка-куб»)
+    this.iceTentGroup = new THREE.Group();
+    this.iceTentGroup.visible = false;
+    const tentBodyMat = new THREE.MeshStandardMaterial({ color: 0x1a567a, roughness: 0.68 });
+    const tentStripeMat = new THREE.MeshStandardMaterial({ color: 0xe67e22, roughness: 0.62 });
+    const tentBox = new THREE.Mesh(new THREE.BoxGeometry(2.35, 1.95, 2.35), tentBodyMat);
+    tentBox.position.y = 1.02;
+    tentBox.castShadow = true;
+    tentBox.receiveShadow = true;
+    const tentRoof = new THREE.Mesh(new THREE.ConeGeometry(1.72, 0.44, 4), tentStripeMat);
+    tentRoof.rotation.y = Math.PI / 4;
+    tentRoof.position.y = 2.2;
+    tentRoof.castShadow = true;
+    const tentSkirt = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.16, 2.6), snowMat);
+    tentSkirt.position.y = 0.09;
+    const tentDoor = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.92, 1.48),
+      new THREE.MeshStandardMaterial({ color: 0x0b1b24, roughness: 0.9 }),
+    );
+    tentDoor.position.set(0, 0.84, 1.19);
+    const tentStripeFront = new THREE.Mesh(new THREE.BoxGeometry(2.38, 0.22, 2.38), tentStripeMat);
+    tentStripeFront.position.y = 1.56;
+    this.iceTentGroup.add(tentBox, tentRoof, tentSkirt, tentDoor, tentStripeFront);
+    this.iceOverlayGroup.add(this.iceTentGroup);
+
+    // Extra drilled holes container (for multiple tip-ups / holes)
+    this.iceExtraHolesGroup = new THREE.Group();
+    this.iceOverlayGroup.add(this.iceExtraHolesGroup);
+
+    // Active 3D tip-ups («жерлицы») container
+    this.iceTipUpsGroup = new THREE.Group();
+    this.iceOverlayGroup.add(this.iceTipUpsGroup);
+
+    // 3D Real-Time Spinning Ice Auger («ледобур»)
+    this.iceAugerGroup = new THREE.Group();
+    this.iceAugerGroup.visible = false;
+    this.iceAugerSpinPivot = new THREE.Group();
+
+    const augerMetalMat = new THREE.MeshStandardMaterial({
+      color: 0x206f9e,
+      roughness: 0.35,
+      metalness: 0.65,
+    });
+    const augerSteelMat = new THREE.MeshStandardMaterial({
+      color: 0xd0dce2,
+      roughness: 0.22,
+      metalness: 0.85,
+    });
+    const augerGripMat = new THREE.MeshStandardMaterial({
+      color: 0xe66824,
+      roughness: 0.72,
+    });
+
+    const augerShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 1.55, 10), augerMetalMat);
+    augerShaft.position.y = 0.78;
+    augerShaft.castShadow = true;
+    this.iceAugerSpinPivot.add(augerShaft);
+
+    // Spiral flighting discs simulating helical auger screw
+    for (let i = 0; i < 9; i++) {
+      const blade = new THREE.Mesh(
+        new THREE.TorusGeometry(0.11, 0.018, 6, 16, Math.PI * 1.45),
+        augerMetalMat,
+      );
+      blade.rotation.x = Math.PI / 2 - 0.26;
+      blade.rotation.z = i * 1.35;
+      blade.position.y = 0.14 + i * 0.09;
+      blade.castShadow = true;
+      this.iceAugerSpinPivot.add(blade);
+    }
+
+    // Steel cutting blades at bottom tip
+    const cutHead = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.045, 0.075), augerSteelMat);
+    cutHead.position.y = 0.04;
+    const cutHead2 = cutHead.clone();
+    cutHead2.rotation.y = Math.PI / 2;
+    this.iceAugerSpinPivot.add(cutHead, cutHead2);
+
+    // Ergonomic crank arms & orange rubber grips
+    const armBar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.56, 8), augerSteelMat);
+    armBar.rotation.z = Math.PI / 2;
+    armBar.position.set(0, 1.56, 0);
+    const gripL = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.18, 10), augerGripMat);
+    gripL.rotation.z = Math.PI / 2;
+    gripL.position.set(-0.27, 1.56, 0);
+    const gripR = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.18, 10), augerGripMat);
+    gripR.rotation.z = Math.PI / 2;
+    gripR.position.set(0.27, 1.56, 0);
+    this.iceAugerSpinPivot.add(armBar, gripL, gripR);
+
+    this.iceAugerGroup.add(this.iceAugerSpinPivot);
+    // Flying ice-chip spray particles
+    const chipMat = new THREE.MeshStandardMaterial({
+      color: 0xf4fbff,
+      roughness: 0.4,
+      emissive: 0x3b657a,
+      emissiveIntensity: 0.18,
+    });
+    for (let i = 0; i < 12; i++) {
+      const mesh = new THREE.Mesh(new THREE.DodecahedronGeometry(0.045 + (i % 3) * 0.015, 0), chipMat);
+      mesh.visible = false;
+      this.iceAugerGroup.add(mesh);
+      this.iceAugerChips.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0 });
+    }
+    this.iceOverlayGroup.add(this.iceAugerGroup);
+    this.fishingGroup.add(this.iceOverlayGroup);
 
     // Parked Player Vehicle grounded cleanly on lakeshore turnout
     this.parkedVehicleContainer = new THREE.Group();
@@ -2170,13 +2388,262 @@ export class FishingWorld3D {
     }
   }
 
+  public setSpearfishingGearStats(stats: SpearfishingGearBonuses): void {
+    this.spearGearStats = stats;
+    if (this.sceneMode === 'spearfishing' && this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.density = Math.max(0.022, 0.048 - stats.visibilityBoost * 0.028);
+    }
+  }
+
+  public setIceFishingMode(active: boolean, hasTent: boolean): void {
+    this.iceModeActive = active;
+    this.iceHasTent = hasTent;
+    this.iceOverlayGroup.visible = active;
+    this.waterMesh.visible = !active;
+    this.mooredBoat.visible = !active;
+    this.container.dataset.iceMode = active ? '1' : '0';
+    if (!active) {
+      this.iceHoleDrilled = false;
+      this.iceTentVisible = false;
+      this.iceHoleGroup.visible = false;
+      this.iceTentGroup.visible = false;
+      this.iceAugerGroup.visible = false;
+      this.iceAugerActive = false;
+      this.iceAugerSpinning = false;
+      this.syncIceHoles([]);
+      this.syncTipUps([]);
+    } else if (!hasTent) {
+      this.iceTentVisible = false;
+      this.iceTentGroup.visible = false;
+    }
+  }
+
+  public getNewIceHoleTarget(): { x: number; z: number } {
+    const fwdX = Math.sin(this.anglerYaw);
+    const fwdZ = Math.cos(this.anglerYaw);
+    const rightX = Math.cos(this.anglerYaw);
+    const rightZ = -Math.sin(this.anglerYaw);
+    const offsets = [
+      { f: 6.8, r: -0.4 },
+      { f: 7.8, r: -2.8 },
+      { f: 8.1, r: 2.5 },
+      { f: 9.8, r: -1.6 },
+      { f: 10.2, r: 1.9 },
+    ];
+    for (const off of offsets) {
+      const cx = this.anglerPos.x + fwdX * off.f + rightX * off.r;
+      const cz = this.anglerPos.z + fwdZ * off.f + rightZ * off.r;
+      const tooClose = this.iceHoleRecords.some((h) => Math.hypot(h.x - cx, h.z - cz) < 1.9);
+      if (!tooClose && isPointOverWater(cx, cz, 0.8)) {
+        return { x: cx, z: cz };
+      }
+    }
+    const baseIdx = this.iceHoleRecords.length;
+    const angle = (baseIdx * 1.15) - 0.8;
+    const hx = this.anglerPos.x + Math.sin(this.anglerYaw + angle * 0.45) * (5.2 + baseIdx * 1.0);
+    const hz = this.anglerPos.z + Math.cos(this.anglerYaw + angle * 0.45) * (5.2 + baseIdx * 1.0);
+    return isPointOverWater(hx, hz, 0.8) ? { x: hx, z: hz } : { x: (baseIdx - 1) * 2.2, z: -14.2 };
+  }
+
+  public setAugerDrillingState(
+    active: boolean,
+    progress: number,
+    spinning: boolean,
+    targetX?: number,
+    targetZ?: number,
+  ): void {
+    this.iceAugerActive = active;
+    this.iceAugerSpinning = spinning;
+    this.iceAugerProgress = Math.max(0, Math.min(1, progress));
+    if (typeof targetX === 'number' && typeof targetZ === 'number') {
+      this.iceAugerTargetPos.set(targetX, 0, targetZ);
+    }
+    this.iceAugerGroup.visible = this.iceModeActive && active;
+    this.iceAugerGroup.position.set(this.iceAugerTargetPos.x, 0, this.iceAugerTargetPos.z);
+    // Descend spiral shaft smoothly into the ice sheet as user drills 0 → 1
+    this.iceAugerSpinPivot.position.y = 0.24 - this.iceAugerProgress * 0.56;
+    this.container.dataset.augerActive = active ? '1' : '0';
+    if (!active) {
+      for (const c of this.iceAugerChips) {
+        c.mesh.visible = false;
+        c.life = 0;
+      }
+    }
+  }
+
+  public drillIceHoleAtPlayer(targetX?: number, targetZ?: number): { x: number; z: number } {
+    const fwdX = Math.sin(this.anglerYaw);
+    const fwdZ = Math.cos(this.anglerYaw);
+    let hx = typeof targetX === 'number' ? targetX : this.anglerPos.x + fwdX * 5.2;
+    let hz = typeof targetZ === 'number' ? targetZ : this.anglerPos.z + fwdZ * 5.2;
+    if (!isPointOverWater(hx, hz, 0.8)) {
+      hx = 0;
+      hz = -14.0;
+    }
+    this.iceHolePos.set(hx, 0.12, hz);
+    this.iceHoleDrilled = true;
+    this.iceHoleGroup.position.set(hx, 0, hz);
+    this.iceHoleGroup.visible = true;
+    // Place tent neatly to the right/behind the hole so the drilled hole stays clearly visible!
+    const rightX = Math.cos(this.anglerYaw);
+    const rightZ = -Math.sin(this.anglerYaw);
+    this.iceTentGroup.position.set(
+      hx + rightX * 2.15 + fwdX * 0.65,
+      0.08,
+      hz + rightZ * 2.15 + fwdZ * 0.65,
+    );
+    this.iceTentGroup.rotation.y = this.anglerYaw + Math.PI * 0.72;
+    this.iceTentGroup.visible = this.iceHasTent && this.iceTentVisible;
+    this.spawnSplashBurst(hx, 0.16, hz, 0.75);
+    return { x: hx, z: hz };
+  }
+
+  public syncIceHoles(holes: Array<{ id: string; x: number; z: number }>): void {
+    this.iceHoleRecords = holes;
+    while (this.iceExtraHolesGroup.children.length > 0) {
+      this.iceExtraHolesGroup.remove(this.iceExtraHolesGroup.children[0]);
+    }
+    const snowMat = new THREE.MeshStandardMaterial({ color: 0xf4f9fd, roughness: 0.9 });
+    const waterMat = new THREE.MeshStandardMaterial({ color: 0x061a24, roughness: 0.1, metalness: 0.32 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: 0xbfdced, roughness: 0.65 });
+    for (let i = 0; i < holes.length; i++) {
+      const h = holes[i];
+      if (i === 0) {
+        this.iceHolePos.set(h.x, 0.12, h.z);
+        this.iceHoleDrilled = true;
+        this.iceHoleGroup.position.set(h.x, 0, h.z);
+        this.iceHoleGroup.visible = this.iceModeActive;
+        continue;
+      }
+      const g = new THREE.Group();
+      g.position.set(h.x, 0, h.z);
+      const hw = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20), waterMat);
+      hw.rotation.x = -Math.PI / 2;
+      hw.position.y = 0.115;
+      const rim = new THREE.Mesh(new THREE.RingGeometry(0.4, 0.64, 20), rimMat);
+      rim.rotation.x = -Math.PI / 2;
+      rim.position.y = 0.108;
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.065, 6, 20), snowMat);
+      collar.rotation.x = Math.PI / 2;
+      collar.scale.set(1, 1, 0.28);
+      collar.position.y = 0.102;
+      g.add(hw, rim, collar);
+      this.iceExtraHolesGroup.add(g);
+    }
+    if (holes.length === 0) {
+      this.iceHoleDrilled = false;
+      this.iceHoleGroup.visible = false;
+    }
+    this.container.dataset.iceHoleCount = String(holes.length);
+  }
+
+  public syncTipUps(
+    tipUps: Array<{ id: string; x: number; z: number; status: 'armed' | 'flag_up' }>,
+  ): void {
+    const activeIds = new Set(tipUps.map((t) => t.id));
+    for (const [id, entry] of this.iceTipUpMeshes.entries()) {
+      if (!activeIds.has(id)) {
+        this.iceTipUpsGroup.remove(entry.group);
+        this.iceTipUpMeshes.delete(id);
+      }
+    }
+
+    for (let i = 0; i < tipUps.length; i++) {
+      const tu = tipUps[i];
+      const existing = this.iceTipUpMeshes.get(tu.id);
+      if (existing) {
+        existing.group.position.set(tu.x, 0.11, tu.z);
+        existing.status = tu.status;
+        continue;
+      }
+
+      const group = new THREE.Group();
+      group.position.set(tu.x, 0.11, tu.z);
+
+      // Insulated bright blue round plate covering the hole
+      const plate = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.48, 0.5, 0.04, 20),
+        new THREE.MeshStandardMaterial({ color: 0x1b6ca8, roughness: 0.52 }),
+      );
+      plate.position.y = 0.02;
+      plate.castShadow = true;
+
+      // Orange rim ring for high visibility on white snow
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.47, 0.025, 6, 20),
+        new THREE.MeshStandardMaterial({ color: 0xe67e22, roughness: 0.5 }),
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.04;
+
+      // Vertical reel stand & black tip-up spool
+      const stand = new THREE.Mesh(
+        new THREE.BoxGeometry(0.05, 0.38, 0.04),
+        new THREE.MeshStandardMaterial({ color: 0x22292d, roughness: 0.6 }),
+      );
+      stand.position.set(-0.12, 0.21, 0);
+      const spool = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.11, 0.05, 16),
+        new THREE.MeshStandardMaterial({ color: 0x1a1e20, roughness: 0.4 }),
+      );
+      spool.rotation.z = Math.PI / 2;
+      spool.position.set(-0.07, 0.3, 0);
+
+      // Flexible steel spring wire & bright red cloth flag
+      const flagPivot = new THREE.Group();
+      flagPivot.position.set(0.28, 0.05, 0);
+      const wire = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.012, 0.012, 0.85, 6),
+        new THREE.MeshStandardMaterial({ color: 0xd9e1e6, metalness: 0.85, roughness: 0.2 }),
+      );
+      wire.position.y = 0.42;
+      const flag = new THREE.Mesh(
+        new THREE.BoxGeometry(0.26, 0.16, 0.016),
+        new THREE.MeshStandardMaterial({
+          color: 0xe62e24,
+          emissive: 0x8f110b,
+          emissiveIntensity: 0.35,
+          roughness: 0.65,
+        }),
+      );
+      flag.position.set(0.13, 0.77, 0);
+      flagPivot.add(wire, flag);
+      flagPivot.rotation.z = tu.status === 'flag_up' ? 0 : Math.PI * 0.48;
+
+      group.add(plate, ring, stand, spool, flagPivot);
+      this.iceTipUpsGroup.add(group);
+      this.iceTipUpMeshes.set(tu.id, { group, flagPivot, status: tu.status, phase: i * 1.3 });
+    }
+    this.container.dataset.tipUpCount = String(tipUps.length);
+  }
+
+  public clearIceHole(): void {
+    this.iceHoleDrilled = false;
+    this.iceTentVisible = false;
+    this.iceHoleGroup.visible = false;
+    this.iceTentGroup.visible = false;
+    this.iceAugerGroup.visible = false;
+    this.syncIceHoles([]);
+    this.syncTipUps([]);
+  }
+
+  public setIceTentVisible(visible: boolean): void {
+    this.iceTentVisible = visible && this.iceHasTent;
+    this.iceTentGroup.visible = this.iceModeActive && this.iceHoleDrilled && this.iceTentVisible;
+  }
+
+  public getIceHolePosition(): { x: number; z: number } | null {
+    return this.iceHoleDrilled ? { x: this.iceHolePos.x, z: this.iceHolePos.z } : null;
+  }
+
   public shootSpeargun(): boolean {
     if (this.sceneMode !== 'spearfishing' || this.harpoonActive) return false;
     this.harpoonActive = true;
-    this.harpoonLife = 1.1;
+    const speedMult = Math.max(1, this.spearGearStats.harpoonSpeedMult);
+    this.harpoonLife = 1.1 + (speedMult - 1) * 0.45;
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     this.harpoonPos.copy(this.camera.position).addScaledVector(dir, 0.8);
-    this.harpoonVel.copy(dir).multiplyScalar(22);
+    this.harpoonVel.copy(dir).multiplyScalar(22 * speedMult);
     this.harpoonMesh.position.copy(this.harpoonPos);
     this.harpoonMesh.visible = true;
     this.harpoonMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
@@ -2195,7 +2662,8 @@ export class FishingWorld3D {
     if (mode === 'spearfishing') {
       this.buildSpearfishingScene(this.currentWater);
       this.scene.background = new THREE.Color(0x0d3c47);
-      this.scene.fog = new THREE.FogExp2(0x0f4957, 0.048);
+      const fogDensity = Math.max(0.022, 0.048 - this.spearGearStats.visibilityBoost * 0.028);
+      this.scene.fog = new THREE.FogExp2(0x0f4957, fogDensity);
       this.camera.position.copy(this.spearPos);
       this.camPosCurrent.copy(this.spearPos);
       return;
@@ -3834,6 +4302,58 @@ export class FishingWorld3D {
       this.npcAnglers[i].update(this.elapsed, 0.06);
     }
 
+    // Animate real-time spinning ice auger & ice-chip spray
+    if (this.iceModeActive && this.iceAugerActive) {
+      if (this.iceAugerSpinning) {
+        this.iceAugerSpinPivot.rotation.y += dt * 11.5;
+        this.iceAugerGroup.position.x =
+          this.iceAugerTargetPos.x + Math.sin(this.elapsed * 32) * 0.015;
+        this.iceAugerGroup.position.z =
+          this.iceAugerTargetPos.z + Math.cos(this.elapsed * 29) * 0.015;
+      }
+      for (const c of this.iceAugerChips) {
+        if (c.life <= 0) {
+          if (this.iceAugerSpinning && Math.random() < 0.65) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 0.8 + Math.random() * 1.4;
+            c.mesh.position.set(Math.cos(ang) * 0.14, 0.16, Math.sin(ang) * 0.14);
+            c.vx = Math.cos(ang) * spd;
+            c.vy = 1.1 + Math.random() * 1.4;
+            c.vz = Math.sin(ang) * spd;
+            c.life = 0.35 + Math.random() * 0.28;
+            c.mesh.visible = true;
+          }
+        } else {
+          c.life -= dt;
+          c.vy -= 5.8 * dt;
+          c.mesh.position.x += c.vx * dt;
+          c.mesh.position.y += c.vy * dt;
+          c.mesh.position.z += c.vz * dt;
+          c.mesh.rotation.x += dt * 7;
+          if (c.life <= 0 || c.mesh.position.y < 0.08) {
+            c.life = 0;
+            c.mesh.visible = false;
+          }
+        }
+      }
+    }
+
+    // Animate 3D winter tip-up flags popping straight up and fluttering on bite
+    if (this.iceModeActive && this.iceTipUpMeshes.size > 0) {
+      for (const entry of this.iceTipUpMeshes.values()) {
+        const targetRot =
+          entry.status === 'flag_up'
+            ? Math.sin(this.elapsed * 8.5 + entry.phase) * 0.09
+            : Math.PI * 0.48;
+        entry.flagPivot.rotation.z = THREE.MathUtils.damp(
+          entry.flagPivot.rotation.z,
+          targetRot,
+          entry.status === 'flag_up' ? 16 : 8,
+          dt,
+        );
+      }
+    }
+
     // 1. Title screen scenic composition framing pier, lifelike human angler, shimmering water & forest
     if (this.shellState === 'title') {
       const a = this.elapsed * 0.14;
@@ -4189,8 +4709,16 @@ export class FishingWorld3D {
             ? Math.cos(this.elapsed * 5.2) * 0.18
             : 0;
 
-        this.lurePos.x = THREE.MathUtils.damp(this.lurePos.x, targetLureX + biteDriftX, 6, dt);
-        this.lurePos.z = THREE.MathUtils.damp(this.lurePos.z, targetLureZ + biteDriftZ, 6, dt);
+        const goalX =
+          this.iceHoleDrilled && sync.rigType === 'ice'
+            ? this.iceHolePos.x
+            : targetLureX + biteDriftX;
+        const goalZ =
+          this.iceHoleDrilled && sync.rigType === 'ice'
+            ? this.iceHolePos.z
+            : targetLureZ + biteDriftZ;
+        this.lurePos.x = THREE.MathUtils.damp(this.lurePos.x, goalX, 6, dt);
+        this.lurePos.z = THREE.MathUtils.damp(this.lurePos.z, goalZ, 6, dt);
         this.lurePos.y = sync.phase === 'fighting' ? 0.05 : 0.08 + bobDip;
 
         // Pass live bobber/fish coordinates directly into GLSL water ripple shader!
@@ -4202,11 +4730,12 @@ export class FishingWorld3D {
       const activeEndMesh =
         sync.rigType === 'float'
           ? this.angler.bobberMesh
-          : sync.rigType === 'spinning'
+          : sync.rigType === 'spinning' || sync.rigType === 'ice'
             ? this.angler.lureMesh
             : this.angler.feederMesh;
       this.angler.bobberMesh.visible = sync.rigType === 'float' && sync.phase !== 'fighting';
-      this.angler.lureMesh.visible = sync.rigType === 'spinning' && sync.phase !== 'fighting';
+      this.angler.lureMesh.visible =
+        (sync.rigType === 'spinning' || sync.rigType === 'ice') && sync.phase !== 'fighting';
       this.angler.feederMesh.visible = sync.rigType === 'feeder' && sync.phase !== 'fighting';
       activeEndMesh.position.copy(this.lurePos);
 
@@ -4894,7 +5423,7 @@ export class FishingWorld3D {
     }
 
     const swimmingFast = Math.hypot(this.input.moveX, this.input.moveY) > 0.55;
-    const speed = swimmingFast ? 4.4 : 2.8;
+    const speed = (swimmingFast ? 4.4 : 2.8) * Math.max(1, this.spearGearStats.swimSpeedMult);
     const fwd = new THREE.Vector3(-Math.sin(this.spearYaw), 0, -Math.cos(this.spearYaw));
     const right = new THREE.Vector3(Math.cos(this.spearYaw), 0, -Math.sin(this.spearYaw));
     this.spearPos.addScaledVector(fwd, this.input.moveY * speed * dt);
@@ -4955,7 +5484,7 @@ export class FishingWorld3D {
 
       for (const actor of this.spearFishActors) {
         if (!actor.alive) continue;
-        const hitRadius = 0.85 * actor.spec.sizeScale;
+        const hitRadius = (0.85 + this.spearGearStats.harpoonHitRadiusBonus) * actor.spec.sizeScale;
         if (this.harpoonPos.distanceTo(actor.mesh.position) <= hitRadius) {
           actor.alive = false;
           actor.mesh.visible = false;
