@@ -1,5 +1,7 @@
 import type {
   BaitItem,
+  CrayfishBaitItem,
+  CrayfishTrapItem,
   EchoSounderItem,
   GroundbaitIngredient,
   IceGearItem,
@@ -1657,6 +1659,92 @@ export const ECHO_SOUNDERS: EchoSounderItem[] = [
   },
 ];
 
+export const CRAYFISH_TRAPS: CrayfishTrapItem[] = [
+  {
+    id: 'cf_trap_spring',
+    name: 'Раколовка «Пружинка»',
+    maxTraps: 1,
+    speedMult: 1.0,
+    weightBonus: 0.0,
+    trophyChanceBonus: 0.0,
+    price: 750,
+    description: 'Классическая складная сетчатая ловушка на каркасе для тихих заводей и камышовых затонов.',
+    statsSummary: 'До 1 раколовки · базовая скорость',
+  },
+  {
+    id: 'cf_trap_umbrella6',
+    name: 'Сетчатая «Зонт-6»',
+    maxTraps: 2,
+    speedMult: 1.25,
+    weightBonus: 0.08,
+    trophyChanceBonus: 0.05,
+    price: 2150,
+    description: 'Шестивходовая раскрывная раколовка — ловит быстрее и собирает раков со всех сторон.',
+    statsSummary: 'До 2 раколовок · +25% скорость',
+  },
+  {
+    id: 'cf_trap_accordion',
+    name: 'Донная «Гармошка Про»',
+    maxTraps: 3,
+    speedMult: 1.45,
+    weightBonus: 0.16,
+    trophyChanceBonus: 0.12,
+    price: 5400,
+    description: 'Длинный туннельный порядок из прочной дели: отлично держит струю и крупного волжского рака.',
+    statsSummary: 'До 3 раколовок · +45% скорость · +16% вес',
+  },
+  {
+    id: 'cf_trap_titanium',
+    name: 'Артель «Краб-Титан»',
+    maxTraps: 5,
+    speedMult: 1.7,
+    weightBonus: 0.28,
+    trophyChanceBonus: 0.24,
+    price: 13800,
+    description: 'Профессиональный комплект на коррозионностойкой раме с утяжелителем для течения и ям.',
+    statsSummary: 'До 5 раколовок · +70% скорость · +24% трофеи',
+  },
+];
+
+export const CRAYFISH_BAITS: CrayfishBaitItem[] = [
+  {
+    id: 'cf_bait_garlic_bread',
+    name: 'Чесночный сухарь',
+    attractMult: 1.0,
+    trophyBonus: 0.0,
+    price: 130,
+    packSize: 10,
+    description: 'Простая ароматная привада — стойкий запах чеснока тянет узкопалого рака с тихой бровки.',
+  },
+  {
+    id: 'cf_bait_fish_head',
+    name: 'Рыбья голова (привада)',
+    attractMult: 1.25,
+    trophyBonus: 0.08,
+    price: 260,
+    packSize: 8,
+    description: 'Лучшая классика на раков: долго работает в воде и привлекает крупных широкопалых особей.',
+  },
+  {
+    id: 'cf_bait_liver',
+    name: 'Печень в мешочке',
+    attractMult: 1.45,
+    trophyBonus: 0.14,
+    price: 380,
+    packSize: 8,
+    description: 'Густой мясной след на течении быстро собирает раков из дальних нор.',
+  },
+  {
+    id: 'cf_bait_pellet',
+    name: 'Раковый пеллетс «Клешня»',
+    attractMult: 1.7,
+    trophyBonus: 0.22,
+    price: 560,
+    packSize: 10,
+    description: 'Фирменный жирный пеллетс с рыбной мукой — шанс поднять трофейного и жемчужного рака!',
+  },
+];
+
 // Progressive economy rebalance: moderate step-up keeps progression rewarding without feeling grindy.
 function scalePrice(price: number, mult: number, roundTo: number): number {
   if (price <= 0) return 0;
@@ -1687,6 +1775,8 @@ export const SPEARFISHING_GEAR_BY_ID = Object.fromEntries(
   SPEARFISHING_GEAR.map((g) => [g.id, g]),
 );
 export const ECHO_SOUNDER_BY_ID = Object.fromEntries(ECHO_SOUNDERS.map((e) => [e.id, e]));
+export const CRAYFISH_TRAP_BY_ID = Object.fromEntries(CRAYFISH_TRAPS.map((t) => [t.id, t]));
+export const CRAYFISH_BAIT_BY_ID = Object.fromEntries(CRAYFISH_BAITS.map((b) => [b.id, b]));
 export const INGREDIENT_BY_ID = Object.fromEntries(
   GROUNDBAIT_INGREDIENTS.map((i) => [i.id, i]),
 );

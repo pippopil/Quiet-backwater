@@ -23,7 +23,7 @@ import {
 import { calculateVehicleRepairCost } from '../game/engine3d/vehiclePhysics';
 import type { CameraMode, PlayerSaveState, WaterBody } from '../game/types';
 import { QuickTackleDrawer, type TackleConfirmPayload } from './FishingHud';
-import { LookJoystick, MovementDpad } from './TouchControls';
+import { MovementDpad } from './TouchControls';
 
 interface HomeHudProps {
   save: PlayerSaveState;
@@ -39,7 +39,6 @@ interface HomeHudProps {
   onConfirmTackle: (payload: TackleConfirmPayload) => void;
   onAdvanceTime: () => void;
   onMoveInput: (x: number, y: number) => void;
-  onLookInput: (lookX: number, lookY: number) => void;
 }
 
 export function HomeHud({
@@ -56,7 +55,6 @@ export function HomeHud({
   onConfirmTackle,
   onAdvanceTime,
   onMoveInput,
-  onLookInput,
 }: HomeHudProps) {
   const [tackleOpen, setTackleOpen] = useState(false);
 
@@ -245,8 +243,6 @@ export function HomeHud({
                 <span className="truncate">В машину → {currentWater.name}</span>
               </button>
             </div>
-
-            <LookJoystick onLookChange={(lx, ly) => onLookInput(lx, ly)} />
           </div>
         </div>
       </div>

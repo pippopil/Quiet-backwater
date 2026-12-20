@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Anchor,
   Briefcase,
   Car,
   Check,
@@ -25,6 +26,8 @@ import {
 } from '../game/data/artifacts';
 import {
   BAITS,
+  CRAYFISH_BAITS,
+  CRAYFISH_TRAPS,
   ECHO_SOUNDERS,
   GROUNDBAIT_INGREDIENTS,
   ICE_GEAR,
@@ -95,6 +98,9 @@ interface WorldHubModalProps {
   onEquipSpearfishingGearItem: (itemId: string) => void;
   onBuyIceGear: (itemId: string) => void;
   onEquipIceGear: (itemId: string) => void;
+  onBuyCrayfishTrap: (trapId: string) => void;
+  onEquipCrayfishTrap: (trapId: string) => void;
+  onBuyCrayfishBait: (baitId: string) => void;
   onBuyEchoSounder: (sonarId: string) => void;
   onEquipEchoSounder: (sonarId: string) => void;
   onBuyIngredient: (ingId: string) => void;
@@ -103,6 +109,8 @@ interface WorldHubModalProps {
   onRepairVehicle: (vehicleId: VehicleClass) => void;
   onSellFish: (uid: string) => void;
   onSellAllFish: () => void;
+  onSellCrayfish: (uid: string) => void;
+  onSellAllCrayfish: () => void;
   onSellArtifact: (uid: string) => void;
   onSellAllArtifacts: () => void;
   onStartArtifactAuction: (artifact: CaughtArtifact) => void;
@@ -120,6 +128,7 @@ const SHOP_CATEGORIES = [
   { id: 'nets', label: 'Садки' },
   { id: 'sonar', label: 'Эхолоты' },
   { id: 'ice', label: 'Зимняя ловля' },
+  { id: 'crayfish', label: 'Раколовки' },
   { id: 'spear', label: 'Подводная охота' },
   { id: 'vehicles', label: 'Техника' },
 ] as const;
@@ -152,6 +161,9 @@ export function WorldHubModal({
   onEquipSpearfishingGearItem,
   onBuyIceGear,
   onEquipIceGear,
+  onBuyCrayfishTrap,
+  onEquipCrayfishTrap,
+  onBuyCrayfishBait,
   onBuyEchoSounder,
   onEquipEchoSounder,
   onBuyIngredient,
@@ -160,6 +172,8 @@ export function WorldHubModal({
   onRepairVehicle,
   onSellFish,
   onSellAllFish,
+  onSellCrayfish,
+  onSellAllCrayfish,
   onSellArtifact,
   onSellAllArtifacts,
   onStartArtifactAuction,
@@ -194,6 +208,8 @@ export function WorldHubModal({
   const craftPreview = evaluateGroundbaitCraft(baseId, aromaId, additiveId);
   const keepnetCap = evaluateKeepnetCapacity(save);
   const keepnetTotal = save.keepnet.reduce((acc, f) => acc + f.marketPrice, 0);
+  const crayfishList = save.crayfishCatch ?? [];
+  const crayfishTotal = crayfishList.reduce((acc, c) => acc + c.marketPrice, 0);
   const artifactsTotal = save.artifacts.reduce((acc, a) => acc + a.marketPrice, 0);
 
   const claimableCount = countClaimableQuests(save);
@@ -1350,6 +1366,130 @@ export function WorldHubModal({
                 </div>
               )}
 
+              {shopCat === 'crayfish' && (
+                <div className="space-y-4">
+                  <div className="rounded-xl p-3.5 bg-[#1b1612] border border-[#e39b56]/35 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h4 className="font-display text-base font-bold text-[#ffcb96] flex items-center gap-1.5">
+                        <Anchor className="w-4 h-4" />
+                        <span>Раколовки и приманки на раков</span>
+                      </h4>
+                      <p className="text-xs text-[#d6c2ae] mt-0.5">
+                        Ставьте раколовки прямо на водоёме через меню «Действия» → «Раколовки». Лучше всего раки идут в заводях, затонах и у течения рек.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {CRAYFISH_TRAPS.map((trap) => {
+                      const ownedIds = save.ownedCrayfishTrapIds ?? [];
+                      const owned = ownedIds.includes(trap.id);
+                      const equipped = save.equippedCrayfishTrapId === trap.id;
+                      return (
+                        <div
+                          key={trap.id}
+                          data-testid={`crayfish-trap-card-${trap.id}`}
+                          className={`rounded-xl p-4 border flex flex-col justify-between gap-3 ${
+                            equipped
+                              ? 'bg-[#2a1f16] border-[#e69a50]/75'
+                              : 'bg-[#171614] border-white/10'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num">
+                              <span className="text-[#f2b377] font-semibold">
+                                {trap.statsSummary} · скорость ×{trap.speedMult.toFixed(2)}
+                              </span>
+                            </div>
+                            <div className="font-display text-lg font-bold text-white mt-0.5">
+                              {trap.name}
+                            </div>
+                            <p className="text-xs text-[#cbbab0] mt-1">{trap.description}</p>
+                            <div className="text-[11px] text-[#e0c48a] mt-1.5 font-mono-num">
+                              Бонус веса: +{Math.round(trap.weightBonus * 100)}% · Трофей: +{Math.round(trap.trophyChanceBonus * 100)}%
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                            <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
+                              {trap.price.toLocaleString('ru-RU')} ₽
+                            </span>
+                            {owned ? (
+                              <button
+                                type="button"
+                                data-testid={`equip-crayfish-trap-${trap.id}`}
+                                onClick={() => onEquipCrayfishTrap(trap.id)}
+                                className={`px-4 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                                  equipped
+                                    ? 'bg-[#2a6b4e] text-white'
+                                    : 'bg-white/10 hover:bg-white/20 text-white'
+                                }`}
+                              >
+                                {equipped ? 'Выбрано' : 'Взять'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                data-testid={`buy-crayfish-trap-${trap.id}`}
+                                disabled={save.money < trap.price}
+                                onClick={() => onBuyCrayfishTrap(trap.id)}
+                                className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                              >
+                                Купить
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-2">
+                    <h4 className="font-display text-base font-bold text-[#ffd2a6] mb-2">
+                      Приманки для раколовок
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {CRAYFISH_BAITS.map((bait) => {
+                        const count = save.crayfishBaitInventory?.[bait.id] ?? 0;
+                        return (
+                          <div
+                            key={bait.id}
+                            data-testid={`crayfish-bait-card-${bait.id}`}
+                            className="bg-[#181715] border border-[#e39b56]/30 rounded-xl p-3.5 flex flex-col justify-between gap-2.5"
+                          >
+                            <div>
+                              <div className="text-[11px] text-[#f5b076] font-semibold font-mono-num">
+                                Приманка · упаковка {bait.packSize} шт · притяжение ×{bait.attractMult.toFixed(2)}
+                              </div>
+                              <div className="font-display text-base font-bold text-white mt-0.5">
+                                {bait.name}
+                              </div>
+                              <p className="text-xs text-[#c7bdb5] mt-1">{bait.description}</p>
+                            </div>
+                            <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                              <div className="text-xs font-mono-num">
+                                <span className="text-sm font-bold text-[#e8bc5c]">
+                                  {bait.price.toLocaleString('ru-RU')} ₽
+                                </span>
+                                <span className="text-[#b5a99e] ml-2">У вас: {count} шт</span>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid={`buy-crayfish-bait-${bait.id}`}
+                                disabled={save.money < bait.price}
+                                onClick={() => onBuyCrayfishBait(bait.id)}
+                                className="px-4 py-1.5 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                              >
+                                Купить
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {shopCat === 'spear' && (
                 <div className="space-y-4">
                   <div className="rounded-xl p-4 border bg-[#102026] border-[#5cc4d8]/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1799,6 +1939,78 @@ export function WorldHubModal({
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </div>
+
+              {/* Crayfish Catch Market Section */}
+              <div className="pt-5 mt-5 border-t border-white/10 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-[#ffbe85] flex items-center gap-2">
+                      <Anchor className="w-5 h-5" />
+                      <span>Улов раков ({crayfishList.reduce((acc, c) => acc + c.count, 0)} шт.)</span>
+                    </h3>
+                    <p className="text-xs text-[#b5a99e]">
+                      Свежие раки из раколовок ценятся высоко — особенно крупные озёрные и редкий голубой жемчужный рак.
+                    </p>
+                  </div>
+                  {crayfishList.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="market-sell-all-crayfish"
+                      onClick={onSellAllCrayfish}
+                      className="px-5 py-2.5 rounded-xl bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-sm cursor-pointer font-mono-num"
+                    >
+                      Продать всех раков (+{crayfishTotal.toLocaleString('ru-RU')} ₽)
+                    </button>
+                  )}
+                </div>
+
+                {crayfishList.length === 0 ? (
+                  <div className="text-center py-6 bg-[#141715] rounded-2xl border border-white/8">
+                    <div className="text-sm font-semibold text-[#d9d0c7]">Раков в садке пока нет</div>
+                    <p className="text-xs text-[#a59b92] mt-1">
+                      Купите раколовку и приманку во вкладке Магазин → «Раколовки», затем установите их на водоёме через «Действия».
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {crayfishList.map((cf) => (
+                      <div
+                        key={cf.uid}
+                        data-testid={`market-crayfish-${cf.uid}`}
+                        className="bg-[#1b1613] border border-[#e39b56]/30 rounded-xl p-3.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div
+                            className={`text-[10px] font-bold uppercase tracking-wider ${
+                              cf.variant === 'blue_pearl'
+                                ? 'text-[#7fd9f5]'
+                                : cf.variant === 'trophy_volga'
+                                  ? 'text-[#f5c76e]'
+                                  : 'text-[#f0a56b]'
+                            }`}
+                          >
+                            {cf.count} шт. · {cf.lengthCm} см · {cf.weightKg.toFixed(2)} кг
+                          </div>
+                          <div className="font-bold text-sm text-white truncate">{cf.speciesName}</div>
+                          <div className="text-xs text-[#b5a99e] font-mono-num mt-0.5 truncate">
+                            {cf.waterName} · {cf.caughtAt}
+                          </div>
+                          <div className="text-xs font-bold text-[#f0c05a] font-mono-num mt-1">
+                            {cf.marketPrice.toLocaleString('ru-RU')} ₽
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onSellCrayfish(cf.uid)}
+                          className="px-3.5 py-2 rounded-lg bg-[#256647] hover:bg-[#2f7d58] text-white text-xs font-bold cursor-pointer shrink-0"
+                        >
+                          Продать
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

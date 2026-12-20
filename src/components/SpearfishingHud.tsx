@@ -1,5 +1,5 @@
 import { ArrowUpCircle, Crosshair, Wind } from 'lucide-react';
-import { LookJoystick, MovementDpad } from './TouchControls';
+import { MovementDpad } from './TouchControls';
 
 interface SpearfishingHudProps {
   waterName: string;
@@ -11,7 +11,6 @@ interface SpearfishingHudProps {
   onShoot: () => void;
   onSurface: () => void;
   onMoveInput: (x: number, y: number) => void;
-  onLookInput: (lx: number, ly: number) => void;
 }
 
 export function SpearfishingHud({
@@ -24,7 +23,6 @@ export function SpearfishingHud({
   onShoot,
   onSurface,
   onMoveInput,
-  onLookInput,
 }: SpearfishingHudProps) {
   const lowO2 = oxygenPct < 28;
 
@@ -112,7 +110,6 @@ export function SpearfishingHud({
             <Crosshair className="w-5 h-5" />
             <span>Выстрел!</span>
           </button>
-          <LookJoystick onLookChange={onLookInput} />
         </div>
       </div>
     </div>

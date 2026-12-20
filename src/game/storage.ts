@@ -94,6 +94,10 @@ export function createInitialSaveState(): PlayerSaveState {
     npcBribedIds: [],
     ownedEchoSounderIds: [],
     equippedEchoSounderId: undefined,
+    ownedCrayfishTrapIds: [],
+    equippedCrayfishTrapId: undefined,
+    crayfishBaitInventory: {},
+    crayfishCatch: [],
     anglerVoiceEnabled: true,
     updateSchemaVersion: SAVE_SCHEMA_VERSION,
   };
@@ -129,6 +133,18 @@ export function normalizeSaveState(parsed: Partial<PlayerSaveState>): PlayerSave
       parsed.equippedIceGear && typeof parsed.equippedIceGear === 'object'
         ? parsed.equippedIceGear
         : {},
+    ownedCrayfishTrapIds: Array.isArray(parsed.ownedCrayfishTrapIds)
+      ? parsed.ownedCrayfishTrapIds
+      : [],
+    equippedCrayfishTrapId:
+      typeof parsed.equippedCrayfishTrapId === 'string'
+        ? parsed.equippedCrayfishTrapId
+        : undefined,
+    crayfishBaitInventory:
+      parsed.crayfishBaitInventory && typeof parsed.crayfishBaitInventory === 'object'
+        ? parsed.crayfishBaitInventory
+        : {},
+    crayfishCatch: Array.isArray(parsed.crayfishCatch) ? parsed.crayfishCatch : [],
     rentedBoatWaterIds: Array.isArray(parsed.rentedBoatWaterIds) ? parsed.rentedBoatWaterIds : [],
     boatRentalExpiresDay:
       parsed.boatRentalExpiresDay && typeof parsed.boatRentalExpiresDay === 'object'

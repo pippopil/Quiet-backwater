@@ -188,11 +188,20 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
       uRippleStrength: { value: 0.0 },
       uLanternPos: { value: new THREE.Vector3(2.8, 2.2, -9.8) },
       uLanternIntensity: { value: 0.0 },
+      uBasinA: { value: new THREE.Vector4(52.0, 9.5, 0.0, 0.0) },
+      uBasinB: { value: new THREE.Vector4(4.8, -0.35, 6.4, 0.85) },
+      uBasinC: { value: new THREE.Vector4(3.1, -0.6, 2.8, 1.4) },
+      uBasinD: { value: new THREE.Vector4(0.0, 2.0, 0.0, 0.0) },
+      uCurrentVec: { value: new THREE.Vector3(1.0, 0.0, 0.0) },
     },
     vertexShader: `
       uniform float uTime;
       uniform float uWaveAmp;
       uniform float uWindSpeed;
+      uniform vec4 uBasinA;
+      uniform vec4 uBasinB;
+      uniform vec4 uBasinC;
+      uniform vec4 uBasinD;
 
       varying vec3 vWorldPos;
       varying vec3 vWaveNormal;
@@ -223,14 +232,22 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
         );
       }
 
-      // Exact 360° organic lake basin (identical to worldPhysics.ts lakeRadiusAtAngle / lakeSignedLandDist)
+      // Exact 360° organic lake/river basin (identical to worldPhysics.ts lakeRadiusAtAngle)
       float lakeRadiusAtAngle(float theta) {
-        float cove = sin(theta * 2.0 - 0.35) * 4.2 + cos(theta * 3.0 + 0.8) * 3.1 + sin(theta * 5.0 + 1.4) * 1.45;
         float ct = cos(theta);
-        float ellipse = 52.0 + 9.5 * ct * ct;
-        float southFactor = sin(theta);
-        float pierCalm = 1.0 - smoothstep(0.92, 1.0, southFactor) * 0.82;
-        return ellipse + cove * pierCalm;
+        float st = sin(theta);
+        float pierCalm = 1.0 - smoothstep(0.84, 1.0, st) * 0.96;
+        float cove = sin(theta * 2.0 + uBasinB.y) * uBasinB.x
+                   + cos(theta * 3.0 + uBasinB.w) * uBasinB.z
+                   + sin(theta * 4.0 + uBasinC.y) * uBasinC.x
+                   + sin(theta * 5.0 + uBasinC.w) * uBasinC.z;
+        float pinch = uBasinD.x > 0.001 ? cos(theta * uBasinD.y + uBasinD.z) * uBasinD.x : 0.0;
+        float northBias = smoothstep(0.15, -0.85, st);
+        float northStretch = northBias * uBasinA.z;
+        float mouthFlare = northBias * (0.45 + 0.55 * ct * ct) * uBasinA.w;
+        float baseEllipse = uBasinA.x + uBasinA.y * ct * ct;
+        float baseTarget = 52.0 * (1.0 - pierCalm) + (baseEllipse + northStretch + mouthFlare) * pierCalm;
+        return clamp(baseTarget + (cove - pinch) * pierCalm, 20.0, 82.0);
       }
 
       float lakeWaterDist(vec2 wp) {
@@ -289,18 +306,31 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
       uniform float uRippleStrength;
       uniform vec3 uLanternPos;
       uniform float uLanternIntensity;
+      uniform vec4 uBasinA;
+      uniform vec4 uBasinB;
+      uniform vec4 uBasinC;
+      uniform vec4 uBasinD;
+      uniform vec3 uCurrentVec;
 
       varying vec3 vWorldPos;
       varying vec3 vWaveNormal;
       varying float vCrest;
 
       float lakeRadiusAtAngle(float theta) {
-        float cove = sin(theta * 2.0 - 0.35) * 4.2 + cos(theta * 3.0 + 0.8) * 3.1 + sin(theta * 5.0 + 1.4) * 1.45;
         float ct = cos(theta);
-        float ellipse = 52.0 + 9.5 * ct * ct;
-        float southFactor = sin(theta);
-        float pierCalm = 1.0 - smoothstep(0.92, 1.0, southFactor) * 0.82;
-        return ellipse + cove * pierCalm;
+        float st = sin(theta);
+        float pierCalm = 1.0 - smoothstep(0.84, 1.0, st) * 0.96;
+        float cove = sin(theta * 2.0 + uBasinB.y) * uBasinB.x
+                   + cos(theta * 3.0 + uBasinB.w) * uBasinB.z
+                   + sin(theta * 4.0 + uBasinC.y) * uBasinC.x
+                   + sin(theta * 5.0 + uBasinC.w) * uBasinC.z;
+        float pinch = uBasinD.x > 0.001 ? cos(theta * uBasinD.y + uBasinD.z) * uBasinD.x : 0.0;
+        float northBias = smoothstep(0.15, -0.85, st);
+        float northStretch = northBias * uBasinA.z;
+        float mouthFlare = northBias * (0.45 + 0.55 * ct * ct) * uBasinA.w;
+        float baseEllipse = uBasinA.x + uBasinA.y * ct * ct;
+        float baseTarget = 52.0 * (1.0 - pierCalm) + (baseEllipse + northStretch + mouthFlare) * pierCalm;
+        return clamp(baseTarget + (cove - pinch) * pierCalm, 20.0, 82.0);
       }
 
       float lakeWaterDist(vec2 wp) {
@@ -350,9 +380,13 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
         mat2 rot1 = mat2(0.809, 0.588, -0.588, 0.809);   // ~36 deg
         mat2 rot2 = mat2(0.545, -0.839, 0.839, 0.545);   // ~-57 deg
 
-        vec2 uv1 = wp * 0.048 + vec2(uTime * drift * 0.85, uTime * drift * 0.42);
-        vec2 uv2 = (rot1 * wp) * 0.131 + vec2(-uTime * drift * 0.64, uTime * drift * 0.78);
-        vec2 uv3 = (rot2 * wp) * 0.317 + vec2(uTime * drift * 0.48, -uTime * drift * 0.55);
+        float currSpeed = uCurrentVec.z;
+        float currChannel = smoothstep(1.5, 16.0, shoreDist);
+        vec2 currDrift = uCurrentVec.xy * (currSpeed * 0.14 * currChannel);
+
+        vec2 uv1 = wp * 0.048 + vec2(uTime * drift * 0.85, uTime * drift * 0.42) - currDrift * uTime;
+        vec2 uv2 = (rot1 * wp) * 0.131 + vec2(-uTime * drift * 0.64, uTime * drift * 0.78) - (rot1 * currDrift) * uTime * 1.15;
+        vec2 uv3 = (rot2 * wp) * 0.317 + vec2(uTime * drift * 0.48, -uTime * drift * 0.55) - (rot2 * currDrift) * uTime * 0.9;
 
         vec3 n1 = texture2D(uNormalMap, uv1).rgb * 2.0 - 1.0;
         vec3 n2 = texture2D(uNormalMap, uv2).rgb * 2.0 - 1.0;
@@ -500,8 +534,19 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
                          * foamBreakup;
         float contactFoam = clamp(postRing * 0.28 + boatFoam * 0.22, 0.0, 0.35);
 
+        // Subtle animated silver river-current streaks inside main stream (calm inside backwaters/coves)
+        float flowFoam = 0.0;
+        if (currSpeed > 0.12) {
+          vec2 fDir = normalize(uCurrentVec.xy + vec2(0.0001, 0.0));
+          vec2 fPerp = vec2(-fDir.y, fDir.x);
+          float along = dot(wp, fDir) * 0.24 - uTime * (0.45 + currSpeed * 0.95);
+          float across = dot(wp, fPerp) * 1.15;
+          float streak = vnoise(vec2(along, across)) * vnoise(vec2(along * 2.1 + 3.7, across * 0.75 - 1.2));
+          flowFoam = smoothstep(0.46, 0.74, streak) * currChannel * clamp(currSpeed * 0.48, 0.0, 0.38);
+        }
+
         float windWhitecap = smoothstep(0.68, 0.98, vCrest + n2.x * 0.22) * smoothstep(4.5, 11.0, uWindSpeed) * 0.44;
-        float totalFoam = clamp(shoreFoam + contactFoam + windWhitecap + bobFoam, 0.0, 0.8);
+        float totalFoam = clamp(shoreFoam + contactFoam + windWhitecap + bobFoam + flowFoam, 0.0, 0.82);
         vec3 foamColor = mix(vec3(0.78, 0.86, 0.90), vec3(0.98, 0.99, 1.0), clamp(uSunIntensity * 0.45, 0.3, 1.0));
         col = mix(col, foamColor, totalFoam);
 

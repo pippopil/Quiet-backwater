@@ -52,8 +52,11 @@ import {
 } from './shaders';
 import { createTextureBundle, type TextureBundle } from './textures';
 import {
+  MAX_LOOK_PITCH,
+  MIN_LOOK_PITCH,
   computeLookForward,
   stepCharacterOrientation,
+  wrapAngleTwoPi,
 } from './characterControls';
 import {
   AdaptiveResolutionController,
@@ -73,13 +76,16 @@ import {
   createBaseFishingObstacles,
   createHomeObstacles,
   directionTowardLakeWater,
+  getRiverCurrentVector,
   homeGroundY,
   isPointOverWater,
   lakeRadiusAtAngle,
   lakeSignedLandDist,
   resolveAnglerMovement,
+  setActiveBasinShape,
   shoreHeightAt,
   type CircleObstacle,
+  type CurrentSample,
   type WorldObstacle,
 } from './worldPhysics';
 import {
@@ -496,6 +502,25 @@ export class FishingWorld3D {
     { group: THREE.Group; flagPivot: THREE.Group; status: 'armed' | 'flag_up'; phase: number }
   >();
 
+  // 3D Crayfish Trap Floating Buoy Markers («раколовки»)
+  private crayfishTrapsGroup: THREE.Group;
+  private crayfishTrapMeshes = new Map<
+    string,
+    { group: THREE.Group; buoyMat: THREE.MeshStandardMaterial; status: 'soaking' | 'ready'; phase: number }
+  >();
+
+  // Direct touch/mouse swipe-to-turn state on WebGL canvas
+  private dragPointerId: number | null = null;
+  private dragLastX = 0;
+  private dragLastY = 0;
+  private boundPointerDown: ((e: PointerEvent) => void) | null = null;
+  private boundPointerMove: ((e: PointerEvent) => void) | null = null;
+  private boundPointerUp: ((e: PointerEvent) => void) | null = null;
+
+  // River current drift offset accumulated while bobber/lure floats in water
+  private currentDriftX = 0;
+  private currentDriftZ = 0;
+
   // Dynamic Lighting & Atmospheric Sky
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -726,7 +751,10 @@ export class FishingWorld3D {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
+    this.renderer.domElement.style.cursor = 'grab';
     container.appendChild(this.renderer.domElement);
+    this.attachSwipeLookListeners();
 
     // Scene & Camera
     this.scene = new THREE.Scene();
@@ -858,11 +886,14 @@ export class FishingWorld3D {
     this.scene.add(this.homeGroup);
     this.buildHomeCourtyard();
 
-    // Build Fishing World Group (Full 360° Open-World Lake Basin)
+    // Build Fishing World Group (Full 360° Open-World Lake / River Basin)
+    setActiveBasinShape(initialWater.shapeType);
     this.fishingGroup = new THREE.Group();
     this.scene.add(this.fishingGroup);
     this.lakePropsGroup = new THREE.Group();
     this.fishingGroup.add(this.lakePropsGroup);
+    this.crayfishTrapsGroup = new THREE.Group();
+    this.fishingGroup.add(this.crayfishTrapsGroup);
 
     // Realistic GLSL Gerstner-Wave + Normal-Mapped Fresnel Water covering the entire 360° lake
     const waterSegs = this.isSoftwareGl ? 64 : 104;
@@ -1963,6 +1994,84 @@ export class FishingWorld3D {
     return { x: this.lurePos.x, z: this.lurePos.z };
   }
 
+  public getCurrentSampleAtLure(): CurrentSample {
+    return getRiverCurrentVector(this.lurePos.x, this.lurePos.z, this.currentWater);
+  }
+
+  private attachSwipeLookListeners(): void {
+    const dom = this.renderer.domElement;
+    this.boundPointerDown = (e: PointerEvent) => {
+      if (this.shellState !== 'playing') return;
+      if (this.sceneMode === 'driving') return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      this.dragPointerId = e.pointerId;
+      this.dragLastX = e.clientX;
+      this.dragLastY = e.clientY;
+      dom.style.cursor = 'grabbing';
+      try {
+        dom.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture unsupported
+      }
+    };
+
+    this.boundPointerMove = (e: PointerEvent) => {
+      if (this.dragPointerId !== e.pointerId) return;
+      const dx = e.clientX - this.dragLastX;
+      const dy = e.clientY - this.dragLastY;
+      this.dragLastX = e.clientX;
+      this.dragLastY = e.clientY;
+      if (this.shellState !== 'playing' || this.sceneMode === 'driving') return;
+
+      const yawScale = 0.0052 * this.touchSensitivity;
+      const pitchScale = 0.0038 * this.touchSensitivity;
+
+      if (this.sceneMode === 'spearfishing') {
+        this.spearYaw -= dx * yawScale;
+        this.spearPitch = THREE.MathUtils.clamp(this.spearPitch - dy * pitchScale, -0.85, 0.85);
+      } else if (this.sceneMode === 'home') {
+        this.anglerYaw = wrapAngleTwoPi(this.anglerYaw - dx * yawScale);
+        this.anglerPitch = THREE.MathUtils.clamp(
+          this.anglerPitch - dy * pitchScale,
+          MIN_LOOK_PITCH,
+          MAX_LOOK_PITCH,
+        );
+      } else {
+        // Fishing mode: drag right => turn right (natural swipe-to-look)
+        if (this.fishingSync.phase === 'idle') {
+          this.anglerYaw = wrapAngleTwoPi(this.anglerYaw - dx * yawScale);
+        } else {
+          this.lookYawOffset = THREE.MathUtils.clamp(
+            this.lookYawOffset - dx * yawScale,
+            -Math.PI,
+            Math.PI,
+          );
+        }
+        this.anglerPitch = THREE.MathUtils.clamp(
+          this.anglerPitch - dy * pitchScale,
+          MIN_LOOK_PITCH,
+          MAX_LOOK_PITCH,
+        );
+      }
+    };
+
+    this.boundPointerUp = (e: PointerEvent) => {
+      if (this.dragPointerId !== e.pointerId) return;
+      this.dragPointerId = null;
+      dom.style.cursor = 'grab';
+      try {
+        dom.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+    };
+
+    dom.addEventListener('pointerdown', this.boundPointerDown);
+    dom.addEventListener('pointermove', this.boundPointerMove);
+    dom.addEventListener('pointerup', this.boundPointerUp);
+    dom.addEventListener('pointercancel', this.boundPointerUp);
+  }
+
   public getAimedCastPosition(distanceM: number): { x: number; z: number } {
     const activeYaw =
       this.fishingSync.phase === 'idle' || this.fishingSync.phase === 'charging'
@@ -2138,6 +2247,8 @@ export class FishingWorld3D {
 
     if (sync.phase === 'casting' && prevPhase !== 'casting') {
       this.castAnimT = 0;
+      this.currentDriftX = 0;
+      this.currentDriftZ = 0;
       // Support casting into water from ANY bank around the 360° lake!
       const testDist = Math.max(8, sync.castDistanceM * 0.85);
       const testX = this.anglerPos.x + Math.sin(this.anglerYaw) * testDist;
@@ -2162,6 +2273,8 @@ export class FishingWorld3D {
     }
     if (sync.phase === 'idle' && prevPhase !== 'idle') {
       this.lookYawOffset = 0;
+      this.currentDriftX = 0;
+      this.currentDriftZ = 0;
     }
     if (sync.fight) {
       const sp = FISH_BY_ID[sync.fight.speciesId];
@@ -2624,6 +2737,64 @@ export class FishingWorld3D {
       this.iceTipUpMeshes.set(tu.id, { group, flagPivot, status: tu.status, phase: i * 1.3 });
     }
     this.container.dataset.tipUpCount = String(tipUps.length);
+  }
+
+  public syncCrayfishTraps(
+    traps: Array<{ id: string; x: number; z: number; status: 'soaking' | 'ready' }>,
+  ): void {
+    const activeIds = new Set(traps.map((t) => t.id));
+    for (const [id, entry] of this.crayfishTrapMeshes.entries()) {
+      if (!activeIds.has(id)) {
+        this.crayfishTrapsGroup.remove(entry.group);
+        entry.buoyMat.dispose();
+        this.crayfishTrapMeshes.delete(id);
+      }
+    }
+
+    for (let i = 0; i < traps.length; i++) {
+      const tr = traps[i];
+      const existing = this.crayfishTrapMeshes.get(tr.id);
+      if (existing) {
+        existing.group.position.set(tr.x, 0.04, tr.z);
+        existing.status = tr.status;
+        continue;
+      }
+
+      const group = new THREE.Group();
+      group.position.set(tr.x, 0.04, tr.z);
+
+      const buoyMat = new THREE.MeshStandardMaterial({
+        color: tr.status === 'ready' ? 0xf59e0b : 0xe0522b,
+        emissive: tr.status === 'ready' ? 0xb45309 : 0x220c05,
+        emissiveIntensity: tr.status === 'ready' ? 0.9 : 0.15,
+        roughness: 0.35,
+      });
+      const buoy = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.36, 12), buoyMat);
+      buoy.position.y = 0.08;
+      buoy.castShadow = true;
+
+      const stripe = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.155, 0.165, 0.07, 12),
+        new THREE.MeshStandardMaterial({ color: 0xf4f7f5, roughness: 0.45 }),
+      );
+      stripe.position.y = 0.13;
+
+      const stick = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.014, 0.014, 0.42, 6),
+        new THREE.MeshStandardMaterial({ color: 0x3b444b, roughness: 0.6 }),
+      );
+      stick.position.y = 0.36;
+
+      group.add(buoy, stripe, stick);
+      this.crayfishTrapsGroup.add(group);
+      this.crayfishTrapMeshes.set(tr.id, {
+        group,
+        buoyMat,
+        status: tr.status,
+        phase: i * 1.7,
+      });
+    }
+    this.container.dataset.crayfishTrapCount = String(traps.length);
   }
 
   public clearIceHole(): void {
@@ -3692,7 +3863,84 @@ export class FishingWorld3D {
     this.roadPropsGroup.add(roadBushes);
   }
 
+  private syncBasinUniforms(water: WaterBody): void {
+    const shape = setActiveBasinShape(water.shapeType);
+    this.waterMat.uniforms.uBasinA.value.set(
+      shape.baseRadius,
+      shape.ellipseX,
+      shape.ellipseZ,
+      shape.mouthWidening,
+    );
+    this.waterMat.uniforms.uBasinB.value.set(
+      shape.h2Amp,
+      shape.h2Phase,
+      shape.h3Amp,
+      shape.h3Phase,
+    );
+    this.waterMat.uniforms.uBasinC.value.set(
+      shape.h4Amp,
+      shape.h4Phase,
+      shape.h5Amp,
+      shape.h5Phase,
+    );
+    this.waterMat.uniforms.uBasinD.value.set(
+      shape.pinchAmp,
+      shape.pinchFreq,
+      shape.pinchPhase,
+      0.0,
+    );
+    this.waterMat.uniforms.uCurrentVec.value.set(
+      shape.currentDirX,
+      shape.currentDirZ,
+      water.currentStrength,
+    );
+    this.container.dataset.waterShape = water.shapeType ?? 'pond_coves';
+    this.container.dataset.waterCurrent = water.currentStrength.toFixed(2);
+  }
+
+  private rebuildShoreMesh(): void {
+    const geo = this.shoreMesh.geometry as THREE.PlaneGeometry;
+    const posAttr = geo.attributes.position as THREE.BufferAttribute;
+    const colAttr = geo.attributes.color as THREE.BufferAttribute | undefined;
+    const lakeBedCol = new THREE.Color(0x3a372c);
+    const wetBankCol = new THREE.Color(0x6e624c);
+    const grassBankCol = new THREE.Color(0xc4d4b0);
+    const forestFloorCol = new THREE.Color(0x889978);
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const worldX = posAttr.getX(i) + LAKE_CENTER_X;
+      const worldZ = posAttr.getZ(i) + LAKE_CENTER_Z;
+      const y = shoreHeightAt(worldX, worldZ);
+      posAttr.setY(i, y);
+
+      if (colAttr) {
+        if (y < -0.15) {
+          _color.copy(lakeBedCol).lerp(wetBankCol, THREE.MathUtils.clamp((y + 1.4) / 1.25, 0, 1));
+        } else if (y < 0.42) {
+          _color.copy(wetBankCol).lerp(grassBankCol, THREE.MathUtils.clamp((y + 0.15) / 0.57, 0, 1));
+        } else if (y < 2.2) {
+          _color.copy(grassBankCol).lerp(forestFloorCol, THREE.MathUtils.clamp((y - 0.42) / 1.78, 0, 1));
+        } else {
+          _color.copy(forestFloorCol);
+        }
+        colAttr.setXYZ(i, _color.r, _color.g, _color.b);
+      }
+    }
+    posAttr.needsUpdate = true;
+    if (colAttr) colAttr.needsUpdate = true;
+    geo.computeVertexNormals();
+  }
+
   private rebuildWaterEnvironment(water: WaterBody): void {
+    this.syncBasinUniforms(water);
+    this.rebuildShoreMesh();
+
+    // Snap angler back to pier if shore moved over their old standing position
+    if (this.anglerPos.z < -10.5 && !this.inBoat && lakeSignedLandDist(this.anglerPos.x, this.anglerPos.z) < 0.75) {
+      this.anglerPos.set(0, PIER_DECK_Y, -7.8);
+      this.anglerYaw = Math.PI;
+    }
+
     while (this.lakePropsGroup.children.length > 0) {
       this.lakePropsGroup.remove(this.lakePropsGroup.children[0]);
     }
@@ -4412,6 +4660,24 @@ export class FishingWorld3D {
       }
     }
 
+    // Animate 3D floating crayfish trap buoys (calm bob when soaking, amber pulse when ready)
+    if (this.crayfishTrapMeshes.size > 0) {
+      for (const entry of this.crayfishTrapMeshes.values()) {
+        const bob = Math.sin(this.elapsed * (entry.status === 'ready' ? 4.2 : 1.8) + entry.phase) * 0.045;
+        entry.group.position.y = 0.04 + bob;
+        entry.group.rotation.z = Math.sin(this.elapsed * 1.4 + entry.phase) * 0.1;
+        if (entry.status === 'ready') {
+          entry.buoyMat.color.setHex(0xf59e0b);
+          entry.buoyMat.emissive.setHex(0xd97706);
+          entry.buoyMat.emissiveIntensity = 0.65 + 0.45 * Math.sin(this.elapsed * 5.0 + entry.phase);
+        } else {
+          entry.buoyMat.color.setHex(0xe0522b);
+          entry.buoyMat.emissive.setHex(0x220c05);
+          entry.buoyMat.emissiveIntensity = 0.15;
+        }
+      }
+    }
+
     // 1. Title screen scenic composition framing pier, lifelike human angler, shimmering water & forest
     if (this.shellState === 'title') {
       const a = this.elapsed * 0.14;
@@ -4729,8 +4995,34 @@ export class FishingWorld3D {
             this.elapsed,
           );
 
-    const targetLureX = this.anglerPos.x + fwdX * activeDist + fwdZ * lateralOffset;
-    const targetLureZ = this.anglerPos.z + fwdZ * activeDist - fwdX * lateralOffset;
+    // Accumulate gentle river current drift on floating bobber / slow lure in rivers
+    if (
+      (sync.phase === 'waiting' || sync.phase === 'biting') &&
+      sync.rigType !== 'ice' &&
+      this.currentWater.currentStrength > 0.08
+    ) {
+      const sample = getRiverCurrentVector(this.lurePos.x, this.lurePos.z, this.currentWater);
+      const rigDriftFactor =
+        sync.rigType === 'float' ? 1.15 : sync.rigType === 'spinning' ? 0.55 : 0.18;
+      const stepX = sample.vx * rigDriftFactor * 0.55 * dt;
+      const stepZ = sample.vz * rigDriftFactor * 0.55 * dt;
+      const maxDrift = sync.rigType === 'float' ? 9.5 : 4.2;
+      const candX = this.currentDriftX + stepX;
+      const candZ = this.currentDriftZ + stepZ;
+      if (Math.hypot(candX, candZ) < maxDrift) {
+        const testWX = this.anglerPos.x + fwdX * activeDist + fwdZ * lateralOffset + candX;
+        const testWZ = this.anglerPos.z + fwdZ * activeDist - fwdX * lateralOffset + candZ;
+        if (isPointOverWater(testWX, testWZ, 1.4)) {
+          this.currentDriftX = candX;
+          this.currentDriftZ = candZ;
+        }
+      }
+    }
+
+    const driftApplyX = sync.phase === 'waiting' || sync.phase === 'biting' ? this.currentDriftX : 0;
+    const driftApplyZ = sync.phase === 'waiting' || sync.phase === 'biting' ? this.currentDriftZ : 0;
+    const targetLureX = this.anglerPos.x + fwdX * activeDist + fwdZ * lateralOffset + driftApplyX;
+    const targetLureZ = this.anglerPos.z + fwdZ * activeDist - fwdX * lateralOffset + driftApplyZ;
 
     const showRigInWater =
       sync.phase === 'casting' ||
@@ -5680,6 +5972,17 @@ export class FishingWorld3D {
       document.removeEventListener('visibilitychange', this.visibilityHandler);
       this.visibilityHandler = null;
     }
+    const dom = this.renderer.domElement;
+    if (this.boundPointerDown) dom.removeEventListener('pointerdown', this.boundPointerDown);
+    if (this.boundPointerMove) dom.removeEventListener('pointermove', this.boundPointerMove);
+    if (this.boundPointerUp) {
+      dom.removeEventListener('pointerup', this.boundPointerUp);
+      dom.removeEventListener('pointercancel', this.boundPointerUp);
+    }
+    for (const entry of this.crayfishTrapMeshes.values()) {
+      entry.buoyMat.dispose();
+    }
+    this.crayfishTrapMeshes.clear();
     this.resizeObserver.disconnect();
     this.trunkGeo.dispose();
     this.pineCanopyGeo.dispose();

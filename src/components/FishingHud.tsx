@@ -29,9 +29,8 @@ import {
   Thermometer,
   Waves,
   Wind,
-  Zap,
 } from 'lucide-react';
-import { LookJoystick, MovementDpad } from './TouchControls';
+import { MovementDpad } from './TouchControls';
 import { EchoSounderWidget } from './EchoSounderWidget';
 import type { SonarProfile } from '../game/echoSounder';
 import type { EchoSounderItem } from '../game/types';
@@ -384,6 +383,12 @@ interface FishingHudProps {
   tipUpCapacity?: number;
   flaggedTipUpCount?: number;
   liveBaits?: Array<{ id: string; name: string; count: number }>;
+  crayfishTrapCount?: number;
+  crayfishTrapCapacity?: number;
+  readyCrayfishTrapCount?: number;
+  crayfishBaits?: Array<{ id: string; name: string; count: number }>;
+  currentZoneLabel?: string;
+  currentSpeed?: number;
   onToggleCamera: () => void;
   onToggleRodEquipped: () => void;
   onOpenPhotoMode: () => void;
@@ -405,11 +410,11 @@ interface FishingHudProps {
   onIceJig: () => void;
   onPlaceTipUp?: (liveBaitId: string) => void;
   onCheckFlaggedTipUp?: () => void;
+  onPlaceCrayfishTrap?: (baitId: string) => void;
+  onCheckReadyCrayfishTrap?: () => void;
   onMoveInput: (x: number, y: number) => void;
-  onLookInput: (lookX: number, lookY: number) => void;
   onPrimaryActionDown: () => void;
   onPrimaryActionUp: () => void;
-  onHookSet: () => void;
   onUseLandingNet: () => void;
   onRetrieveLine: () => void;
   onChangeDrag: (drag: number) => void;
@@ -452,6 +457,12 @@ export function FishingHud({
   tipUpCapacity = 0,
   flaggedTipUpCount = 0,
   liveBaits = [],
+  crayfishTrapCount = 0,
+  crayfishTrapCapacity = 0,
+  readyCrayfishTrapCount = 0,
+  crayfishBaits = [],
+  currentZoneLabel = '',
+  currentSpeed = 0,
   onToggleCamera,
   onToggleRodEquipped,
   onOpenPhotoMode,
@@ -473,11 +484,11 @@ export function FishingHud({
   onIceJig,
   onPlaceTipUp,
   onCheckFlaggedTipUp,
+  onPlaceCrayfishTrap,
+  onCheckReadyCrayfishTrap,
   onMoveInput,
-  onLookInput,
   onPrimaryActionDown,
   onPrimaryActionUp,
-  onHookSet,
   onUseLandingNet,
   onRetrieveLine,
   onChangeDrag,
@@ -488,6 +499,7 @@ export function FishingHud({
 }: FishingHudProps) {
   const [tackleOpen, setTackleOpen] = useState(false);
   const [tipUpPickerOpen, setTipUpPickerOpen] = useState(false);
+  const [crayfishPickerOpen, setCrayfishPickerOpen] = useState(false);
   const [weatherOpen, setWeatherOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -541,7 +553,6 @@ export function FishingHud({
         : '→';
 
   const isHardcore = Boolean(save.hardcoreMode);
-  const showHookSetButton = !isHardcore && (phase === 'waiting' || phase === 'biting');
   const spearAccess = canAccessSpearfishing(save);
 
   const primaryLabel =
@@ -555,33 +566,28 @@ export function FishingHud({
         ? `Сила ${Math.round(castPower * 100)}%`
         : phase === 'casting'
           ? 'Летит...'
-          : phase === 'waiting' || (phase === 'biting' && isHardcore)
+          : phase === 'biting'
             ? rod.rigType === 'spinning'
-              ? 'Проводка'
-              : rod.rigType === 'ice'
-                ? 'Подмотать'
-                : 'Подмотать'
-            : phase === 'biting'
+              ? 'ПРОВОДКА!'
+              : 'ПОДМОТАТЬ!'
+            : phase === 'waiting'
               ? rod.rigType === 'spinning'
                 ? 'Проводка'
                 : 'Подмотать'
               : 'МОТАТЬ';
 
   const primaryButtonClass =
-    phase === 'fighting'
-      ? 'bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] border-2 border-[#fff0c2]'
-      : rod.rigType === 'spinning'
-        ? 'bg-[#1f6a75] hover:bg-[#28818f] text-[#f2fafb] border border-[#82d9e4]/50'
-        : rod.rigType === 'ice'
-          ? 'bg-[#1c5978] hover:bg-[#257196] text-[#eef9ff] border border-[#8cd6f5]/55'
-          : rod.rigType === 'feeder'
-            ? 'bg-[#6b4d2a] hover:bg-[#825e35] text-[#faf5ec] border border-[#dfb885]/45'
-            : 'bg-[#2a6b4e] hover:bg-[#347f5d] text-[#f4f7f2] border border-[#72b895]/45';
-
-  const hookSetButtonClass =
     phase === 'biting'
-      ? 'bg-[#e0522b] hover:bg-[#ef6139] text-white border-2 border-[#ffd494] shadow-2xl'
-      : 'bg-[#2c3329] hover:bg-[#3b4536] text-[#f3dfb0] border border-[#d4a853]/65 shadow-xl';
+      ? 'bg-[#e0522b] hover:bg-[#ef6139] text-white border-2 border-[#ffd494] shadow-2xl animate-pulse'
+      : phase === 'fighting'
+        ? 'bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] border-2 border-[#fff0c2]'
+        : rod.rigType === 'spinning'
+          ? 'bg-[#1f6a75] hover:bg-[#28818f] text-[#f2fafb] border border-[#82d9e4]/50'
+          : rod.rigType === 'ice'
+            ? 'bg-[#1c5978] hover:bg-[#257196] text-[#eef9ff] border border-[#8cd6f5]/55'
+            : rod.rigType === 'feeder'
+              ? 'bg-[#6b4d2a] hover:bg-[#825e35] text-[#faf5ec] border border-[#dfb885]/45'
+              : 'bg-[#2a6b4e] hover:bg-[#347f5d] text-[#f4f7f2] border border-[#72b895]/45';
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between gap-1.5 hud-safe-inset overflow-hidden">
@@ -683,6 +689,17 @@ export function FishingHud({
                   <span className="ml-1 text-[#f08b65] font-bold">Выбито</span>
                 )}
               </span>
+              {water.currentStrength > 0.08 && currentZoneLabel && (
+                <>
+                  <span aria-hidden="true" className="text-white/25 hidden md:inline">·</span>
+                  <span
+                    data-testid="hud-current-badge"
+                    className="hidden md:inline text-[#7cd6ed] whitespace-nowrap truncate"
+                  >
+                    {currentZoneLabel}
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -722,6 +739,12 @@ export function FishingHud({
                   Точка: {spotActivity.label}
                 </div>
               )}
+              {water.currentStrength > 0.08 && (
+                <div className="text-[10px] font-mono-num text-[#8ad8ec] flex items-center justify-between gap-2 pt-1 border-t border-white/10">
+                  <span>{currentZoneLabel || 'Течение реки'}</span>
+                  <span>{currentSpeed.toFixed(1)} м/с</span>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -755,7 +778,7 @@ export function FishingHud({
             }}
             aria-label="Квесты и задания"
             title="Ежедневные, недельные и месячные квесты"
-            className="hud-panel hud-compact-utility-icon hover:border-[#d4a853]/60 relative w-9 sm:w-auto sm:px-2.5 h-9 sm:h-10 rounded-xl flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f0f5f0] cursor-pointer whitespace-nowrap shrink-0"
+            className="hud-panel hud-compact-utility-btn hover:border-[#d4a853]/60 relative px-2 sm:px-2.5 md:px-3 h-9 sm:h-10 rounded-xl flex items-center justify-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f0f5f0] cursor-pointer whitespace-nowrap shrink-0"
           >
             <ScrollText className="w-4 h-4 text-[#e8bc5c] shrink-0" />
             <span className="hidden md:inline">Квесты</span>
@@ -878,174 +901,6 @@ export function FishingHud({
           </button>
         )}
 
-        {/* Unified Collapsible Instruments Dock (replaces separate stacked Depth + Echo Sounder boxes) */}
-        <div
-          data-testid="hud-instruments-dock"
-          className="pointer-events-auto absolute right-0 top-1 sm:top-2 z-10 flex flex-col items-end"
-        >
-          <div className="hud-panel rounded-xl border-[#6ec2cf]/35 overflow-hidden w-[184px] sm:w-[208px]">
-            <button
-              type="button"
-              data-testid="instruments-toggle"
-              aria-expanded={instrumentsOpen}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                setInstrumentsOpen((v) => !v);
-                setMoreMenuOpen(false);
-                setWeatherOpen(false);
-              }}
-              className="w-full px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[11px] font-semibold text-[#e6f3f2] hover:bg-white/5 cursor-pointer"
-            >
-              <span className="flex items-center gap-1.5 min-w-0 font-mono-num">
-                {equippedEchoSounder ? (
-                  <Radar className="w-3.5 h-3.5 text-[#6be0b2] shrink-0" />
-                ) : (
-                  <Gauge className="w-3.5 h-3.5 text-[#7fd2de] shrink-0" />
-                )}
-                <span className="truncate">
-                  {activeBaitDepthM.toFixed(1)}/{castDepthM.toFixed(1)}м
-                </span>
-                {sonarProfile?.hasCatfishSignal && (
-                  <span className="text-[9px] font-bold text-[#ffb84d] shrink-0">СОМ</span>
-                )}
-              </span>
-              {instrumentsOpen ? (
-                <ChevronUp className="w-3.5 h-3.5 text-[#9fbab4] shrink-0" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5 text-[#9fbab4] shrink-0" />
-              )}
-            </button>
-
-            {instrumentsOpen && (
-              <div className="border-t border-white/10 p-2 space-y-2">
-                {equippedEchoSounder && sonarProfile && (
-                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-black/35 text-[10px] font-semibold">
-                    <button
-                      type="button"
-                      data-testid="instrument-tab-sonar"
-                      onClick={() => setInstrumentTab('sonar')}
-                      className={`flex-1 py-1 rounded-md cursor-pointer transition-colors ${
-                        instrumentTab === 'sonar'
-                          ? 'bg-[#194a42] text-[#a7f2d0]'
-                          : 'text-[#9eb5af] hover:text-white'
-                      }`}
-                    >
-                      Эхолот
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="instrument-tab-depth"
-                      onClick={() => setInstrumentTab('depth')}
-                      className={`flex-1 py-1 rounded-md cursor-pointer transition-colors ${
-                        instrumentTab === 'depth'
-                          ? 'bg-[#1c4b59] text-[#a9ebf7]'
-                          : 'text-[#9eb5af] hover:text-white'
-                      }`}
-                    >
-                      Глубина
-                    </button>
-                  </div>
-                )}
-
-                {equippedEchoSounder && sonarProfile && instrumentTab === 'sonar' ? (
-                  <EchoSounderWidget
-                    sonar={equippedEchoSounder}
-                    profile={sonarProfile}
-                    castDepthM={castDepthM}
-                    embedded
-                  />
-                ) : (
-                  <div data-testid="bait-depth-window" className="flex items-stretch gap-2">
-                    <div
-                      className="relative w-3 rounded-full overflow-hidden border border-white/20 shrink-0"
-                      style={{
-                        background:
-                          'linear-gradient(180deg, rgba(64,174,196,0.9) 0%, rgba(28,96,118,0.92) 62%, rgba(72,56,36,0.96) 100%)',
-                      }}
-                      aria-hidden="true"
-                    >
-                      <div className="absolute inset-x-0 top-1/3 border-t border-dashed border-white/25" />
-                      <div className="absolute inset-x-0 top-2/3 border-t border-dashed border-white/25" />
-                      <div
-                        className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-[#ffd678] border border-[#14201a] shadow"
-                        style={{ top: `${depthMarkerPct}%` }}
-                      />
-                    </div>
-
-                    <div className="flex-1 min-w-0 flex flex-col justify-between gap-1">
-                      <div className="leading-tight">
-                        <div className="text-[10px] text-[#a9c1b1]">
-                          {rod.rigType === 'spinning'
-                            ? 'Блесна'
-                            : rod.rigType === 'feeder'
-                              ? 'Кормушка'
-                              : rod.rigType === 'ice'
-                                ? 'Мормышка'
-                                : 'Наживка'}
-                        </div>
-                        <div
-                          data-testid="bait-depth-value"
-                          className="font-mono-num text-sm font-bold text-[#f7e2aa]"
-                        >
-                          {activeBaitDepthM.toFixed(1)} м
-                        </div>
-                        <div
-                          data-testid="bait-depth-layer"
-                          className="text-[10px] font-semibold text-[#84d8e2] truncate"
-                        >
-                          {feedingLayerLabel}
-                        </div>
-                      </div>
-
-                      {rod.rigType === 'float' || rod.rigType === 'ice' ? (
-                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/10 font-mono-num">
-                          <button
-                            type="button"
-                            data-testid="depth-window-minus"
-                            disabled={phase !== 'idle' || floatDepthM <= 0.45}
-                            onClick={() =>
-                              onChangeFloatDepth(Math.max(0.4, Math.round((floatDepthM - 0.2) * 10) / 10))
-                            }
-                            title="Уменьшить глубину спуска"
-                            className="w-6 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer text-xs"
-                          >
-                            −
-                          </button>
-                          <span className="text-[10px] text-[#c3d5c6]">
-                            {rod.rigType === 'ice' ? 'Глубина' : 'Спуск'}
-                          </span>
-                          <button
-                            type="button"
-                            data-testid="depth-window-plus"
-                            disabled={phase !== 'idle' || floatDepthM >= 4.45}
-                            onClick={() =>
-                              onChangeFloatDepth(Math.min(4.5, Math.round((floatDepthM + 0.2) * 10) / 10))
-                            }
-                            title="Увеличить глубину спуска"
-                            className="w-6 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer text-xs"
-                          >
-                            +
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="text-[9px] text-[#9eb4a5] pt-0.5 border-t border-white/10 leading-tight">
-                          {rod.rigType === 'feeder'
-                            ? 'Строго со дна'
-                            : phase === 'idle'
-                              ? `Горизонт: ~${lureProfile.cruiseDepthM.toFixed(1)} м`
-                              : lureProfile.isTopwater
-                                ? 'Поверхностная'
-                                : 'Пауза — тонет'}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
         {statusMessage && (
           <div className="absolute top-12 sm:top-2 left-1/2 -translate-x-1/2 hud-panel-warm px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-semibold text-[#f8e7c4] text-center max-w-[min(280px,84vw)] sm:max-w-md shrink-0 pointer-events-none z-20">
             {statusMessage}
@@ -1057,7 +912,7 @@ export function FishingHud({
             data-testid="bite-alert-banner"
             className="bg-[#c93e1d] border-2 border-[#ffd894] px-4 py-1.5 sm:px-5 sm:py-2 rounded-xl font-display text-lg sm:text-2xl font-bold tracking-wider text-white shadow-2xl shrink-0"
           >
-            КЛЮЁТ! ЖМИТЕ ПОДСЕЧКУ!
+            КЛЮЁТ! ЖМИТЕ ПОДМОТАТЬ!
           </div>
         )}
 
@@ -1225,6 +1080,18 @@ export function FishingHud({
             >
               <Flag className="w-3.5 h-3.5 fill-current shrink-0" />
               <span>ФЛАЖОК ({flaggedTipUpCount})! Проверить</span>
+            </button>
+          )}
+
+          {readyCrayfishTrapCount > 0 && onCheckReadyCrayfishTrap && phase !== 'fighting' && (
+            <button
+              type="button"
+              data-testid="crayfish-ready-alert-btn"
+              onClick={onCheckReadyCrayfishTrap}
+              className="rounded-xl px-3 py-1.5 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer bg-[#c96c24] hover:bg-[#e07d2f] text-white border border-[#ffd8ad] shadow-lg animate-pulse"
+            >
+              <Anchor className="w-3.5 h-3.5 shrink-0" />
+              <span>РАКОЛОВКА ({readyCrayfishTrapCount})! Вынуть</span>
             </button>
           )}
 
@@ -1419,26 +1286,96 @@ export function FishingHud({
                   )}
 
                   {!iceAvailable && (
-                    <button
-                      type="button"
-                      data-testid="spearfishing-entry-btn"
-                      onClick={() => {
-                        setActionsOpen(false);
-                        onEnterSpearfishing();
-                      }}
-                      className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
-                        spearAccess.allowed ? 'text-[#9ee8f2]' : 'text-[#9eb4a5]'
-                      }`}
-                    >
-                      <Waves className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {save.level < SPEARFISHING_UNLOCK_LEVEL
-                          ? `ПО (Ур. ${SPEARFISHING_UNLOCK_LEVEL})`
-                          : spearAccess.allowed
-                            ? 'Нырок (подвод. охота)'
-                            : 'ПО (нужно снаряж.)'}
-                      </span>
-                    </button>
+                    <>
+                      {onPlaceCrayfishTrap && (
+                        <div className="relative">
+                          <button
+                            type="button"
+                            data-testid="place-crayfish-trap-btn"
+                            onClick={() => {
+                              if (crayfishBaits.length === 1 && crayfishTrapCapacity > crayfishTrapCount) {
+                                onPlaceCrayfishTrap(crayfishBaits[0].id);
+                                setActionsOpen(false);
+                              } else {
+                                setCrayfishPickerOpen((v) => !v);
+                              }
+                            }}
+                            className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
+                              crayfishTrapCapacity > 0 && crayfishTrapCount < crayfishTrapCapacity
+                                ? 'text-[#ffd0a1]'
+                                : 'text-[#b7c4be]'
+                            }`}
+                          >
+                            <Anchor className="w-3.5 h-3.5 shrink-0 text-[#f2a359]" />
+                            <span>
+                              Раколовки {crayfishTrapCount}/{crayfishTrapCapacity}
+                            </span>
+                          </button>
+
+                          {crayfishPickerOpen && (
+                            <div
+                              data-testid="crayfish-bait-picker"
+                              className="mt-1.5 hud-panel-warm rounded-xl p-2 border border-[#e39b56]/55 space-y-1.5"
+                            >
+                              <div className="text-[11px] font-bold text-[#ffd2a6]">
+                                Поставить раколовку
+                              </div>
+                              {crayfishTrapCapacity <= 0 ? (
+                                <p className="text-[11px] text-[#c4b5a6]">
+                                  Купите раколовку в Магазине → «Раколовки».
+                                </p>
+                              ) : crayfishTrapCount >= crayfishTrapCapacity ? (
+                                <p className="text-[11px] text-[#c4b5a6]">
+                                  Все {crayfishTrapCapacity} раколовки уже стоят в воде.
+                                </p>
+                              ) : crayfishBaits.length === 0 ? (
+                                <p className="text-[11px] text-[#c4b5a6]">
+                                  Нет приманки! Купите в Магазине → «Раколовки».
+                                </p>
+                              ) : (
+                                crayfishBaits.map((cb) => (
+                                  <button
+                                    key={cb.id}
+                                    type="button"
+                                    data-testid={`place-crayfish-with-${cb.id}`}
+                                    onClick={() => {
+                                      onPlaceCrayfishTrap(cb.id);
+                                      setCrayfishPickerOpen(false);
+                                      setActionsOpen(false);
+                                    }}
+                                    className="w-full px-2 py-1.5 rounded-lg bg-[#1c2620] hover:bg-[#2a3b30] border border-white/10 text-left text-[11px] font-semibold text-[#edf3ee] flex items-center justify-between cursor-pointer"
+                                  >
+                                    <span className="truncate">{cb.name}</span>
+                                    <span className="font-mono-num text-[#e8bc5c] ml-1.5">{cb.count}</span>
+                                  </button>
+                                ))
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="spearfishing-entry-btn"
+                        onClick={() => {
+                          setActionsOpen(false);
+                          onEnterSpearfishing();
+                        }}
+                        className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
+                          spearAccess.allowed ? 'text-[#9ee8f2]' : 'text-[#9eb4a5]'
+                        }`}
+                      >
+                        <Waves className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {save.level < SPEARFISHING_UNLOCK_LEVEL
+                            ? `ПО (Ур. ${SPEARFISHING_UNLOCK_LEVEL})`
+                            : spearAccess.allowed
+                              ? 'Нырок (подвод. охота)'
+                              : 'ПО (нужно снаряж.)'}
+                        </span>
+                      </button>
+                    </>
                   )}
 
                   {onTalkToNpc && (
@@ -1592,23 +1529,8 @@ export function FishingHud({
             </div>
           )}
 
-          <div className="hud-compact-action-row flex flex-col items-end sm:flex-row sm:items-end gap-1.5 sm:gap-3">
+          <div className="hud-compact-action-row flex flex-col items-end sm:flex-row sm:items-end gap-1.5 sm:gap-2.5">
             <div className="hud-compact-action-cluster flex flex-col items-end sm:flex-row sm:items-center gap-1.5 sm:gap-2">
-              {showHookSetButton && (
-                <button
-                  type="button"
-                  data-testid="fishing-hookset-btn"
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    onHookSet();
-                  }}
-                  className={`touch-none select-none hud-compact-action-btn min-w-[138px] sm:min-w-[150px] h-11 sm:h-14 px-3.5 sm:px-5 rounded-2xl font-display text-sm sm:text-xl font-bold tracking-wide flex items-center justify-center gap-1.5 cursor-pointer transition-transform active:scale-95 ${hookSetButtonClass}`}
-                >
-                  <Zap className="w-4 h-4 sm:w-5 sm:h-5" />
-                  <span>{phase === 'biting' ? 'ПОДСЕЧЬ!' : 'Подсечь'}</span>
-                </button>
-              )}
-
               {phase === 'fighting' && fight?.needsLandingNetNow && (
                 <button
                   type="button"
@@ -1673,7 +1595,7 @@ export function FishingHud({
                       onPrimaryActionUp();
                     }
                   }}
-                  className={`touch-none select-none hud-compact-action-btn min-w-[98px] sm:min-w-[158px] h-11 sm:h-14 px-3 sm:px-6 rounded-2xl font-display text-sm sm:text-xl font-bold tracking-wide shadow-2xl flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-transform active:scale-95 ${primaryButtonClass}`}
+                  className={`touch-none select-none hud-compact-action-btn min-w-[112px] sm:min-w-[168px] h-11 sm:h-14 px-3.5 sm:px-6 rounded-2xl font-display text-sm sm:text-xl font-bold tracking-wide shadow-2xl flex items-center justify-center gap-1.5 sm:gap-2 cursor-pointer transition-transform active:scale-95 ${primaryButtonClass}`}
                 >
                   <Anchor className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
                   <span>{primaryLabel}</span>
@@ -1681,7 +1603,176 @@ export function FishingHud({
               </div>
             </div>
 
-            <LookJoystick onLookChange={(lx, ly) => onLookInput(lx, ly)} />
+            {/* Relocated Unified Instruments Dock (occupies freed bottom-right slot) */}
+            <div
+              data-testid="hud-instruments-dock"
+              className="relative flex flex-col items-end shrink-0"
+            >
+              {instrumentsOpen && (
+                <div className="hud-compact-instruments-popover absolute bottom-full right-0 mb-1.5 z-30 hud-panel rounded-xl border-[#6ec2cf]/40 p-2 space-y-2 w-[196px] sm:w-[214px] shadow-2xl custom-scroll">
+                  {equippedEchoSounder && sonarProfile && (
+                    <div className="flex items-center gap-1 p-0.5 rounded-lg bg-black/35 text-[10px] font-semibold">
+                      <button
+                        type="button"
+                        data-testid="instrument-tab-sonar"
+                        onClick={() => setInstrumentTab('sonar')}
+                        className={`flex-1 py-1 rounded-md cursor-pointer transition-colors ${
+                          instrumentTab === 'sonar'
+                            ? 'bg-[#194a42] text-[#a7f2d0]'
+                            : 'text-[#9eb5af] hover:text-white'
+                        }`}
+                      >
+                        Эхолот
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="instrument-tab-depth"
+                        onClick={() => setInstrumentTab('depth')}
+                        className={`flex-1 py-1 rounded-md cursor-pointer transition-colors ${
+                          instrumentTab === 'depth'
+                            ? 'bg-[#1c4b59] text-[#a9ebf7]'
+                            : 'text-[#9eb5af] hover:text-white'
+                        }`}
+                      >
+                        Глубина
+                      </button>
+                    </div>
+                  )}
+
+                  {equippedEchoSounder && sonarProfile && instrumentTab === 'sonar' ? (
+                    <EchoSounderWidget
+                      sonar={equippedEchoSounder}
+                      profile={sonarProfile}
+                      castDepthM={castDepthM}
+                      embedded
+                    />
+                  ) : (
+                    <div data-testid="bait-depth-window" className="flex items-stretch gap-2">
+                      <div
+                        className="relative w-3 rounded-full overflow-hidden border border-white/20 shrink-0"
+                        style={{
+                          background:
+                            'linear-gradient(180deg, rgba(64,174,196,0.9) 0%, rgba(28,96,118,0.92) 62%, rgba(72,56,36,0.96) 100%)',
+                        }}
+                        aria-hidden="true"
+                      >
+                        <div className="absolute inset-x-0 top-1/3 border-t border-dashed border-white/25" />
+                        <div className="absolute inset-x-0 top-2/3 border-t border-dashed border-white/25" />
+                        <div
+                          className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-[#ffd678] border border-[#14201a] shadow"
+                          style={{ top: `${depthMarkerPct}%` }}
+                        />
+                      </div>
+
+                      <div className="flex-1 min-w-0 flex flex-col justify-between gap-1">
+                        <div className="leading-tight">
+                          <div className="text-[10px] text-[#a9c1b1]">
+                            {rod.rigType === 'spinning'
+                              ? 'Блесна'
+                              : rod.rigType === 'feeder'
+                                ? 'Кормушка'
+                                : rod.rigType === 'ice'
+                                  ? 'Мормышка'
+                                  : 'Наживка'}
+                          </div>
+                          <div
+                            data-testid="bait-depth-value"
+                            className="font-mono-num text-sm font-bold text-[#f7e2aa]"
+                          >
+                            {activeBaitDepthM.toFixed(1)} м
+                          </div>
+                          <div
+                            data-testid="bait-depth-layer"
+                            className="text-[10px] font-semibold text-[#84d8e2] truncate"
+                          >
+                            {feedingLayerLabel}
+                          </div>
+                        </div>
+
+                        {rod.rigType === 'float' || rod.rigType === 'ice' ? (
+                          <div className="flex items-center justify-between gap-1 pt-1 border-t border-white/10 font-mono-num">
+                            <button
+                              type="button"
+                              data-testid="depth-window-minus"
+                              disabled={phase !== 'idle' || floatDepthM <= 0.45}
+                              onClick={() =>
+                                onChangeFloatDepth(Math.max(0.4, Math.round((floatDepthM - 0.2) * 10) / 10))
+                              }
+                              title="Уменьшить глубину спуска"
+                              className="w-6 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer text-xs"
+                            >
+                              −
+                            </button>
+                            <span className="text-[10px] text-[#c3d5c6]">
+                              {rod.rigType === 'ice' ? 'Глубина' : 'Спуск'}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="depth-window-plus"
+                              disabled={phase !== 'idle' || floatDepthM >= 4.45}
+                              onClick={() =>
+                                onChangeFloatDepth(Math.min(4.5, Math.round((floatDepthM + 0.2) * 10) / 10))
+                              }
+                              title="Увеличить глубину спуска"
+                              className="w-6 h-5 rounded bg-[#182821] hover:bg-[#243b31] disabled:opacity-40 text-[#edf4ee] font-bold flex items-center justify-center cursor-pointer text-xs"
+                            >
+                              +
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="text-[9px] text-[#9eb4a5] pt-0.5 border-t border-white/10 leading-tight">
+                            {rod.rigType === 'feeder'
+                              ? 'Строго со дна'
+                              : phase === 'idle'
+                                ? `Горизонт: ~${lureProfile.cruiseDepthM.toFixed(1)} м`
+                                : lureProfile.isTopwater
+                                  ? 'Поверхностная'
+                                  : 'Пауза — тонет'}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                data-testid="instruments-toggle"
+                aria-expanded={instrumentsOpen}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setInstrumentsOpen((v) => !v);
+                  setMoreMenuOpen(false);
+                  setWeatherOpen(false);
+                }}
+                className="hud-panel hud-compact-instruments-btn hover:border-[#6ec2cf]/70 rounded-2xl border-[#6ec2cf]/40 h-11 sm:h-14 px-2.5 sm:px-3.5 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs font-semibold text-[#e6f3f2] cursor-pointer shadow-xl whitespace-nowrap"
+              >
+                <span className="flex items-center gap-1.5 min-w-0 font-mono-num">
+                  {equippedEchoSounder ? (
+                    <Radar className="w-4 h-4 text-[#6be0b2] shrink-0" />
+                  ) : (
+                    <Gauge className="w-4 h-4 text-[#7fd2de] shrink-0" />
+                  )}
+                  <span className="flex flex-col items-start leading-tight">
+                    <span className="hud-compact-hide-label text-[9px] uppercase tracking-wider text-[#8fc4c0]">
+                      {equippedEchoSounder ? 'Приборы' : 'Глубина'}
+                    </span>
+                    <span className="text-[11px] sm:text-xs font-bold whitespace-nowrap">
+                      {activeBaitDepthM.toFixed(1)}/{castDepthM.toFixed(1)}м
+                      {sonarProfile?.hasCatfishSignal && (
+                        <span className="ml-1 text-[9px] font-bold text-[#ffb84d]">СОМ</span>
+                      )}
+                    </span>
+                  </span>
+                </span>
+                {instrumentsOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#9fbab4] shrink-0" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5 text-[#9fbab4] shrink-0" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>

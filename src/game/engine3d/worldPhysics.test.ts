@@ -16,7 +16,11 @@ import {
   lakeSignedLandDist,
   resolveAnglerMovement,
   shoreHeightAt,
+  getBasinShapeForType,
+  getRiverCurrentVector,
+  setActiveBasinShape,
 } from './worldPhysics';
+import { WATER_BODIES } from '../data/waters';
 
 test('shoreHeightAt stays strictly above water inland and strictly underwater offshore around all 360 degrees', () => {
   for (let deg = 0; deg < 360; deg += 15) {
@@ -144,3 +148,71 @@ test('angler collides solidly with pier crate, parked vehicle, and Home Yard str
   assert.ok(rampMid < rampStart && rampMid > rampEnd, 'Ramp must slope smoothly downward to shore');
   assert.equal(isInsideWalkableZone(0, 3.6), true);
 });
+
+test('all 10 water bodies produce distinct basin shapes while keeping pier shoreline pinned', () => {
+  const signatures = new Set<string>();
+
+  for (const water of WATER_BODIES) {
+    assert.ok(water.shapeType, `Water ${water.id} must define shapeType`);
+    const shape = getBasinShapeForType(water.shapeType);
+    setActiveBasinShape(water.shapeType);
+
+    // Sample non-pier angles to confirm varied silhouettes
+    const sig = [0, 0.7, 1.0, 2.3, 3.14, 4.2, 5.1]
+      .map((a) => lakeRadiusAtAngle(a, shape).toFixed(1))
+      .join(',');
+    signatures.add(sig);
+
+    // South pier (theta = PI/2) must stay strictly pinned near 52.0m so pier/cabin/car never float or bury
+    const pierR = lakeRadiusAtAngle(Math.PI / 2, shape);
+    assert.ok(
+      Math.abs(pierR - 52.0) < 0.85,
+      `Pier shoreline drifted on ${water.id} (${water.shapeType}): r=${pierR.toFixed(2)}`,
+    );
+
+    // Dry inland and wet offshore invariant around all 360°
+    for (let deg = 0; deg < 360; deg += 30) {
+      const theta = (deg * Math.PI) / 180;
+      const rEdge = lakeRadiusAtAngle(theta, shape);
+      const xIn = LAKE_CENTER_X + Math.cos(theta) * (rEdge + 2.5);
+      const zIn = LAKE_CENTER_Z + Math.sin(theta) * (rEdge + 2.5);
+      assert.ok(
+        shoreHeightAt(xIn, zIn) > 0.15,
+        `Inland submerged on ${water.id} (${water.shapeType}) at deg=${deg}`,
+      );
+      const xOut = LAKE_CENTER_X + Math.cos(theta) * (rEdge - 3.0);
+      const zOut = LAKE_CENTER_Z + Math.sin(theta) * (rEdge - 3.0);
+      assert.ok(
+        shoreHeightAt(xOut, zOut) < -0.2,
+        `Offshore dry on ${water.id} (${water.shapeType}) at deg=${deg}`,
+      );
+    }
+  }
+
+  assert.equal(signatures.size, WATER_BODIES.length, 'Expected all 10 water bodies to have distinct basin silhouettes');
+  // Restore default active shape for test isolation
+  setActiveBasinShape('pond_coves');
+});
+
+test('river current vector is still on ponds and stronger in flowing river channels than backwaters', () => {
+  const pond = WATER_BODIES.find((w) => w.id === 'zarechye_pond')!;
+  const river = WATER_BODIES.find((w) => w.id === 'svetlaya_river')!;
+
+  const pondSample = getRiverCurrentVector(0, -45, pond);
+  assert.equal(pondSample.zoneType, 'still');
+  assert.equal(pondSample.speed, 0);
+
+  const riverCenter = getRiverCurrentVector(0, -52, river);
+  assert.ok(riverCenter.speed > 0.15, `Expected noticeable river current in center channel, got ${riverCenter.speed}`);
+  assert.ok(Math.hypot(riverCenter.vx, riverCenter.vz) > 0.1);
+
+  // Near the river bank inside a cove/edge, current should slow relative to center channel
+  const shape = getBasinShapeForType(river.shapeType);
+  const bankR = lakeRadiusAtAngle(0, shape) - 2.2;
+  const riverBank = getRiverCurrentVector(LAKE_CENTER_X + bankR, LAKE_CENTER_Z, river);
+  assert.ok(
+    riverBank.speed <= riverCenter.speed + 0.05,
+    `Expected bank current (${riverBank.speed}) to be calmer than or equal to center (${riverCenter.speed})`,
+  );
+});
+

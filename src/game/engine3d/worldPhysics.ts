@@ -1,3 +1,5 @@
+import type { WaterBody, WaterShapeType } from '../types';
+
 export const PIER_DECK_Y = 0.88;
 export const ANGLER_RADIUS = 0.42;
 
@@ -35,38 +37,366 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/**
- * Organic radius of the 360° lake at polar angle `theta = atan2(z - LAKE_CENTER_Z, x - LAKE_CENTER_X)`.
- * At south shore (theta = +PI/2, x = 0), radius ≈ 52.0m so the bank sits right at z ≈ 0.0m,
- * matching the pier walkway, moored rowboat, lakeside cabin, and parked turnout seamlessly.
- * Mirrored identically inside shaders.ts so water foam & depth align to the millimeter 360° around!
- */
-export function lakeRadiusAtAngle(theta: number): number {
-  // Subtle organic coves, peninsulas, and bays around the full perimeter
-  const cove =
-    Math.sin(theta * 2.0 - 0.35) * 4.2 +
-    Math.cos(theta * 3.0 + 0.8) * 3.1 +
-    Math.sin(theta * 5.0 + 1.4) * 1.45;
-  // Slightly wider east-west ellipse (x ~ 62m, z ~ 52m) with calibrated south shore at theta = PI/2
-  const ellipse = 52.0 + 9.5 * Math.cos(theta) * Math.cos(theta);
-  // Zero out harmonic offset right around south pier (theta = PI/2) so pier stays perfectly aligned
-  const southFactor = Math.sin(theta);
-  const pierCalm = 1.0 - smoothstep(0.92, 1.0, southFactor) * 0.82;
-  return ellipse + cove * pierCalm;
+export interface BasinShapeParams {
+  baseRadius: number;
+  ellipseX: number;
+  ellipseZ: number; // applied mainly on north side so south pier stays pinned at z≈0
+  mouthWidening: number; // estuary / delta flare toward north-east/north-west
+  h2Amp: number;
+  h2Phase: number;
+  h3Amp: number;
+  h3Phase: number;
+  h4Amp: number;
+  h4Phase: number;
+  h5Amp: number;
+  h5Phase: number;
+  pinchAmp: number;
+  pinchFreq: number;
+  pinchPhase: number;
+  currentDirX: number;
+  currentDirZ: number;
+  isRiver: boolean;
+}
+
+export const BASIN_SHAPES: Record<WaterShapeType, BasinShapeParams> = {
+  // Classic cozy pond with pronounced reed coves («затоны») and calm peninsulas
+  pond_coves: {
+    baseRadius: 52.0,
+    ellipseX: 9.5,
+    ellipseZ: 0.0,
+    mouthWidening: 0.0,
+    h2Amp: 4.8,
+    h2Phase: -0.35,
+    h3Amp: 6.4,
+    h3Phase: 0.85,
+    h4Amp: 3.1,
+    h4Phase: -0.6,
+    h5Amp: 2.8,
+    h5Phase: 1.4,
+    pinchAmp: 0.0,
+    pinchFreq: 2.0,
+    pinchPhase: 0.0,
+    currentDirX: 1.0,
+    currentDirZ: 0.0,
+    isRiver: false,
+  },
+  // Meandering river: wide calm backwater («заводь») + narrow swift riffle («перекат»)
+  river_bend: {
+    baseRadius: 50.0,
+    ellipseX: 25.0,
+    ellipseZ: -12.0,
+    mouthWidening: 0.0,
+    h2Amp: 8.5,
+    h2Phase: 0.45,
+    h3Amp: 5.5,
+    h3Phase: -1.1,
+    h4Amp: 4.2,
+    h4Phase: 0.9,
+    h5Amp: 1.9,
+    h5Phase: 0.3,
+    pinchAmp: 11.0,
+    pinchFreq: 2.0,
+    pinchPhase: 1.57,
+    currentDirX: 0.96,
+    currentDirZ: 0.28,
+    isRiver: true,
+  },
+  // Irregular peat lake with sunken mossy inlets and twisted peninsulas
+  peat_bays: {
+    baseRadius: 52.0,
+    ellipseX: 6.0,
+    ellipseZ: 4.0,
+    mouthWidening: 0.0,
+    h2Amp: 6.2,
+    h2Phase: 1.1,
+    h3Amp: 8.4,
+    h3Phase: -0.5,
+    h4Amp: 5.8,
+    h4Phase: 1.75,
+    h5Amp: 3.6,
+    h5Phase: -0.9,
+    pinchAmp: 0.0,
+    pinchFreq: 2.0,
+    pinchPhase: 0.0,
+    currentDirX: 0.9,
+    currentDirZ: -0.44,
+    isRiver: false,
+  },
+  // Wide flooded reservoir with 3 deep flooded river arms («рукава»)
+  reservoir_arms: {
+    baseRadius: 52.0,
+    ellipseX: 16.0,
+    ellipseZ: 12.0,
+    mouthWidening: 4.5,
+    h2Amp: 5.0,
+    h2Phase: -0.7,
+    h3Amp: 12.5,
+    h3Phase: 0.2,
+    h4Amp: 3.8,
+    h4Phase: 1.2,
+    h5Amp: 2.4,
+    h5Phase: -0.4,
+    pinchAmp: 0.0,
+    pinchFreq: 3.0,
+    pinchPhase: 0.5,
+    currentDirX: 0.85,
+    currentDirZ: -0.53,
+    isRiver: true,
+  },
+  // Broad southern river branch with wide reach & side oxbow («старица»)
+  river_wide: {
+    baseRadius: 52.0,
+    ellipseX: 24.0,
+    ellipseZ: -4.0,
+    mouthWidening: 8.0,
+    h2Amp: 9.8,
+    h2Phase: -0.55,
+    h3Amp: 6.2,
+    h3Phase: 1.35,
+    h4Amp: 5.4,
+    h4Phase: -1.1,
+    h5Amp: 2.2,
+    h5Phase: 0.8,
+    pinchAmp: 7.5,
+    pinchFreq: 2.0,
+    pinchPhase: 1.2,
+    currentDirX: -0.94,
+    currentDirZ: 0.34,
+    isRiver: true,
+  },
+  // Winding marsh lagoon with narrow necks and quiet coves
+  swamp_lagoon: {
+    baseRadius: 51.0,
+    ellipseX: 11.0,
+    ellipseZ: -3.0,
+    mouthWidening: 0.0,
+    h2Amp: 7.5,
+    h2Phase: 0.8,
+    h3Amp: 7.2,
+    h3Phase: 2.1,
+    h4Amp: 7.8,
+    h4Phase: -0.3,
+    h5Amp: 4.5,
+    h5Phase: 1.1,
+    pinchAmp: 4.0,
+    pinchFreq: 2.0,
+    pinchPhase: 0.4,
+    currentDirX: 0.78,
+    currentDirZ: 0.62,
+    isRiver: false,
+  },
+  // Craggy glacial bay with sharp fjord-like rocky coves («шхеры»)
+  rocky_cove: {
+    baseRadius: 52.0,
+    ellipseX: 13.0,
+    ellipseZ: 9.0,
+    mouthWidening: 0.0,
+    h2Amp: 4.4,
+    h2Phase: 1.5,
+    h3Amp: 9.2,
+    h3Phase: -1.3,
+    h4Amp: 6.6,
+    h4Phase: 0.45,
+    h5Amp: 5.1,
+    h5Phase: -1.8,
+    pinchAmp: 5.0,
+    pinchFreq: 2.0,
+    pinchPhase: 1.5,
+    currentDirX: 0.92,
+    currentDirZ: -0.39,
+    isRiver: true,
+  },
+  // Fast narrow taiga gorge squeezing down with a wide eddy pocket («улов»)
+  taiga_rapids: {
+    baseRadius: 48.0,
+    ellipseX: 28.0,
+    ellipseZ: -17.0,
+    mouthWidening: 0.0,
+    h2Amp: 10.2,
+    h2Phase: -0.25,
+    h3Amp: 4.8,
+    h3Phase: 0.65,
+    h4Amp: 3.4,
+    h4Phase: 1.8,
+    h5Amp: 2.1,
+    h5Phase: -0.5,
+    pinchAmp: 13.5,
+    pinchFreq: 2.0,
+    pinchPhase: 1.57,
+    currentDirX: 0.99,
+    currentDirZ: 0.14,
+    isRiver: true,
+  },
+  // Broad river estuary / mouth («устье реки») flaring wide into fanning delta arms
+  delta_mouth: {
+    baseRadius: 52.0,
+    ellipseX: 22.0,
+    ellipseZ: 8.0,
+    mouthWidening: 18.0,
+    h2Amp: 6.5,
+    h2Phase: 0.25,
+    h3Amp: 8.8,
+    h3Phase: -0.95,
+    h4Amp: 5.2,
+    h4Phase: 1.1,
+    h5Amp: 3.2,
+    h5Phase: 0.2,
+    pinchAmp: 6.0,
+    pinchFreq: 2.0,
+    pinchPhase: -1.4,
+    currentDirX: 0.0,
+    currentDirZ: -1.0,
+    isRiver: true,
+  },
+  // Deep elongated Arctic fjord stretching straight north with side inlets
+  fjord_inlet: {
+    baseRadius: 47.0,
+    ellipseX: -12.0,
+    ellipseZ: 24.0,
+    mouthWidening: 6.0,
+    h2Amp: 5.2,
+    h2Phase: 1.55,
+    h3Amp: 6.4,
+    h3Phase: -0.4,
+    h4Amp: 5.8,
+    h4Phase: 0.85,
+    h5Amp: 4.2,
+    h5Phase: -1.2,
+    pinchAmp: 8.5,
+    pinchFreq: 2.0,
+    pinchPhase: 0.0,
+    currentDirX: 0.22,
+    currentDirZ: -0.97,
+    isRiver: true,
+  },
+};
+
+let activeBasinShape: BasinShapeParams = BASIN_SHAPES.pond_coves;
+
+export function getBasinShapeForType(shapeType?: WaterShapeType): BasinShapeParams {
+  return (shapeType && BASIN_SHAPES[shapeType]) || BASIN_SHAPES.pond_coves;
+}
+
+export function getActiveBasinShape(): BasinShapeParams {
+  return activeBasinShape;
+}
+
+export function setActiveBasinShape(shapeType?: WaterShapeType): BasinShapeParams {
+  activeBasinShape = getBasinShapeForType(shapeType);
+  return activeBasinShape;
 }
 
 /**
- * Signed land distance from the 360° lake waterline at world (x, z):
- * - Negative (< 0): underwater inside the lake (magnitude = distance offshore)
- * - Zero (0): exact waterline
- * - Positive (> 0): dry land surrounding the entire lake in all 360° directions!
+ * Organic radius of the 360° lake/river basin at polar angle `theta = atan2(z - LAKE_CENTER_Z, x - LAKE_CENTER_X)`.
+ * At south shore (theta = +PI/2, x = 0), radius stays pinned ≈ 52.0m so the wooden pier, moored rowboat,
+ * lakeside cabin, and parked vehicle turnout align cleanly across EVERY water shape.
+ * Mirrored identically inside shaders.ts via uniform vectors!
  */
-export function lakeSignedLandDist(x: number, z: number): number {
+export function lakeRadiusAtAngle(theta: number, shape: BasinShapeParams = activeBasinShape): number {
+  const ct = Math.cos(theta);
+  const st = Math.sin(theta);
+  // Zero out harmonic/elongation offset right around south pier (theta = PI/2, st ≈ +1)
+  const pierCalm = 1.0 - smoothstep(0.84, 1.0, st) * 0.96;
+  const cove =
+    Math.sin(theta * 2.0 + shape.h2Phase) * shape.h2Amp +
+    Math.cos(theta * 3.0 + shape.h3Phase) * shape.h3Amp +
+    Math.sin(theta * 4.0 + shape.h4Phase) * shape.h4Amp +
+    Math.sin(theta * 5.0 + shape.h5Phase) * shape.h5Amp;
+  const pinch =
+    shape.pinchAmp > 0.001
+      ? Math.cos(theta * shape.pinchFreq + shape.pinchPhase) * shape.pinchAmp
+      : 0.0;
+  // River mouth / estuary widens smoothly on the northern half (st < 0)
+  const northBias = smoothstep(0.15, -0.85, st);
+  const northStretch = northBias * shape.ellipseZ;
+  const mouthFlare = northBias * (0.45 + 0.55 * ct * ct) * shape.mouthWidening;
+  const baseEllipse = shape.baseRadius + shape.ellipseX * ct * ct;
+  const baseTarget = 52.0 * (1.0 - pierCalm) + (baseEllipse + northStretch + mouthFlare) * pierCalm;
+  return Math.max(20.0, Math.min(82.0, baseTarget + (cove - pinch) * pierCalm));
+}
+
+/**
+ * Signed land distance from the 360° lake/river waterline at world (x, z):
+ * - Negative (< 0): underwater inside the water body (magnitude = distance offshore)
+ * - Zero (0): exact waterline
+ * - Positive (> 0): dry land surrounding the water body in all 360° directions!
+ */
+export function lakeSignedLandDist(x: number, z: number, shape: BasinShapeParams = activeBasinShape): number {
   const dx = x - LAKE_CENTER_X;
   const dz = z - LAKE_CENTER_Z;
   const r = Math.hypot(dx, dz);
   const theta = Math.atan2(dz, dx);
-  return r - lakeRadiusAtAngle(theta);
+  return r - lakeRadiusAtAngle(theta, shape);
+}
+
+export interface CurrentSample {
+  vx: number; // world X velocity component (m/s visual scale)
+  vz: number; // world Z velocity component (m/s visual scale)
+  speed: number; // effective local current strength 0..1.25
+  zoneType: 'still' | 'backwater' | 'eddy' | 'stream';
+  zoneLabel: string;
+}
+
+/**
+ * Evaluates local river current velocity & hydrological zone (stream / riffle / eddy / backwater)
+ * at world point (x, z). Narrower river necks accelerate current; sheltered coves stay calm.
+ */
+export function getRiverCurrentVector(
+  x: number,
+  z: number,
+  water: Pick<WaterBody, 'currentStrength' | 'shapeType'>,
+): CurrentSample {
+  const baseStrength = Math.max(0, water.currentStrength);
+  if (baseStrength < 0.08) {
+    return { vx: 0, vz: 0, speed: 0, zoneType: 'still', zoneLabel: 'Тихая вода' };
+  }
+  const shape = getBasinShapeForType(water.shapeType);
+  const landDist = lakeSignedLandDist(x, z, shape);
+  if (landDist >= 0) {
+    return { vx: 0, vz: 0, speed: 0, zoneType: 'still', zoneLabel: 'Берег' };
+  }
+  const offShoreM = -landDist;
+  const dx = x - LAKE_CENTER_X;
+  const dz = z - LAKE_CENTER_Z;
+  const theta = Math.atan2(dz, dx);
+  const localR = lakeRadiusAtAngle(theta, shape);
+
+  // Bernoulli effect: narrower sections run noticeably faster than broad bays/estuaries
+  const widthFactor = clamp(52.0 / Math.max(24.0, localR), 0.62, 1.48);
+  // Shore friction slows water down inside coves/backwaters near the bank
+  const channelMask = smoothstep(1.2, 18.0, offShoreM);
+  // Subtle meandering eddy swirl near banks inside river bends
+  const eddyWave = Math.sin(theta * 3.0 + shape.h3Phase) * 0.5 + 0.5;
+  const isBackwater = offShoreM < 8.5 || (shape.isRiver && localR > 60 && eddyWave > 0.62);
+
+  if (isBackwater && offShoreM < 12.0) {
+    const calmSpeed = baseStrength * 0.24 * channelMask;
+    return {
+      vx: -shape.currentDirX * calmSpeed * 0.45,
+      vz: -shape.currentDirZ * calmSpeed * 0.45,
+      speed: Math.round(calmSpeed * 100) / 100,
+      zoneType: 'backwater',
+      zoneLabel: 'Заводь / тиховодье',
+    };
+  }
+
+  const speed = clamp(baseStrength * widthFactor * (0.45 + 0.68 * channelMask), 0.05, 1.25);
+  const isEddy = !isBackwater && eddyWave > 0.72 && offShoreM < 20.0 && shape.isRiver;
+  const dirScale = isEddy ? -0.35 : 1.0;
+
+  return {
+    vx: shape.currentDirX * speed * dirScale,
+    vz: shape.currentDirZ * speed * dirScale,
+    speed: Math.round(speed * 100) / 100,
+    zoneType: isEddy ? 'eddy' : speed >= 0.42 ? 'stream' : 'backwater',
+    zoneLabel: isEddy
+      ? 'Обратка / улов'
+      : speed >= 0.62
+        ? 'Быстрый перекат'
+        : speed >= 0.32
+          ? 'Умеренная струя'
+          : 'Спокойная протока',
+  };
 }
 
 /**

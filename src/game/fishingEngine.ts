@@ -299,6 +299,7 @@ export function calculateBiteScore(
   spinningStyle: SpinningRetrieveStyle = 'steady',
   baitDepthM?: number,
   catfishPitBonus = 1.0,
+  localCurrentStrength?: number,
 ): number {
   const rod = ROD_BY_ID[setup.rodId];
   const reel = REEL_BY_ID[setup.reelId];
@@ -489,12 +490,18 @@ export function calculateBiteScore(
     else if (distFromBottomM > 1.7 && depthFraction < 0.48) score *= 0.34;
   }
 
-  const curr = water.currentStrength;
+  const curr = localCurrentStrength ?? water.currentStrength;
   const currentMatches =
     (species.preferredCurrent === 'still' && curr <= 0.22) ||
     (species.preferredCurrent === 'moderate' && curr >= 0.12 && curr <= 0.6) ||
     (species.preferredCurrent === 'fast' && curr >= 0.35);
-  score *= currentMatches ? 1.16 : 0.86;
+  score *= currentMatches ? 1.18 : curr >= 0.5 && species.preferredCurrent === 'still' ? 0.72 : 0.86;
+  // On swift river stretches, heavy feeder/float tackle holds bottom/drift much better than light bamboo
+  if (curr >= 0.45 && rod.rigType === 'feeder' && species.feedingLayer === 'bottom') {
+    score *= 1.12;
+  } else if (curr >= 0.55 && rod.rigType === 'float' && rod.sensitivity < 1.12) {
+    score *= 0.88;
+  }
 
   // 9. Line stealth vs species wariness (amplified in crystal-clear sunny calm water)
   const clearWaterFactor =
@@ -558,6 +565,7 @@ export function evaluateBiteForecast(
   spotNote?: string,
   spinningStyle: SpinningRetrieveStyle = 'steady',
   baitDepthM?: number,
+  localCurrentStrength?: number,
 ): { percent: number; label: string; tip: string } {
   const rod = ROD_BY_ID[setup.rodId];
   const bait = BAIT_BY_ID[setup.baitId];
@@ -585,6 +593,8 @@ export function evaluateBiteForecast(
       castDepthM,
       spinningStyle,
       baitDepthM,
+      1.0,
+      localCurrentStrength,
     );
     totalScore += s;
     if (s > bestScore) {
@@ -679,6 +689,7 @@ export function selectHookedFish(
   spinningStyle: SpinningRetrieveStyle = 'steady',
   baitDepthM?: number,
   catfishPitBonus = 1.0,
+  localCurrentStrength?: number,
 ): {
   species: FishSpecies;
   weightKg: number;
@@ -701,6 +712,7 @@ export function selectHookedFish(
       spinningStyle,
       baitDepthM,
       catfishPitBonus,
+      localCurrentStrength,
     );
     if (score > 0.004) {
       weighted.push({ species: sp, score });
@@ -998,6 +1010,7 @@ export function stepFightPhysics(
   pullRodUp: boolean,
   dt: number,
   rng: () => number = Math.random,
+  localCurrentStrength = 0,
 ): ActiveFightState {
   if (fight.status !== 'active') return fight;
   const clampedDt = Math.min(0.05, Math.max(0.001, dt));
@@ -1124,8 +1137,10 @@ export function stepFightPhysics(
     : style === 'bottom_tank'
       ? 0.88
       : 0.7;
+  const currentDragKg = Math.max(0, Math.min(1.25, localCurrentStrength)) * (0.45 + Math.min(1.8, next.weightKg * 0.18));
   const fishPullKg =
-    next.weightKg * species.fightPower * staminaFactor * burstMultiplier * 0.72 * overloadForceMult;
+    next.weightKg * species.fightPower * staminaFactor * burstMultiplier * 0.72 * overloadForceMult +
+    currentDragKg;
 
   // Player pull force (also capped subtly when rod/reel is near limit)
   const playerPullKg =

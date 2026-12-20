@@ -28,6 +28,8 @@ import { FISH_BY_ID } from './game/data/fishCatalog';
 import {
   BAIT_BY_ID,
   BOAT_RENTAL_COST,
+  CRAYFISH_BAIT_BY_ID,
+  CRAYFISH_TRAP_BY_ID,
   ECHO_SOUNDER_BY_ID,
   ICE_GEAR_BY_ID,
   INGREDIENT_BY_ID,
@@ -41,6 +43,14 @@ import {
   VEHICLE_BY_ID,
   WORK_JOBS,
 } from './game/data/catalog';
+import {
+  computeCrayfishTrapWaitSec,
+  getBestOwnedCrayfishTrap,
+  getOwnedCrayfishBaits,
+  getOwnedCrayfishTrapCapacity,
+  rollCrayfishCatch,
+  stepCrayfishTraps,
+} from './game/crayfish';
 import { WATER_BY_ID } from './game/data/waters';
 import {
   buildSonarProfile,
@@ -123,6 +133,7 @@ import {
   saveGameState,
 } from './game/storage';
 import type {
+  ActiveCrayfishTrap,
   ActiveFightState,
   ActiveTipUp,
   AppShellState,
@@ -193,6 +204,9 @@ export default function App() {
   const [drillDepthCm, setDrillDepthCm] = useState(0);
   const [iceHoles, setIceHoles] = useState<IceHoleState[]>([]);
   const [activeTipUps, setActiveTipUps] = useState<ActiveTipUp[]>([]);
+  const [activeCrayfishTraps, setActiveCrayfishTraps] = useState<ActiveCrayfishTrap[]>([]);
+  const [currentZoneLabel, setCurrentZoneLabel] = useState('');
+  const [currentSpeed, setCurrentSpeed] = useState(0);
   const [warmthPct, setWarmthPct] = useState(100);
   const [insideTent, setInsideTent] = useState(false);
 
@@ -299,6 +313,9 @@ export default function App() {
   const drillTargetRef = useRef<{ x: number; z: number } | null>(null);
   const iceHolesRef = useRef<IceHoleState[]>([]);
   const activeTipUpsRef = useRef<ActiveTipUp[]>([]);
+  const activeCrayfishTrapsRef = useRef<ActiveCrayfishTrap[]>([]);
+  const currentZoneLabelRef = useRef('');
+  const currentSpeedRef = useRef(0);
   const iceWarnedRef = useRef(false);
 
   // Input flags
@@ -340,6 +357,7 @@ export default function App() {
   drillProgressRef.current = drillingProgress;
   iceHolesRef.current = iceHoles;
   activeTipUpsRef.current = activeTipUps;
+  activeCrayfishTrapsRef.current = activeCrayfishTraps;
   inBoatRef.current = inBoat;
   boatAnchoredRef.current = boatAnchored;
   spearOxygenRef.current = spearOxygen;
@@ -385,13 +403,16 @@ export default function App() {
     setDrillDepthCm(0);
     setIceHoles([]);
     setActiveTipUps([]);
+    setActiveCrayfishTraps([]);
     iceHolesRef.current = [];
     activeTipUpsRef.current = [];
+    activeCrayfishTrapsRef.current = [];
     drillProgressRef.current = 0;
     drillTargetRef.current = null;
     worldRef.current?.setAugerDrillingState(false, 0, false);
     worldRef.current?.syncIceHoles([]);
     worldRef.current?.syncTipUps([]);
+    worldRef.current?.syncCrayfishTraps([]);
     setInsideTent(false);
     setWarmthPct(100);
     warmthRef.current = 100;
@@ -966,6 +987,7 @@ export default function App() {
       setLureDepthM(Math.round(initialBaitDepth * 10) / 10);
 
       const zoneMult = waterZoneRef.current?.biteMultiplier ?? 1.0;
+      const castCurr = worldRef.current?.getCurrentSampleAtLure();
       const forecast = evaluateBiteForecast(
         water,
         saveRef.current.weather,
@@ -976,6 +998,7 @@ export default function App() {
         waterZoneRef.current ? `${waterZoneRef.current.name} · ${spot.label}` : spot.label,
         spinningStyleRef.current,
         initialBaitDepth,
+        castCurr?.speed,
       );
       const timing = computeBiteTiming(forecast.percent, equippedRod?.sensitivity ?? 1.0);
       biteCountdownRef.current = timing.waitSec;
@@ -1012,6 +1035,7 @@ export default function App() {
         : equippedRod?.rigType === 'feeder'
           ? effectiveDepthM
           : lureDepthRef.current;
+    const hookCurr = worldRef.current?.getCurrentSampleAtLure();
     const picked = selectHookedFish(
       water,
       st.weather,
@@ -1022,6 +1046,7 @@ export default function App() {
       spinningStyleRef.current,
       activeBaitDepth,
       pitEval.catfishPitBonus,
+      hookCurr?.speed,
     );
     if (!picked) {
       soundEngine.playAnglerCue('missed');
@@ -1107,20 +1132,6 @@ export default function App() {
       releaseCast();
     }
   }, [releaseCast]);
-
-  const handleHookSet = useCallback(() => {
-    if (shellStateRef.current !== 'playing' || sceneModeRef.current !== 'fishing') return;
-    if (hubOpenRef.current || photoModeRef.current || pendingCatchRef.current || pendingArtifactRef.current) return;
-
-    const p = phaseRef.current;
-    if (p === 'biting') {
-      attemptHookSet();
-    } else if (p === 'waiting') {
-      worldRef.current?.triggerFalseStrike();
-      soundEngine.playCast();
-      showToast('Поклёвки ещё нет — дождитесь рывка!', 1600);
-    }
-  }, [attemptHookSet, showToast]);
 
   // Shared completion helper for both standard landing and big-fish landing net capture
   const finalizeLandedFight = useCallback((landedFight: ActiveFightState) => {
@@ -1404,6 +1415,36 @@ export default function App() {
         }
       }
 
+      // Step active crayfish traps («раколовки») waiting for crayfish
+      if (activeCrayfishTrapsRef.current.length > 0) {
+        const cfStep = stepCrayfishTraps(activeCrayfishTrapsRef.current, dt);
+        if (cfStep.readyIds.length > 0) {
+          activeCrayfishTrapsRef.current = cfStep.nextTraps;
+          setActiveCrayfishTraps(cfStep.nextTraps);
+          worldRef.current?.syncCrayfishTraps(cfStep.nextTraps);
+          soundEngine.playPlop(0);
+          haptics.pulseBite();
+          showToast('РАКОЛОВКА ГОТОВА! Пора доставать улов!', 3400);
+        } else {
+          activeCrayfishTrapsRef.current = cfStep.nextTraps;
+        }
+      }
+
+      // Sample river current at lure for HUD telemetry
+      const liveCurr = worldRef.current?.getCurrentSampleAtLure();
+      if (liveCurr) {
+        const nextLabel = liveCurr.zoneLabel;
+        const nextSpeed = Math.round(liveCurr.speed * 10) / 10;
+        if (nextLabel !== currentZoneLabelRef.current) {
+          currentZoneLabelRef.current = nextLabel;
+          setCurrentZoneLabel(nextLabel);
+        }
+        if (Math.abs(nextSpeed - currentSpeedRef.current) >= 0.1) {
+          currentSpeedRef.current = nextSpeed;
+          setCurrentSpeed(nextSpeed);
+        }
+      }
+
       // Advance migrating fish schools, emit ambient surface rings & predator hunting splashes
       const migStep = stepLakeMigration(
         migrationRef.current,
@@ -1506,6 +1547,7 @@ export default function App() {
             biteCountdownRef.current = 0.12;
           } else {
             const curWater = WATER_BY_ID[saveRef.current.currentWaterId];
+            const curSample = worldRef.current?.getCurrentSampleAtLure();
             const curForecast = evaluateBiteForecast(
               curWater,
               saveRef.current.weather,
@@ -1516,6 +1558,7 @@ export default function App() {
               spotActivityRef.current.label,
               spinningStyleRef.current,
               activeWaitBaitDepth,
+              curSample?.speed,
             );
             const timing = computeBiteTiming(curForecast.percent, rod?.sensitivity ?? 1.0);
             biteWindowRef.current = timing.hookWindowSec + (isHardcore ? 0.35 : 0);
@@ -1585,12 +1628,15 @@ export default function App() {
           soundEngine.playReelTick(fightRef.current.lineTension, true);
         }
         const prevNeededNet = Boolean(fightRef.current.needsLandingNetNow);
+        const fightCurr = worldRef.current?.getCurrentSampleAtLure();
         const nextFight = stepFightPhysics(
           fightRef.current,
           saveRef.current.equipped,
           reeling,
           reeling && fightRef.current.lineTension < 75,
           dt,
+          Math.random,
+          fightCurr?.speed ?? 0,
         );
         haptics.pulseHighTension(nextFight.lineTension);
 
@@ -2256,6 +2302,35 @@ export default function App() {
     showToast(`Все находки проданы антиквару за ${total.toLocaleString('ru-RU')} ₽!`);
   };
 
+  const handleSellCrayfish = (uid: string) => {
+    const list = save.crayfishCatch ?? [];
+    const target = list.find((c) => c.uid === uid);
+    if (!target) return;
+    soundEngine.playCoin();
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money + target.marketPrice,
+      totalMoneyEarned: prev.totalMoneyEarned + target.marketPrice,
+      crayfishCatch: (prev.crayfishCatch ?? []).filter((c) => c.uid !== uid),
+    }));
+    showToast(`Продано: ${target.speciesName} (${target.count} шт.) — ${target.marketPrice.toLocaleString('ru-RU')} ₽!`);
+  };
+
+  const handleSellAllCrayfish = () => {
+    const list = save.crayfishCatch ?? [];
+    if (list.length === 0) return;
+    const total = list.reduce((acc, c) => acc + c.marketPrice, 0);
+    const qty = list.reduce((acc, c) => acc + c.count, 0);
+    soundEngine.playCoin();
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money + total,
+      totalMoneyEarned: prev.totalMoneyEarned + total,
+      crayfishCatch: [],
+    }));
+    showToast(`Проданы все раки (${qty} шт.) за ${total.toLocaleString('ru-RU')} ₽!`);
+  };
+
   const handleCraftGroundbait = (
     baseId: string,
     aromaId: string,
@@ -2393,6 +2468,43 @@ export default function App() {
       return { ...prev, equippedIceGear: nextEq };
     });
     showToast(`Выбрано: ${item.name}.`, 1600);
+  };
+
+  const handleBuyCrayfishTrap = (trapId: string) => {
+    const trap = CRAYFISH_TRAP_BY_ID[trapId];
+    if (!trap) return;
+    const owned = save.ownedCrayfishTrapIds ?? [];
+    if (owned.includes(trapId) || save.money < trap.price) return;
+    soundEngine.playCoin();
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money - trap.price,
+      ownedCrayfishTrapIds: [...(prev.ownedCrayfishTrapIds ?? []), trapId],
+      equippedCrayfishTrapId: trapId,
+    }));
+    showToast(`Куплена и выбрана раколовка: ${trap.name}!`, 2400);
+  };
+
+  const handleEquipCrayfishTrap = (trapId: string) => {
+    if (!(save.ownedCrayfishTrapIds ?? []).includes(trapId)) return;
+    setSave((prev) => ({ ...prev, equippedCrayfishTrapId: trapId }));
+    const trap = CRAYFISH_TRAP_BY_ID[trapId];
+    if (trap) showToast(`Выбрано: ${trap.name}.`, 1600);
+  };
+
+  const handleBuyCrayfishBait = (baitId: string) => {
+    const bait = CRAYFISH_BAIT_BY_ID[baitId];
+    if (!bait || save.money < bait.price) return;
+    soundEngine.playCoin();
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money - bait.price,
+      crayfishBaitInventory: {
+        ...(prev.crayfishBaitInventory ?? {}),
+        [baitId]: (prev.crayfishBaitInventory?.[baitId] ?? 0) + bait.packSize,
+      },
+    }));
+    showToast(`Куплено: ${bait.name} (+${bait.packSize} шт.)`, 1800);
   };
 
   const handleBuyEchoSounder = (sonarId: string) => {
@@ -2615,6 +2727,83 @@ export default function App() {
     showToast(`Жерлица сработала! На крючке ${species.name} (${weightKg} кг) — тяните!`, 3200);
   }, [showToast]);
 
+  const handlePlaceCrayfishTrap = useCallback(
+    (baitId: string) => {
+      const trap = getBestOwnedCrayfishTrap(saveRef.current);
+      if (!trap) {
+        showToast('Купите раколовку в Магазине → «Раколовки».', 2600);
+        return;
+      }
+      if (activeCrayfishTrapsRef.current.length >= trap.maxTraps) {
+        showToast(`Все ${trap.maxTraps} раколовки уже стоят в воде!`, 2400);
+        return;
+      }
+      const bait = CRAYFISH_BAIT_BY_ID[baitId];
+      const count = saveRef.current.crayfishBaitInventory?.[baitId] ?? 0;
+      if (!bait || count <= 0) {
+        showToast('Нет приманки! Купите в Магазине → «Раколовки».', 2400);
+        return;
+      }
+
+      const lurePos = worldRef.current?.getLureWorldPosition() ?? { x: 0, z: -14 };
+      const offsetIdx = activeCrayfishTrapsRef.current.length;
+      const spreadX = lurePos.x + (offsetIdx % 2 === 0 ? -1 : 1) * (1.8 + Math.floor(offsetIdx / 2) * 1.6);
+      const spreadZ = Math.min(-5.5, lurePos.z + (offsetIdx - 1) * 1.2);
+      const curW = WATER_BY_ID[saveRef.current.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
+      const waitSec = computeCrayfishTrapWaitSec(trap, bait);
+      const newTrap: ActiveCrayfishTrap = {
+        id: `cf_trap_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+        trapItemId: trap.id,
+        baitId,
+        waterId: curW.id,
+        x: spreadX,
+        z: spreadZ,
+        status: 'soaking',
+        timerSec: waitSec,
+        totalSec: waitSec,
+      };
+
+      setSave((prev) => ({
+        ...prev,
+        crayfishBaitInventory: {
+          ...(prev.crayfishBaitInventory ?? {}),
+          [baitId]: Math.max(0, (prev.crayfishBaitInventory?.[baitId] ?? 0) - 1),
+        },
+      }));
+      const nextTraps = [...activeCrayfishTrapsRef.current, newTrap];
+      activeCrayfishTrapsRef.current = nextTraps;
+      setActiveCrayfishTraps(nextTraps);
+      worldRef.current?.syncCrayfishTraps(nextTraps);
+      soundEngine.playSplash(0);
+      showToast(`Раколовка поставлена (${bait.name}). Ждите поплавок-буёк!`, 2600);
+    },
+    [showToast],
+  );
+
+  const handleCheckReadyCrayfishTrap = useCallback(() => {
+    const ready = activeCrayfishTrapsRef.current.find((t) => t.status === 'ready');
+    if (!ready) return;
+
+    const remaining = activeCrayfishTrapsRef.current.filter((t) => t.id !== ready.id);
+    activeCrayfishTrapsRef.current = remaining;
+    setActiveCrayfishTraps(remaining);
+    worldRef.current?.syncCrayfishTraps(remaining);
+
+    const curW = WATER_BY_ID[saveRef.current.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
+    const caught = rollCrayfishCatch(ready.trapItemId, ready.baitId, curW, saveRef.current.weather.dayNumber);
+    setSave((prev) => ({
+      ...prev,
+      crayfishCatch: [...(prev.crayfishCatch ?? []), caught],
+      xp: prev.xp + 25 * caught.count,
+    }));
+    soundEngine.playCoin();
+    haptics.pulseHookSet();
+    showToast(
+      `Вынута раколовка: ${caught.speciesName} — ${caught.count} шт. (${caught.weightKg.toFixed(2)} кг, ~${caught.marketPrice} ₽)!`,
+      3600,
+    );
+  }, [showToast]);
+
   const handleToggleIceTent = () => {
     if (!iceHoleDrilledRef.current) {
       showToast('Сначала пробурите лунку, чтобы поставить над ней палатку.', 2000);
@@ -2815,7 +3004,6 @@ export default function App() {
             setSave((prev) => ({ ...prev, weather: advanceTimeOfDay(prev.weather) }))
           }
           onMoveInput={(x, y) => worldRef.current?.setInputState({ moveX: x, moveY: y })}
-          onLookInput={(lookX, lookY) => worldRef.current?.setInputState({ lookX, lookY })}
         />
       )}
 
@@ -2858,6 +3046,16 @@ export default function App() {
             name: entry.item.name,
             count: entry.count,
           }))}
+          crayfishTrapCount={activeCrayfishTraps.length}
+          crayfishTrapCapacity={getOwnedCrayfishTrapCapacity(save)}
+          readyCrayfishTrapCount={activeCrayfishTraps.filter((t) => t.status === 'ready').length}
+          crayfishBaits={getOwnedCrayfishBaits(save).map((entry) => ({
+            id: entry.item.id,
+            name: entry.item.name,
+            count: entry.count,
+          }))}
+          currentZoneLabel={currentZoneLabel}
+          currentSpeed={currentSpeed}
           claimableQuestCount={countClaimableQuests(save)}
           nearbyNpcName={
             nearbyNpcSlot !== null
@@ -2884,12 +3082,12 @@ export default function App() {
           onIceJig={handleIceJig}
           onPlaceTipUp={handlePlaceTipUp}
           onCheckFlaggedTipUp={handleCheckFlaggedTipUp}
+          onPlaceCrayfishTrap={handlePlaceCrayfishTrap}
+          onCheckReadyCrayfishTrap={handleCheckReadyCrayfishTrap}
           onGoHome={handleGoHome}
           onMoveInput={(x, y) => worldRef.current?.setInputState({ moveX: x, moveY: y })}
-          onLookInput={(lookX, lookY) => worldRef.current?.setInputState({ lookX, lookY })}
           onPrimaryActionDown={handlePrimaryActionDown}
           onPrimaryActionUp={handlePrimaryActionUp}
-          onHookSet={handleHookSet}
           onUseLandingNet={handleUseLandingNet}
           onRetrieveLine={handleRetrieveLine}
           onChangeDrag={(drag) => setFight((prev) => (prev ? { ...prev, dragSetting: drag } : null))}
@@ -2914,7 +3112,6 @@ export default function App() {
           onShoot={handleShootSpeargun}
           onSurface={handleExitSpearfishing}
           onMoveInput={(x, y) => worldRef.current?.setInputState({ moveX: x, moveY: y })}
-          onLookInput={(lookX, lookY) => worldRef.current?.setInputState({ lookX, lookY })}
         />
       )}
 
@@ -3016,6 +3213,9 @@ export default function App() {
           onEquipSpearfishingGearItem={handleEquipSpearfishingGearItem}
           onBuyIceGear={handleBuyIceGear}
           onEquipIceGear={handleEquipIceGear}
+          onBuyCrayfishTrap={handleBuyCrayfishTrap}
+          onEquipCrayfishTrap={handleEquipCrayfishTrap}
+          onBuyCrayfishBait={handleBuyCrayfishBait}
           onBuyEchoSounder={handleBuyEchoSounder}
           onEquipEchoSounder={handleEquipEchoSounder}
           onBuyIngredient={handleBuyIngredient}
@@ -3024,6 +3224,8 @@ export default function App() {
           onRepairVehicle={handleRepairVehicle}
           onSellFish={handleSellFish}
           onSellAllFish={handleSellAllFish}
+          onSellCrayfish={handleSellCrayfish}
+          onSellAllCrayfish={handleSellAllCrayfish}
           onSellArtifact={handleSellArtifact}
           onSellAllArtifacts={handleSellAllArtifacts}
           onStartArtifactAuction={handleStartArtifactAuction}

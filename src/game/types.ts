@@ -167,6 +167,18 @@ export interface WaterBiomePalette {
   hasLilyPads: boolean;
 }
 
+export type WaterShapeType =
+  | 'pond_coves'
+  | 'river_bend'
+  | 'peat_bays'
+  | 'reservoir_arms'
+  | 'river_wide'
+  | 'swamp_lagoon'
+  | 'rocky_cove'
+  | 'taiga_rapids'
+  | 'delta_mouth'
+  | 'fjord_inlet';
+
 export interface WaterBody {
   id: string;
   order: number;
@@ -181,6 +193,7 @@ export interface WaterBody {
   roadTerrain: TerrainType;
   maxDepthM: number;
   currentStrength: number; // 0 = still, 1 = rapid
+  shapeType?: WaterShapeType;
   speciesIds: string[];
   rareSpeciesId: string; // Ultra-rare valuable fish exclusive to this water body
   // Mechanical bonus from this water's unique feature
@@ -613,6 +626,53 @@ export interface NpcSecretTip {
   paidRubles: number;
 }
 
+export interface CrayfishTrapItem {
+  id: string;
+  name: string;
+  maxTraps: number;
+  speedMult: number; // catch speed multiplier
+  weightBonus: number; // 0..0.35 bonus to average/trophy crayfish weight
+  trophyChanceBonus: number; // 0..0.30
+  price: number;
+  description: string;
+  statsSummary: string;
+}
+
+export interface CrayfishBaitItem {
+  id: string;
+  name: string;
+  attractMult: number; // 1.0..1.75
+  trophyBonus: number; // 0..0.25
+  price: number;
+  packSize: number;
+  description: string;
+}
+
+export interface ActiveCrayfishTrap {
+  id: string;
+  trapItemId: string;
+  baitId: string;
+  waterId: string;
+  x: number;
+  z: number;
+  status: 'soaking' | 'ready';
+  timerSec: number;
+  totalSec: number;
+}
+
+export interface CaughtCrayfish {
+  uid: string;
+  speciesName: string;
+  variant: 'narrow' | 'broad' | 'trophy_volga' | 'blue_pearl';
+  weightKg: number;
+  lengthCm: number;
+  count: number;
+  waterId: string;
+  waterName: string;
+  caughtAt: string;
+  marketPrice: number;
+}
+
 export interface PlayerSaveState {
   money: number;
   xp: number;
@@ -650,6 +710,10 @@ export interface PlayerSaveState {
   equippedSpearfishingGear?: EquippedSpearfishingGear;
   ownedIceGearIds?: string[];
   equippedIceGear?: EquippedIceGear;
+  ownedCrayfishTrapIds?: string[];
+  equippedCrayfishTrapId?: string;
+  crayfishBaitInventory?: Record<string, number>;
+  crayfishCatch?: CaughtCrayfish[];
   rentedBoatWaterIds?: string[];
   boatRentalExpiresDay?: Record<string, number>;
   questProgress?: Record<string, QuestProgressState>;

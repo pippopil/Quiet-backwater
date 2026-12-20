@@ -53,7 +53,7 @@
   }
   .hud-compact-topcard {
     padding: 4px 10px !important;
-    max-width: 52vw !important;
+    max-width: min(50vw, 440px) !important;
   }
   .hud-compact-dpad,
   .hud-compact-joystick {
@@ -84,12 +84,29 @@
   }
   .hud-compact-utility-btn {
     height: 34px !important;
+    width: auto !important;
+    min-width: 34px !important;
     padding-left: 8px !important;
     padding-right: 8px !important;
+    font-size: 0.75rem !important;
+    gap: 4px !important;
   }
   .hud-compact-utility-icon {
     width: 34px !important;
     height: 34px !important;
+    min-width: 34px !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+  .hud-compact-instruments-btn {
+    height: 38px !important;
+    padding-left: 9px !important;
+    padding-right: 9px !important;
+    border-radius: 0.75rem !important;
+  }
+  .hud-compact-instruments-popover {
+    max-height: calc(100dvh - 108px) !important;
+    overflow-y: auto !important;
   }
   .hud-compact-drive-btn {
     width: 46px !important;
