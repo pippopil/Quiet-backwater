@@ -1333,6 +1333,35 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
 
   let walkCycle = 0;
   let gaitBlend = 0;
+  let prevSpeedNorm = 0;
+  let prevPhase: FishingPhase = 'idle';
+  let castAnimTime = 0;
+  let smoothedAccel = 0;
+  let fightSurgePhase = 0;
+  let reelCrankPhase = 0;
+
+  // Lightweight damped spring helper for organic overshoot & cushioned settle (no robotic straight-line stops!)
+  const springVel = {
+    torsoPitch: 0,
+    torsoYaw: 0,
+    torsoRoll: 0,
+    packY: 0,
+    packRoll: 0,
+    packPitch: 0,
+  };
+  const stepSpring = (
+    cur: number,
+    target: number,
+    velKey: keyof typeof springVel,
+    stiffness: number,
+    damping: number,
+    dt: number,
+  ): number => {
+    const safeDt = Math.min(0.05, Math.max(0.0001, dt));
+    const force = (target - cur) * stiffness - springVel[velKey] * damping;
+    springVel[velKey] += force * safeDt;
+    return cur + springVel[velKey] * safeDt;
+  };
 
   const updateHumanPose = (
     dt: number,
@@ -1347,14 +1376,28 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     landingNetDip = 0,
     rodEquipped = true,
   ) => {
-    // Smooth biomechanical gait blend (no abrupt start/stop snaps)
+    const safeDt = Math.min(0.05, Math.max(0.0001, dt));
+    // Smooth biomechanical gait blend + real acceleration/braking lean inertia
     const speedNorm = phase === 'idle' ? THREE.MathUtils.clamp(walkSpeed / 3.7, 0, 1) : 0;
-    gaitBlend = THREE.MathUtils.damp(gaitBlend, speedNorm, 6.2, dt);
+    const rawAccel = (speedNorm - prevSpeedNorm) / safeDt;
+    prevSpeedNorm = speedNorm;
+    smoothedAccel = THREE.MathUtils.damp(smoothedAccel, THREE.MathUtils.clamp(rawAccel, -2.5, 2.5), 5.5, safeDt);
+    gaitBlend = THREE.MathUtils.damp(gaitBlend, speedNorm, 6.4, safeDt);
 
     if (gaitBlend > 0.015) {
-      // Natural human cadence ~1.65–2.05 steps/sec proportional to ground speed
-      walkCycle += dt * (2.4 + gaitBlend * 5.6);
+      // Natural human cadence ~1.65–2.1 steps/sec proportional to ground speed
+      walkCycle += safeDt * (2.5 + gaitBlend * 5.7);
     }
+
+    // Track kinetic-chain cast follow-through timer
+    if (phase === 'casting' && prevPhase !== 'casting') {
+      castAnimTime = 0;
+    } else if (phase === 'casting') {
+      castAnimTime += safeDt;
+    } else {
+      castAnimTime = Math.max(0, castAnimTime - safeDt * 2.5);
+    }
+    prevPhase = phase;
 
     const gait = computeHumanGaitPose(
       walkCycle,
@@ -1363,132 +1406,225 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
       turnRate,
       strafeSpeed,
       rodEquipped,
+      smoothedAccel,
     );
 
-    const fightKneeBias = phase === 'fighting' ? 0.14 : 0;
-    leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, gait.leftHipX - fightKneeBias * 0.6, 11, dt);
-    rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, gait.rightHipX - fightKneeBias * 0.6, 11, dt);
-    leftLeg.rotation.z = THREE.MathUtils.damp(leftLeg.rotation.z, gait.leftHipRollZ, 9, dt);
-    rightLeg.rotation.z = THREE.MathUtils.damp(rightLeg.rotation.z, gait.rightHipRollZ, 9, dt);
-    leftKnee.rotation.x = THREE.MathUtils.damp(leftKnee.rotation.x, gait.leftKneeX + fightKneeBias, 12.5, dt);
-    rightKnee.rotation.x = THREE.MathUtils.damp(rightKnee.rotation.x, gait.rightKneeX + fightKneeBias * 1.15, 12.5, dt);
-    leftAnkle.rotation.x = THREE.MathUtils.damp(leftAnkle.rotation.x, gait.leftAnkleX, 13, dt);
-    rightAnkle.rotation.x = THREE.MathUtils.damp(rightAnkle.rotation.x, gait.rightAnkleX, 13, dt);
+    // Dynamic braced fishing stance legs for charging, casting, and fish fighting
+    let leftHipTarget = gait.leftHipX;
+    let rightHipTarget = gait.rightHipX;
+    let leftKneeTarget = gait.leftKneeX;
+    let rightKneeTarget = gait.rightKneeX;
+    let leftAnkleTarget = gait.leftAnkleX;
+    let rightAnkleTarget = gait.rightAnkleX;
+    let pelvisDrop = 0;
 
     let targetTorsoPitch = gait.torsoPitchX;
     let targetTorsoYaw = gait.torsoCounterYawY;
     let targetTorsoRoll = gait.torsoLeanRollZ;
     let targetRightArmX = gait.rightShoulderX;
     let targetLeftArmX = gait.leftShoulderX;
+    let targetRightArmY = gait.rightShoulderY;
+    let targetLeftArmY = gait.leftShoulderY;
     let targetRightArmZ = gait.rightShoulderZ;
     let targetLeftArmZ = gait.leftShoulderZ;
     let targetRightElbowX = gait.rightElbowX;
     let targetLeftElbowX = gait.leftElbowX;
     let targetRightElbowZ = gait.rightElbowZ;
     let targetLeftElbowZ = gait.leftElbowZ;
+    let headOverrideYaw = 0;
+    let headOverridePitch = 0;
 
     if (phase === 'charging') {
-      targetTorsoPitch = -0.14 - castPower * 0.22;
-      targetTorsoYaw = -0.22 - castPower * 0.3;
-      targetTorsoRoll = -0.06 * castPower;
-      targetRightArmX = -0.78 - castPower * 0.72;
-      targetRightArmZ = 0.22;
-      targetRightElbowX = -0.72;
-      targetLeftArmX = -0.28;
-      targetLeftArmZ = -0.16;
-      targetLeftElbowX = -0.58;
-    } else if (phase === 'casting') {
-      targetTorsoPitch = 0.18;
-      targetTorsoYaw = 0.24;
-      targetRightArmX = 0.34;
-      targetRightArmZ = 0.12;
-      targetRightElbowX = -0.28;
-      targetLeftArmX = -0.12;
+      // Athletic coiled wind-up: weight transfers onto back (right) foot, hips twist before chest
+      const coil = Math.pow(THREE.MathUtils.clamp(castPower, 0, 1), 0.9);
+      leftHipTarget = -0.18 - coil * 0.14;
+      rightHipTarget = 0.08 + coil * 0.1;
+      leftKneeTarget = 0.16 + coil * 0.1;
+      rightKneeTarget = 0.22 + coil * 0.16;
+      pelvisDrop = 0.025 + coil * 0.03;
+
+      targetTorsoPitch = -0.1 - coil * 0.26;
+      targetTorsoYaw = -0.22 - coil * 0.36;
+      targetTorsoRoll = -0.05 - coil * 0.06;
+      targetRightArmX = -0.78 - coil * 0.82;
+      targetRightArmY = -0.18 * coil;
+      targetRightArmZ = 0.24 + coil * 0.08;
+      targetRightElbowX = -0.68 - coil * 0.24;
+      targetLeftArmX = -0.26 - coil * 0.18;
+      targetLeftArmY = 0.18;
       targetLeftArmZ = -0.18;
-      targetLeftElbowX = -0.44;
+      targetLeftElbowX = -0.56 - coil * 0.18;
+      headOverrideYaw = -targetTorsoYaw * 0.82; // eyes stay locked on target water
+      headOverridePitch = 0.08;
+    } else if (phase === 'casting') {
+      // Multi-stage kinetic chain whip: hips snap -> chest drives -> arm whips -> cushioned follow-through
+      const t = castAnimTime;
+      const snap = Math.sin(Math.min(1, t / 0.22) * Math.PI * 0.5);
+      const settle = Math.max(0, Math.min(1, (t - 0.24) / 0.55));
+      const whip = Math.sin(Math.min(1, t / 0.18) * Math.PI) * 0.42;
+
+      leftHipTarget = -0.22 * (1 - settle * 0.7);
+      rightHipTarget = 0.16 * (1 - settle * 0.7);
+      leftKneeTarget = 0.24 * (1 - settle * 0.6);
+      rightKneeTarget = 0.08;
+      pelvisDrop = 0.028 * (1 - settle);
+
+      targetTorsoPitch = THREE.MathUtils.lerp(-0.18, 0.22, snap) * (1 - settle * 0.68);
+      targetTorsoYaw = THREE.MathUtils.lerp(-0.28, 0.32, snap) * (1 - settle * 0.65);
+      targetTorsoRoll = 0.05 * snap * (1 - settle);
+      targetRightArmX = THREE.MathUtils.lerp(-1.15, 0.42, snap) - settle * 0.48;
+      targetRightArmY = 0.12 * snap;
+      targetRightArmZ = 0.14 - settle * 0.03;
+      targetRightElbowX = -0.22 - whip - settle * 0.45;
+      targetLeftArmX = -0.06 + snap * 0.2;
+      targetLeftArmZ = -0.2 - whip * 0.2;
+      targetLeftElbowX = -0.42;
+      headOverrideYaw = -targetTorsoYaw * 0.75;
+      headOverridePitch = 0.06 + snap * 0.08 * (1 - settle);
     } else if (phase === 'fighting') {
-      targetTorsoPitch = -0.18 - fightTension * 0.22;
-      targetTorsoYaw = Math.sin(elapsed * 2.4) * 0.07 * fightTension;
-      targetRightArmX = -0.42 - fightTension * 0.24;
-      targetRightArmZ = 0.14;
-      targetRightElbowX = -0.92;
+      // Braced staggered stance + multi-harmonic fish surge & pump-and-wind rhythm!
+      fightSurgePhase += safeDt * (1.8 + fightTension * 2.6);
+      const surge = Math.sin(fightSurgePhase) * 0.55 + Math.sin(fightSurgePhase * 2.3 + 1.1) * 0.45;
+      const strainTremor = fightTension > 0.68 ? Math.sin(elapsed * 32) * (fightTension - 0.68) * 0.09 : 0;
+
+      leftHipTarget = -0.24;
+      rightHipTarget = 0.14;
+      leftKneeTarget = 0.28 + Math.max(0, surge) * 0.08 * fightTension;
+      rightKneeTarget = 0.34 + fightTension * 0.1;
+      leftAnkleTarget = 0.08;
+      rightAnkleTarget = -0.06;
+      pelvisDrop = 0.055 + fightTension * 0.03;
+
+      targetTorsoPitch = -0.16 - fightTension * 0.26 - surge * 0.08 * fightTension;
+      targetTorsoYaw = Math.sin(elapsed * 1.9) * 0.085 * fightTension + surge * 0.06 * fightTension;
+      targetTorsoRoll = Math.sin(elapsed * 1.3) * 0.045 * fightTension;
+      targetRightArmX = -0.42 - fightTension * 0.26 - surge * 0.1 * fightTension + strainTremor;
+      targetRightArmY = 0.08;
+      targetRightArmZ = 0.14 + Math.max(0, surge) * 0.04;
+      targetRightElbowX = -0.94 - Math.max(0, surge) * 0.08 + strainTremor;
       targetRightElbowZ = -0.18;
-      targetLeftArmX = reeling ? -0.28 + Math.sin(elapsed * 14) * 0.14 : -0.24;
-      targetLeftArmZ = -0.12;
-      targetLeftElbowX = reeling ? -0.88 + Math.cos(elapsed * 14) * 0.18 : -0.82;
-      targetLeftElbowZ = 0.18;
+
+      if (reeling) {
+        reelCrankPhase += safeDt * (11.5 + fightTension * 4.5);
+        // True circular cranking orbit on the spinning reel handle!
+        targetLeftArmX = -0.3 + Math.sin(reelCrankPhase) * 0.14;
+        targetLeftArmY = Math.cos(reelCrankPhase) * 0.09 + 0.08;
+        targetLeftArmZ = -0.12 - Math.cos(reelCrankPhase) * 0.05;
+        targetLeftElbowX = -0.88 + Math.cos(reelCrankPhase) * 0.2;
+        targetLeftElbowZ = 0.18 + Math.sin(reelCrankPhase) * 0.06;
+      } else {
+        targetLeftArmX = -0.26 - fightTension * 0.08;
+        targetLeftArmY = 0.12;
+        targetLeftArmZ = -0.12;
+        targetLeftElbowX = -0.84;
+        targetLeftElbowZ = 0.18;
+      }
+      headOverridePitch = 0.12 + surge * 0.03;
+      headOverrideYaw = -targetTorsoYaw * 0.45 + Math.sin(elapsed * 1.2) * 0.05;
     } else if (phase === 'waiting' && reeling) {
-      targetRightArmX = -0.18;
+      reelCrankPhase += safeDt * 10.2;
+      // Smooth continuous hand-crank circle + gentle shoulder counter-balance
+      targetTorsoYaw += Math.sin(reelCrankPhase) * 0.014;
+      targetRightArmX = -0.17 + Math.sin(reelCrankPhase * 0.5) * 0.025;
+      targetRightArmY = 0.06;
       targetRightArmZ = 0.11;
-      targetRightElbowX = -0.82;
+      targetRightElbowX = -0.82 + Math.cos(elapsed * 2.1) * 0.02;
       targetRightElbowZ = -0.16;
-      targetLeftArmX = -0.22 + Math.sin(elapsed * 11) * 0.1;
-      targetLeftArmZ = -0.1;
-      targetLeftElbowX = -0.84 + Math.cos(elapsed * 11) * 0.16;
-      targetLeftElbowZ = 0.16;
+      targetLeftArmX = -0.23 + Math.sin(reelCrankPhase) * 0.12;
+      targetLeftArmY = Math.cos(reelCrankPhase) * 0.075 + 0.07;
+      targetLeftArmZ = -0.1 - Math.cos(reelCrankPhase) * 0.04;
+      targetLeftElbowX = -0.84 + Math.cos(reelCrankPhase) * 0.18;
+      targetLeftElbowZ = 0.16 + Math.sin(reelCrankPhase) * 0.045;
+      headOverridePitch = 0.1;
     } else if (phase === 'waiting' && rodEquipped) {
-      targetRightElbowX = -0.8;
+      // Alive attentive waiting pose: soft micro-twitches, breathing, slow water scanning
+      const microTwitch = Math.sin(elapsed * 0.92) * 0.028 + Math.sin(elapsed * 2.15) * 0.01;
+      targetRightArmX = -0.15 + microTwitch;
+      targetRightArmY = 0.06;
+      targetRightElbowX = -0.8 + microTwitch * 0.9;
       targetRightElbowZ = -0.16;
-      targetLeftElbowX = -0.34;
+      targetLeftArmX = 0.02 + Math.sin(elapsed * 0.61) * 0.035;
+      targetLeftElbowX = -0.34 - Math.sin(elapsed * 0.44) * 0.05;
       targetLeftElbowZ = 0.1;
+      headOverridePitch = 0.08 + Math.sin(elapsed * 0.37) * 0.035;
     }
 
     // Animated 3D Landing Net scoop extension
     if (landingNetDip > 0.01) {
       landingNetGroup.visible = true;
       const scoopArc = Math.sin(landingNetDip * Math.PI);
-      landingNetGroup.rotation.x = 0.18 + scoopArc * 0.52;
-      landingNetGroup.rotation.y = 0.28 - scoopArc * 0.32;
+      landingNetGroup.rotation.x = 0.18 + scoopArc * 0.54;
+      landingNetGroup.rotation.y = 0.28 - scoopArc * 0.34;
       landingNetGroup.position.set(-0.36 + scoopArc * 0.14, 1.06 - scoopArc * 0.28, 0.25 + scoopArc * 0.55);
-      targetLeftArmX = -0.58 - scoopArc * 0.35;
+      targetLeftArmX = -0.58 - scoopArc * 0.36;
+      targetLeftArmY = 0.14 * scoopArc;
       targetLeftArmZ = -0.15;
-      targetLeftElbowX = -0.42 - scoopArc * 0.25;
-      targetTorsoPitch = 0.14 + scoopArc * 0.16;
+      targetLeftElbowX = -0.42 - scoopArc * 0.26;
+      targetTorsoPitch = 0.14 + scoopArc * 0.18;
+      pelvisDrop = Math.max(pelvisDrop, 0.035 * scoopArc);
     } else {
       landingNetGroup.visible = false;
     }
 
-    torsoGroup.position.x = THREE.MathUtils.damp(torsoGroup.position.x, gait.pelvisSwayX, 8.5, dt);
+    leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, leftHipTarget, 11, safeDt);
+    rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, rightHipTarget, 11, safeDt);
+    leftLeg.rotation.y = THREE.MathUtils.damp(leftLeg.rotation.y, gait.leftFootYawY, 9, safeDt);
+    rightLeg.rotation.y = THREE.MathUtils.damp(rightLeg.rotation.y, gait.rightFootYawY, 9, safeDt);
+    leftLeg.rotation.z = THREE.MathUtils.damp(leftLeg.rotation.z, gait.leftHipRollZ, 9, safeDt);
+    rightLeg.rotation.z = THREE.MathUtils.damp(rightLeg.rotation.z, gait.rightHipRollZ, 9, safeDt);
+    leftKnee.rotation.x = THREE.MathUtils.damp(leftKnee.rotation.x, leftKneeTarget, 12.5, safeDt);
+    rightKnee.rotation.x = THREE.MathUtils.damp(rightKnee.rotation.x, rightKneeTarget, 12.5, safeDt);
+    leftAnkle.rotation.x = THREE.MathUtils.damp(leftAnkle.rotation.x, leftAnkleTarget, 13, safeDt);
+    rightAnkle.rotation.x = THREE.MathUtils.damp(rightAnkle.rotation.x, rightAnkleTarget, 13, safeDt);
+
+    torsoGroup.position.x = THREE.MathUtils.damp(torsoGroup.position.x, gait.pelvisSwayX, 8, safeDt);
     torsoGroup.position.y = THREE.MathUtils.damp(
       torsoGroup.position.y,
-      0.884 + gait.pelvisBobY + gait.clavicleBreathY - (phase === 'fighting' ? 0.04 : 0),
-      11,
-      dt,
+      0.884 + gait.pelvisBobY + gait.clavicleBreathY - pelvisDrop,
+      10,
+      safeDt,
     );
-    torsoGroup.rotation.x = THREE.MathUtils.damp(torsoGroup.rotation.x, targetTorsoPitch, 7.5, dt);
-    torsoGroup.rotation.y = THREE.MathUtils.damp(torsoGroup.rotation.y, targetTorsoYaw, 8.2, dt);
-    torsoGroup.rotation.z = THREE.MathUtils.damp(torsoGroup.rotation.z, targetTorsoRoll, 8, dt);
 
-    // Subtle secondary backpack inertia & ribcage breathing expansion
-    const breathExpand = 1 + Math.sin(elapsed * 1.65) * 0.011;
-    torsoMesh.scale.set(breathExpand, 1, 1 + Math.sin(elapsed * 1.65) * 0.016);
-    packGroup.position.y = THREE.MathUtils.damp(
-      packGroup.position.y,
-      -gait.pelvisBobY * 0.35 + (phase === 'fighting' ? -0.008 : 0),
-      8,
-      dt,
-    );
-    packGroup.rotation.z = THREE.MathUtils.damp(packGroup.rotation.z, -gait.pelvisRollZ * 0.42, 7.5, dt);
+    // Damped spring torso motion adds realistic weight, recoil & cushioned follow-through
+    const stiffness = phase === 'casting' ? 115 : phase === 'fighting' ? 78 : 54;
+    const damping = phase === 'casting' ? 15 : 11.5;
+    torsoGroup.rotation.x = stepSpring(torsoGroup.rotation.x, targetTorsoPitch, 'torsoPitch', stiffness, damping, safeDt);
+    torsoGroup.rotation.y = stepSpring(torsoGroup.rotation.y, targetTorsoYaw, 'torsoYaw', stiffness, damping, safeDt);
+    torsoGroup.rotation.z = stepSpring(torsoGroup.rotation.z, targetTorsoRoll, 'torsoRoll', stiffness * 0.9, damping, safeDt);
 
-    rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, targetRightArmX, 9.5, dt);
-    leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, targetLeftArmX, 9.5, dt);
-    rightArm.rotation.z = THREE.MathUtils.damp(rightArm.rotation.z, targetRightArmZ, 9.5, dt);
-    leftArm.rotation.z = THREE.MathUtils.damp(leftArm.rotation.z, targetLeftArmZ, 9.5, dt);
-    rightElbow.rotation.x = THREE.MathUtils.damp(rightElbow.rotation.x, targetRightElbowX, 10.5, dt);
-    leftElbow.rotation.x = THREE.MathUtils.damp(leftElbow.rotation.x, targetLeftElbowX, 10.5, dt);
-    rightElbow.rotation.z = THREE.MathUtils.damp(rightElbow.rotation.z, targetRightElbowZ, 10.5, dt);
-    leftElbow.rotation.z = THREE.MathUtils.damp(leftElbow.rotation.z, targetLeftElbowZ, 10.5, dt);
+    // Secondary spring physics on expedition backpack, draped hood & ribcage breathing
+    const breathExpand = 1 + Math.sin(elapsed * 1.55) * 0.012;
+    torsoMesh.scale.set(breathExpand, 1, 1 + Math.sin(elapsed * 1.55) * 0.017);
+    const packTargetY = -gait.pelvisBobY * 0.55 - (phase === 'fighting' ? 0.01 : 0);
+    const packTargetRoll = -gait.pelvisRollZ * 0.62 - smoothedAccel * 0.015;
+    const packTargetPitch = -smoothedAccel * 0.055 + (phase === 'casting' ? -0.05 : 0);
+    packGroup.position.y = stepSpring(packGroup.position.y, packTargetY, 'packY', 68, 9.5, safeDt);
+    packGroup.rotation.z = stepSpring(packGroup.rotation.z, packTargetRoll, 'packRoll', 56, 8.2, safeDt);
+    packGroup.rotation.x = stepSpring(packGroup.rotation.x, packTargetPitch, 'packPitch', 52, 8.0, safeDt);
+    hood.rotation.x = THREE.MathUtils.damp(hood.rotation.x, Math.sin(walkCycle - 0.6) * 0.04 * gaitBlend, 8, safeDt);
 
-    // Organic head anticipation: counter-stabilizes against torso yaw & gently scans horizon
+    rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, targetRightArmX, 10.5, safeDt);
+    leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, targetLeftArmX, 10.5, safeDt);
+    rightArm.rotation.y = THREE.MathUtils.damp(rightArm.rotation.y, targetRightArmY, 9.5, safeDt);
+    leftArm.rotation.y = THREE.MathUtils.damp(leftArm.rotation.y, targetLeftArmY, 9.5, safeDt);
+    rightArm.rotation.z = THREE.MathUtils.damp(rightArm.rotation.z, targetRightArmZ, 9.5, safeDt);
+    leftArm.rotation.z = THREE.MathUtils.damp(leftArm.rotation.z, targetLeftArmZ, 9.5, safeDt);
+    rightElbow.rotation.x = THREE.MathUtils.damp(rightElbow.rotation.x, targetRightElbowX, 11.5, safeDt);
+    leftElbow.rotation.x = THREE.MathUtils.damp(leftElbow.rotation.x, targetLeftElbowX, 11.5, safeDt);
+    rightElbow.rotation.z = THREE.MathUtils.damp(rightElbow.rotation.z, targetRightElbowZ, 10.5, safeDt);
+    leftElbow.rotation.z = THREE.MathUtils.damp(leftElbow.rotation.z, targetLeftElbowZ, 10.5, safeDt);
+
+    // Organic head anticipation: turns into steering first, stabilizes horizon, lingers naturally on water
     const targetHeadYaw =
-      THREE.MathUtils.clamp(-turnRate * 0.22, -0.38, 0.38) -
-      targetTorsoYaw * 0.55 +
-      gait.headIdleYawY;
+      THREE.MathUtils.clamp(-turnRate * 0.28, -0.44, 0.44) -
+      torsoGroup.rotation.y * 0.52 +
+      gait.headIdleYawY +
+      headOverrideYaw;
     const targetHeadPitch =
-      phase === 'idle' ? gait.headIdlePitchX - gait.pelvisBobY * 0.7 : 0.1;
-    headGroup.rotation.y = THREE.MathUtils.damp(headGroup.rotation.y, targetHeadYaw, 7, dt);
-    headGroup.rotation.x = THREE.MathUtils.damp(headGroup.rotation.x, targetHeadPitch, 7, dt);
-    headGroup.rotation.z = THREE.MathUtils.damp(headGroup.rotation.z, -targetTorsoRoll * 0.45, 7, dt);
+      phase === 'idle' ? gait.headIdlePitchX - gait.pelvisBobY * 0.85 : headOverridePitch;
+    headGroup.rotation.y = THREE.MathUtils.damp(headGroup.rotation.y, targetHeadYaw, 6.2, safeDt);
+    headGroup.rotation.x = THREE.MathUtils.damp(headGroup.rotation.x, targetHeadPitch, 6.5, safeDt);
+    headGroup.rotation.z = THREE.MathUtils.damp(headGroup.rotation.z, -torsoGroup.rotation.z * 0.55, 6.5, safeDt);
   };
 
   setRigVisual('float');

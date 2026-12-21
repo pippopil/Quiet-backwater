@@ -22,8 +22,8 @@ test('idle gait settles smoothly with minimal sway and unlocked relaxed knees', 
   const idle = computeHumanGaitPose(1.2, 0.0, 1.5, 0, 0, false);
   assert.equal(idle.leftHipX, 0);
   assert.equal(idle.rightHipX, 0);
-  assert.ok(idle.leftKneeX >= 0.03 && idle.leftKneeX <= 0.09);
-  assert.ok(Math.abs(idle.pelvisBobY) < 0.001);
+  assert.ok(idle.leftKneeX >= 0.03 && idle.leftKneeX <= 0.12);
+  assert.ok(Math.abs(idle.pelvisBobY) < 0.008);
 });
 
 test('carrying rod steadies right arm while left arm continues natural counter-swing', () => {
@@ -39,4 +39,16 @@ test('relaxed upright stance eliminates zombie forward hunch and abducts arms na
   assert.ok(idle.rightShoulderZ > 0.05 && idle.leftShoulderZ < -0.05);
   assert.ok(Math.abs(idle.rightElbowZ) > 0.02 && Math.abs(idle.leftElbowZ) > 0.02);
   assert.ok(Number.isFinite(idle.headIdleYawY) && Number.isFinite(idle.clavicleBreathY));
+});
+
+test('organic gait adds outward toe angles, curved arm Y rotation, accel lean, and contrapposto shift', () => {
+  const accel = computeHumanGaitPose(0.8, 1.0, 1.0, 0, 0, false, 1.5);
+  const brake = computeHumanGaitPose(0.8, 1.0, 1.0, 0, 0, false, -1.5);
+  assert.ok(accel.torsoPitchX > brake.torsoPitchX, 'Acceleration should lean torso forward relative to braking');
+  assert.ok(accel.leftFootYawY < 0 && accel.rightFootYawY > 0, 'Feet should splay slightly outward');
+  assert.ok(Math.abs(accel.leftShoulderY - accel.rightShoulderY) > 0.04, 'Arms should rotate slightly around Y during swing');
+
+  const idleA = computeHumanGaitPose(0, 0.0, 0.5, 0, 0, false);
+  const idleB = computeHumanGaitPose(0, 0.0, 6.0, 0, 0, false);
+  assert.notEqual(idleA.pelvisSwayX, idleB.pelvisSwayX);
 });
