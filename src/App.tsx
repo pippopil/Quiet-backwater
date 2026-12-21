@@ -21,6 +21,17 @@ import {
   countClaimableQuests,
   syncPeriodicQuests,
 } from './game/quests';
+import { claimAchievementReward } from './game/achievements';
+import {
+  advanceTournamentOnCatch,
+  claimTournamentPrize,
+} from './game/tournaments';
+import {
+  createIdleSecondaryRod,
+  deploySecondaryFeeder,
+  stepSecondaryRod,
+  type SecondaryRodState,
+} from './game/dualRod';
 import { writeLocalBackup } from './game/appUpdate';
 import { useAppUpdater } from './game/useAppUpdater';
 import { ARTIFACT_BY_ID } from './game/data/artifacts';
@@ -107,6 +118,7 @@ import { soundEngine } from './game/soundEngine';
 import {
   canDrillIceHole,
   computeTipUpBiteTimeSec,
+  createNodderRod,
   getIceGearBonuses,
   getIceJigHint,
   getIceThicknessCm,
@@ -115,9 +127,11 @@ import {
   getTipUpBiteSpeedBonus,
   isIceFishingAvailable,
   stepManualDrilling,
+  stepNodderRod,
   stepTipUps,
   stepWarmthLevel,
 } from './game/iceFishing';
+import type { ActiveNodderRod, AugerDiameterMm } from './game/types';
 import {
   canAccessSpearfishing,
   createSpearfishingCatch,
@@ -204,6 +218,8 @@ export default function App() {
   const [drillDepthCm, setDrillDepthCm] = useState(0);
   const [iceHoles, setIceHoles] = useState<IceHoleState[]>([]);
   const [activeTipUps, setActiveTipUps] = useState<ActiveTipUp[]>([]);
+  const [selectedAugerDiameterMm, setSelectedAugerDiameterMm] = useState<AugerDiameterMm>(130);
+  const [nodderRod, setNodderRod] = useState<ActiveNodderRod | null>(null);
   const [activeCrayfishTraps, setActiveCrayfishTraps] = useState<ActiveCrayfishTrap[]>([]);
   const [currentZoneLabel, setCurrentZoneLabel] = useState('');
   const [currentSpeed, setCurrentSpeed] = useState(0);
@@ -227,6 +243,9 @@ export default function App() {
   const [pendingCatch, setPendingCatch] = useState<CaughtFish | null>(null);
   const [pendingArtifact, setPendingArtifact] = useState<CaughtArtifact | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [headlampMode, setHeadlampMode] = useState<'off' | 'flood' | 'beam'>('off');
+  const [headlampPower, setHeadlampPower] = useState(0.85);
+  const [secondaryRod, setSecondaryRod] = useState<SecondaryRodState>(() => createIdleSecondaryRod());
   const [nearbyNpcSlot, setNearbyNpcSlot] = useState<number | null>(null);
   const [talkingNpcSlot, setTalkingNpcSlot] = useState<number | null>(null);
   const [sonarProfile, setSonarProfile] = useState<SonarProfile | null>(null);
@@ -313,7 +332,10 @@ export default function App() {
   const drillTargetRef = useRef<{ x: number; z: number } | null>(null);
   const iceHolesRef = useRef<IceHoleState[]>([]);
   const activeTipUpsRef = useRef<ActiveTipUp[]>([]);
+  const selectedAugerDiameterRef = useRef<AugerDiameterMm>(130);
+  const nodderRodRef = useRef<ActiveNodderRod | null>(null);
   const activeCrayfishTrapsRef = useRef<ActiveCrayfishTrap[]>([]);
+  const secondaryRodRef = useRef<SecondaryRodState>(createIdleSecondaryRod());
   const currentZoneLabelRef = useRef('');
   const currentSpeedRef = useRef(0);
   const iceWarnedRef = useRef(false);
@@ -357,7 +379,10 @@ export default function App() {
   drillProgressRef.current = drillingProgress;
   iceHolesRef.current = iceHoles;
   activeTipUpsRef.current = activeTipUps;
+  selectedAugerDiameterRef.current = selectedAugerDiameterMm;
+  nodderRodRef.current = nodderRod;
   activeCrayfishTrapsRef.current = activeCrayfishTraps;
+  secondaryRodRef.current = secondaryRod;
   inBoatRef.current = inBoat;
   boatAnchoredRef.current = boatAnchored;
   spearOxygenRef.current = spearOxygen;
@@ -403,10 +428,16 @@ export default function App() {
     setDrillDepthCm(0);
     setIceHoles([]);
     setActiveTipUps([]);
+    setNodderRod(null);
     setActiveCrayfishTraps([]);
     iceHolesRef.current = [];
     activeTipUpsRef.current = [];
+    nodderRodRef.current = null;
     activeCrayfishTrapsRef.current = [];
+    const idleSec = createIdleSecondaryRod();
+    setSecondaryRod(idleSec);
+    secondaryRodRef.current = idleSec;
+    worldRef.current?.syncSecondaryFeederRod(idleSec);
     drillProgressRef.current = 0;
     drillTargetRef.current = null;
     worldRef.current?.setAugerDrillingState(false, 0, false);
@@ -756,27 +787,37 @@ export default function App() {
         onSpearfishingHit: (target: SpearfishingTargetSpec) => {
           const water = WATER_BY_ID[saveRef.current.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
           const prevRec = saveRef.current.diary[target.speciesId]?.maxWeightKg ?? 0;
-          const caught = createSpearfishingCatch(
-            target,
-            water,
-            saveRef.current.weather.dayNumber,
-            prevRec,
-          );
+          const caught = {
+            ...createSpearfishingCatch(
+              target,
+              water,
+              saveRef.current.weather.dayNumber,
+              prevRec,
+            ),
+            spotLabel: 'Подводная охота',
+            depthM: Math.round(spearDepthM * 10) / 10,
+            caughtDateIso: new Date().toISOString(),
+          };
           const cap = evaluateKeepnetCapacity(saveRef.current, caught.weightKg);
           if (cap.canFitIncoming) {
             setSave((prev) => {
               const afterCatch = recordCatchInSave(prev, caught, true);
-              const { nextProgress, newlyCompleted } = advanceQuestsOnCatch(afterCatch, caught);
+              const withTour = advanceTournamentOnCatch(afterCatch, caught);
+              const { nextProgress, newlyCompleted } = advanceQuestsOnCatch(withTour, caught);
               if (newlyCompleted.length > 0) {
                 window.setTimeout(
                   () => showToast(`Квест выполнен: «${newlyCompleted[0].title}»! Заберите награду в «Квестах».`, 3600),
                   400,
                 );
               }
-              return { ...afterCatch, questProgress: nextProgress };
+              return { ...withTour, questProgress: nextProgress };
             });
             setSpearCaughtCount((c) => c + 1);
             soundEngine.playCatchFanfare(caught.trophyRank === 'trophy' || caught.trophyRank === 'legendary');
+            soundEngine.playAnglerCue(
+              caught.trophyRank === 'trophy' || caught.trophyRank === 'legendary' ? 'trophy' : 'catch',
+              { speciesName: caught.speciesName, weightKg: caught.weightKg },
+            );
             haptics.pulseCatch(false);
             setSpearMsg(`Точный выстрел! ${caught.speciesName} ${caught.weightKg.toFixed(2)} кг в садке.`);
           } else {
@@ -866,6 +907,7 @@ export default function App() {
     }
     keysPressedRef.current.clear();
     primaryHeldRef.current = false;
+    soundEngine.unlockVoice();
     setShellState('playing');
     setExistingSaveFlag(true);
     document.body.dataset.state = 'playing';
@@ -1058,7 +1100,10 @@ export default function App() {
     soundEngine.playSplash(pan);
     haptics.pulseHookSet();
     if (picked.weightKg >= 6.5 || picked.species.id === 'catfish') {
-      soundEngine.playAnglerCue('exert');
+      soundEngine.playAnglerCue('exert', {
+        speciesName: picked.species.name,
+        weightKg: picked.weightKg,
+      });
     }
     const activeStartDist =
       equippedRod?.rigType === 'spinning' ? lureDistanceRef.current : castDistanceRef.current;
@@ -1200,6 +1245,11 @@ export default function App() {
         baseXp,
         Boolean(saveRef.current.hardcoreMode),
       );
+      const spotName =
+        waterZoneRef.current?.name ||
+        currentZoneLabelRef.current ||
+        (inBoatRef.current ? 'С лодки' : isIceFishingAvailable(water, saveRef.current.weather.season) ? 'Со льда (лунка)' : 'С берега / пирса');
+      const depthVal = Math.round(castDepthRef.current * 10) / 10;
       const caught: CaughtFish = {
         uid: `fish_${Date.now()}_${Math.floor(Math.random() * 9999)}`,
         speciesId: sp.id,
@@ -1208,7 +1258,10 @@ export default function App() {
         lengthCm: landedFight.lengthCm,
         waterId: water.id,
         waterName: water.name,
+        spotLabel: spotName,
+        depthM: depthVal,
         caughtAt: `День ${saveRef.current.weather.dayNumber}`,
+        caughtDateIso: new Date().toISOString(),
         trophyRank: landedFight.trophyRank,
         marketPrice,
         xpEarned,
@@ -1219,7 +1272,12 @@ export default function App() {
         caught.trophyRank === 'trophy' ||
         caught.trophyRank === 'legendary';
       soundEngine.playCatchFanfare(isSpecialCatch);
-      soundEngine.playAnglerCue(isSpecialCatch ? 'trophy' : 'catch');
+      soundEngine.playAnglerCue(isSpecialCatch ? 'trophy' : 'catch', {
+        speciesName: sp.name,
+        weightKg: landedFight.weightKg,
+        isNewRecord,
+        isSpecial: isSpecialCatch,
+      });
       haptics.pulseCatch(isSpecialCatch);
       setFight(null);
       setPhase('idle');
@@ -1326,6 +1384,7 @@ export default function App() {
             saveRef.current.weather.season,
             true,
             0,
+            selectedAugerDiameterRef.current,
           );
           drillProgressRef.current = stepRes.nextProgress;
           setDrillingProgress(stepRes.nextProgress);
@@ -1396,6 +1455,31 @@ export default function App() {
           }
         }
 
+        // Step deployed winter nodding rod («зимняя удочка с кивком»)
+        if (nodderRodRef.current) {
+          const nRes = stepNodderRod(
+            nodderRodRef.current,
+            dt,
+            curLoopWater,
+            selectedAugerDiameterRef.current,
+            now * 0.001,
+          );
+          nodderRodRef.current = nRes.next;
+          setNodderRod(nRes.next);
+          if (nRes.justBit) {
+            soundEngine.playFeederBell(0);
+            haptics.pulseBite();
+            showToast(
+              nRes.next.status === 'bite_lift'
+                ? 'КИВОК ВВЕРХ! Подсекайте зимнюю удочку!'
+                : 'КИВОК ВНИЗ! Подсекайте зимнюю удочку!',
+              3000,
+            );
+          } else if (nRes.justMissed) {
+            showToast('Поклёвка на кивок ушла — ждите следующую.', 2200);
+          }
+        }
+
         const nextWarmth = stepWarmthLevel(
           warmthRef.current,
           dt,
@@ -1427,6 +1511,33 @@ export default function App() {
           showToast('РАКОЛОВКА ГОТОВА! Пора доставать улов!', 3400);
         } else {
           activeCrayfishTrapsRef.current = cfStep.nextTraps;
+        }
+      }
+
+      // Step secondary bottom/feeder rod with clip-on brass bell chimes
+      if (secondaryRodRef.current.deployed && !isIceFishingAvailable(curLoopWater, saveRef.current.weather.season)) {
+        const srStep = stepSecondaryRod(
+          secondaryRodRef.current,
+          dt,
+          curLoopWater,
+          saveRef.current.weather,
+          saveRef.current.activeGroundbait,
+        );
+        secondaryRodRef.current = srStep.next;
+        if (srStep.biteStarted || srStep.missed) {
+          setSecondaryRod(srStep.next);
+          worldRef.current?.syncSecondaryFeederRod(srStep.next);
+        }
+        if (srStep.ringBell) {
+          soundEngine.playFeederBell(0.55);
+          haptics.pulseBite();
+          if (srStep.biteStarted) {
+            soundEngine.playAnglerCue('bite');
+            showToast('Колокольчик на донке #2 звенит! Жмите «ДОНКА #2! Подсечь»!', 3600);
+          }
+        }
+        if (srStep.missed) {
+          showToast('На донке #2 поклёвка стихла — ждём следующую.', 2200);
         }
       }
 
@@ -1576,6 +1687,7 @@ export default function App() {
               }
             } else {
               soundEngine.playBiteBell(pan);
+              soundEngine.playAnglerCue('bite');
               haptics.pulseBite();
               worldRef.current?.triggerStrikeImpulse(rigType === 'spinning');
             }
@@ -1643,19 +1755,21 @@ export default function App() {
         if (nextFight.status === 'landed') {
           finalizeLandedFight(nextFight);
         } else if (nextFight.status === 'snapped') {
+          const snappedSpecies = FISH_BY_ID[fightRef.current.speciesId]?.name;
           primaryHeldRef.current = false;
           worldRef.current?.setInputState({ reeling: false });
           const pan = worldRef.current?.getLureStereoPan() ?? 0;
           soundEngine.playSplash(pan);
-          soundEngine.playAnglerCue('snap');
+          soundEngine.playAnglerCue('snap', { speciesName: snappedSpecies });
           haptics.pulseSnap();
           setFight(null);
           setPhase('idle');
           showToast('Обрыв лески! Слишком сильное натяжение — ослабляйте фрикцион или поставьте шнур прочнее.', 3600);
         } else if (nextFight.status === 'escaped') {
+          const escapedSpecies = FISH_BY_ID[fightRef.current.speciesId]?.name;
           primaryHeldRef.current = false;
           worldRef.current?.setInputState({ reeling: false });
-          soundEngine.playAnglerCue('missed');
+          soundEngine.playAnglerCue('escaped', { speciesName: escapedSpecies });
           setFight(null);
           setPhase('idle');
           showToast(
@@ -1829,14 +1943,15 @@ export default function App() {
     }
     setSave((prev) => {
       const afterCatch = recordCatchInSave(prev, pendingCatch, keep);
-      const { nextProgress, newlyCompleted } = advanceQuestsOnCatch(afterCatch, pendingCatch);
+      const withTour = advanceTournamentOnCatch(afterCatch, pendingCatch);
+      const { nextProgress, newlyCompleted } = advanceQuestsOnCatch(withTour, pendingCatch);
       if (newlyCompleted.length > 0) {
         window.setTimeout(
           () => showToast(`Квест выполнен: «${newlyCompleted[0].title}»! Заберите награду в «Квестах».`, 3800),
           350,
         );
       }
-      return { ...afterCatch, questProgress: nextProgress };
+      return { ...withTour, questProgress: nextProgress };
     });
     showToast(
       keep
@@ -2081,6 +2196,91 @@ export default function App() {
       return nextState;
     });
   };
+
+  const handleClaimAchievement = (achievementId: string) => {
+    setSave((prev) => {
+      const { nextState, claimed, rewardLabel } = claimAchievementReward(prev, achievementId);
+      if (claimed) {
+        soundEngine.playCatchFanfare(true);
+        soundEngine.playCoin();
+        haptics.pulseCatch(true);
+        window.setTimeout(() => showToast(`Достижение! ${rewardLabel}`, 4000), 60);
+      }
+      return nextState;
+    });
+  };
+
+  const handleClaimTournamentPrize = () => {
+    setSave((prev) => {
+      const { nextState, claimed, rewardLabel } = claimTournamentPrize(prev);
+      if (claimed) {
+        soundEngine.playCatchFanfare(true);
+        soundEngine.playCoin();
+        haptics.pulseCatch(true);
+        window.setTimeout(() => showToast(`Турнирный приз! ${rewardLabel}`, 4200), 60);
+      }
+      return nextState;
+    });
+  };
+
+  const handleSetHeadlamp = useCallback((mode: 'off' | 'flood' | 'beam', power: number) => {
+    setHeadlampMode(mode);
+    setHeadlampPower(power);
+    worldRef.current?.setHeadlampState(mode, power);
+  }, []);
+
+  const handleDeploySecondaryRod = useCallback(() => {
+    const curW = WATER_BY_ID[saveRef.current.currentWaterId] ?? WATER_BY_ID['zarechye_pond'];
+    const deployed = deploySecondaryFeeder(saveRef.current, curW);
+    secondaryRodRef.current = deployed;
+    setSecondaryRod(deployed);
+    worldRef.current?.syncSecondaryFeederRod(deployed);
+    soundEngine.playCast();
+    window.setTimeout(() => soundEngine.playPlop(0.5), 420);
+    showToast(`Донка #2 заброшена (${deployed.distanceM} м, гл. ${deployed.depthM} м). Ждите колокольчик!`, 2800);
+  }, [showToast]);
+
+  const handleRetrieveSecondaryRod = useCallback(() => {
+    const idle = createIdleSecondaryRod();
+    secondaryRodRef.current = idle;
+    setSecondaryRod(idle);
+    worldRef.current?.syncSecondaryFeederRod(idle);
+    showToast('Донка #2 убрана с подставки.', 1800);
+  }, [showToast]);
+
+  const handleHookSecondaryRod = useCallback(() => {
+    const sr = secondaryRodRef.current;
+    if (!sr.deployed || sr.phase !== 'biting' || !sr.hookedSpeciesId) return;
+    const sp = FISH_BY_ID[sr.hookedSpeciesId];
+    if (!sp) return;
+    const fightState = createActiveFight(
+      sp,
+      sr.hookedWeightKg ?? sp.avgWeightKg,
+      sr.hookedLengthCm ?? 40,
+      sr.hookedTrophyRank ?? 'common',
+      sr.distanceM,
+    );
+    const resetRod: SecondaryRodState = {
+      ...sr,
+      phase: 'waiting',
+      biteCountdownSec: 12 + Math.random() * 14,
+      bellRingCount: 0,
+      hookedSpeciesId: undefined,
+      hookedWeightKg: undefined,
+      hookedLengthCm: undefined,
+      hookedTrophyRank: undefined,
+    };
+    secondaryRodRef.current = resetRod;
+    setSecondaryRod(resetRod);
+    worldRef.current?.syncSecondaryFeederRod(resetRod);
+    setRodEquipped(true);
+    setFight(fightState);
+    setPhase('fighting');
+    soundEngine.playSplash(0.5);
+    haptics.pulseHookSet();
+    soundEngine.playAnglerCue('bite', { speciesName: sp.name });
+    showToast(`Подсечка на донке #2! Вываживаем: ${sp.name}!`, 2600);
+  }, [showToast]);
 
   useEffect(() => {
     talkingNpcSlotRef.current = talkingNpcSlot;
@@ -2585,6 +2785,7 @@ export default function App() {
         curSeason,
         false,
         absRadians,
+        selectedAugerDiameterRef.current,
       );
       if (stepRes.delta <= 0) return;
       drillProgressRef.current = stepRes.nextProgress;
@@ -2727,6 +2928,43 @@ export default function App() {
     showToast(`Жерлица сработала! На крючке ${species.name} (${weightKg} кг) — тяните!`, 3200);
   }, [showToast]);
 
+  const handleToggleNodderRod = useCallback(() => {
+    if (nodderRodRef.current) {
+      nodderRodRef.current = null;
+      setNodderRod(null);
+      showToast('Зимняя удочка с кивком убрана.', 1800);
+      return;
+    }
+    if (!iceHoleDrilledRef.current || iceHolesRef.current.length === 0) {
+      showToast('Сначала пробурите лунку ледобуром!', 2200);
+      return;
+    }
+    const targetHole = iceHolesRef.current[0];
+    const nextNodder = createNodderRod(targetHole.id);
+    nodderRodRef.current = nextNodder;
+    setNodderRod(nextNodder);
+    soundEngine.playPlop(0);
+    showToast('Удочка с кивком установлена в лунке. Следите за пружинкой!', 2600);
+  }, [showToast]);
+
+  const handleHookNodderRod = useCallback(() => {
+    const cur = nodderRodRef.current;
+    if (!cur || (cur.status !== 'bite_lift' && cur.status !== 'bite_dip')) return;
+    const species = FISH_BY_ID[cur.hookedSpeciesId ?? 'perch'] ?? FISH_BY_ID.perch;
+    const weightKg = cur.hookedWeightKg ?? species.avgWeightKg;
+    const lengthCm = cur.hookedLengthCm ?? Math.round(species.lengthCoeff * Math.pow(weightKg, species.lengthExp));
+    const trophyRank = cur.hookedTrophyRank ?? 'common';
+
+    nodderRodRef.current = null;
+    setNodderRod(null);
+    soundEngine.playSplash(0);
+    haptics.pulseHookSet();
+    const newFight = createActiveFight(species, weightKg, lengthCm, trophyRank, 6.0);
+    setFight(newFight);
+    setPhase('fighting');
+    showToast(`Кивок! Подсекли ${species.name} (${weightKg} кг) — вываживайте!`, 3000);
+  }, [showToast]);
+
   const handlePlaceCrayfishTrap = useCallback(
     (baitId: string) => {
       const trap = getBestOwnedCrayfishTrap(saveRef.current);
@@ -2794,9 +3032,15 @@ export default function App() {
     setSave((prev) => ({
       ...prev,
       crayfishCatch: [...(prev.crayfishCatch ?? []), caught],
+      totalCrayfishCaught: (prev.totalCrayfishCaught ?? 0) + caught.count,
       xp: prev.xp + 25 * caught.count,
     }));
     soundEngine.playCoin();
+    soundEngine.playAnglerCue('crayfish', {
+      speciesName: caught.speciesName,
+      count: caught.count,
+      weightKg: caught.weightKg,
+    });
     haptics.pulseHookSet();
     showToast(
       `Вынута раколовка: ${caught.speciesName} — ${caught.count} шт. (${caught.weightKg.toFixed(2)} кг, ~${caught.marketPrice} ₽)!`,
@@ -3056,6 +3300,20 @@ export default function App() {
           }))}
           currentZoneLabel={currentZoneLabel}
           currentSpeed={currentSpeed}
+          headlampMode={headlampMode}
+          headlampPower={headlampPower}
+          onSetHeadlamp={handleSetHeadlamp}
+          secondaryRod={{
+            deployed: secondaryRod.deployed,
+            phase: secondaryRod.phase,
+            distanceM: secondaryRod.distanceM,
+          }}
+          onDeploySecondaryRod={handleDeploySecondaryRod}
+          onRetrieveSecondaryRod={handleRetrieveSecondaryRod}
+          onHookSecondaryRod={handleHookSecondaryRod}
+          nodderRod={nodderRod}
+          onToggleNodderRod={handleToggleNodderRod}
+          onHookNodderRod={handleHookNodderRod}
           claimableQuestCount={countClaimableQuests(save)}
           nearbyNpcName={
             nearbyNpcSlot !== null
@@ -3233,6 +3491,8 @@ export default function App() {
           onThrowGroundbait={handleThrowGroundbait}
           onSellGroundbait={handleSellGroundbait}
           onClaimQuest={handleClaimQuest}
+          onClaimAchievement={handleClaimAchievement}
+          onClaimTournamentPrize={handleClaimTournamentPrize}
         />
       )}
 
@@ -3298,6 +3558,8 @@ export default function App() {
           depthCm={drillDepthCm}
           thicknessCm={getIceThicknessCm(currentWater, save.weather.season)}
           isHolding={drillHolding}
+          selectedDiameterMm={selectedAugerDiameterMm}
+          onSelectDiameter={setSelectedAugerDiameterMm}
           onHoldChange={setDrillHolding}
           onCrankDelta={handleDrillCrankDelta}
           onClose={handleCloseDrillModal}

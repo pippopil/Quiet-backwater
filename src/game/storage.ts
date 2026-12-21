@@ -98,6 +98,8 @@ export function createInitialSaveState(): PlayerSaveState {
     equippedCrayfishTrapId: undefined,
     crayfishBaitInventory: {},
     crayfishCatch: [],
+    totalCrayfishCaught: 0,
+    claimedAchievementIds: [],
     anglerVoiceEnabled: true,
     updateSchemaVersion: SAVE_SCHEMA_VERSION,
   };
@@ -145,6 +147,21 @@ export function normalizeSaveState(parsed: Partial<PlayerSaveState>): PlayerSave
         ? parsed.crayfishBaitInventory
         : {},
     crayfishCatch: Array.isArray(parsed.crayfishCatch) ? parsed.crayfishCatch : [],
+    totalCrayfishCaught:
+      typeof parsed.totalCrayfishCaught === 'number' && Number.isFinite(parsed.totalCrayfishCaught)
+        ? Math.max(0, Math.floor(parsed.totalCrayfishCaught))
+        : Array.isArray(parsed.crayfishCatch)
+          ? parsed.crayfishCatch.reduce((sum, c) => sum + (c.count ?? 1), 0)
+          : 0,
+    claimedAchievementIds: Array.isArray(parsed.claimedAchievementIds)
+      ? parsed.claimedAchievementIds.filter((id): id is string => typeof id === 'string')
+      : [],
+    tournamentState:
+      parsed.tournamentState &&
+      typeof parsed.tournamentState === 'object' &&
+      typeof parsed.tournamentState.weekKey === 'string'
+        ? parsed.tournamentState
+        : undefined,
     rentedBoatWaterIds: Array.isArray(parsed.rentedBoatWaterIds) ? parsed.rentedBoatWaterIds : [],
     boatRentalExpiresDay:
       parsed.boatRentalExpiresDay && typeof parsed.boatRentalExpiresDay === 'object'

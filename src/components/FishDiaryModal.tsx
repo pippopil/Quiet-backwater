@@ -1,14 +1,14 @@
 import { useState } from 'react';
-import { Award, BookOpen, Search, Sparkles, X } from 'lucide-react';
+import { Award, BookOpen, Calendar, ChevronDown, ChevronUp, MapPin, Search, Sparkles, Trophy, X } from 'lucide-react';
 import { BAIT_BY_ID } from '../game/data/catalog';
-import { FISH_CATALOG } from '../game/data/fishCatalog';
+import { FISH_BY_ID, FISH_CATALOG } from '../game/data/fishCatalog';
 import {
   RIG_LABELS,
   SEASON_LABELS,
   TIME_LABELS,
   WEATHER_LABELS,
 } from '../game/fishingEngine';
-import type { PlayerSaveState } from '../game/types';
+import type { DiaryRecord, PlayerSaveState } from '../game/types';
 import { FishIllustration } from './FishIllustration';
 
 interface FishDiaryModalProps {
@@ -28,23 +28,93 @@ const CURRENT_PREF_LABELS = {
   fast: 'Сильное течение',
 } as const;
 
+const TROPHY_RANK_LABELS = {
+  common: 'Обычная',
+  large: 'Крупная',
+  trophy: 'Трофей',
+  legendary: 'Легенда',
+} as const;
+
+const TROPHY_RANK_CLASSES = {
+  common: 'text-[#b8cbbd] bg-white/5 border-white/10',
+  large: 'text-[#8ad8ec] bg-[#16313a] border-[#5ab3c7]/35',
+  trophy: 'text-[#f3c662] bg-[#2a2210] border-[#e5b34b]/55',
+  legendary: 'text-[#ffb26b] bg-[#331a10] border-[#f28540]/70',
+} as const;
+
+function formatCatchDate(iso?: string, gameDay?: string): string {
+  if (!iso) return gameDay ?? 'Неизвестно';
+  try {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return gameDay ?? iso;
+    const formatted = dt.toLocaleString('ru-RU', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return gameDay ? `${formatted} · ${gameDay}` : formatted;
+  } catch {
+    return gameDay ?? iso;
+  }
+}
+
+function getAllTimeBiggest(diary: Record<string, DiaryRecord>): { name: string; rec: DiaryRecord } | null {
+  let best: DiaryRecord | null = null;
+  for (const rec of Object.values(diary)) {
+    if (!best || rec.maxWeightKg > best.maxWeightKg) {
+      best = rec;
+    }
+  }
+  if (!best) return null;
+  return { name: FISH_BY_ID[best.speciesId]?.name ?? best.speciesId, rec: best };
+}
+
 export function FishDiaryModal({ save, onClose }: FishDiaryModalProps) {
-  const [diaryFilter, setDiaryFilter] = useState<'all' | 'rare' | 'caught'>('all');
+  const [diaryFilter, setDiaryFilter] = useState<'all' | 'trophies' | 'rare' | 'caught' | 'uncaught'>('all');
+  const [sortBy, setSortBy] = useState<'name' | 'weight' | 'date' | 'count'>('name');
   const [query, setQuery] = useState('');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const rareSpeciesList = FISH_CATALOG.filter((sp) => sp.isRareSpecial);
   const caughtRareCount = rareSpeciesList.filter((sp) => Boolean(save.diary[sp.id])).length;
+  const trophyCount = Object.values(save.diary).filter(
+    (r) => r.bestTrophyRank === 'trophy' || r.bestTrophyRank === 'legendary',
+  ).length;
+  const biggest = getAllTimeBiggest(save.diary);
   const normalizedQuery = query.trim().toLowerCase();
 
   const filteredSpecies = FISH_CATALOG.filter((sp) => {
+    const rec = save.diary[sp.id];
     if (diaryFilter === 'rare' && !sp.isRareSpecial) return false;
-    if (diaryFilter === 'caught' && !save.diary[sp.id]) return false;
+    if (diaryFilter === 'caught' && !rec) return false;
+    if (diaryFilter === 'uncaught' && rec) return false;
+    if (
+      diaryFilter === 'trophies' &&
+      (!rec || (rec.bestTrophyRank !== 'trophy' && rec.bestTrophyRank !== 'legendary'))
+    ) {
+      return false;
+    }
     if (!normalizedQuery) return true;
     return (
       sp.name.toLowerCase().includes(normalizedQuery) ||
       sp.latinName.toLowerCase().includes(normalizedQuery) ||
-      sp.family.toLowerCase().includes(normalizedQuery)
+      sp.family.toLowerCase().includes(normalizedQuery) ||
+      (rec?.bestWaterName ?? '').toLowerCase().includes(normalizedQuery) ||
+      (rec?.bestSpotLabel ?? '').toLowerCase().includes(normalizedQuery)
     );
+  }).sort((a, b) => {
+    const ra = save.diary[a.id];
+    const rb = save.diary[b.id];
+    if (sortBy === 'weight') return (rb?.maxWeightKg ?? -1) - (ra?.maxWeightKg ?? -1);
+    if (sortBy === 'count') return (rb?.caughtCount ?? -1) - (ra?.caughtCount ?? -1);
+    if (sortBy === 'date') {
+      const ta = ra?.bestDateIso ? new Date(ra.bestDateIso).getTime() : 0;
+      const tb = rb?.bestDateIso ? new Date(rb.bestDateIso).getTime() : 0;
+      return tb - ta;
+    }
+    return a.name.localeCompare(b.name, 'ru');
   });
 
   return (
@@ -59,10 +129,10 @@ export function FishDiaryModal({ save, onClose }: FishDiaryModalProps) {
             <BookOpen className="w-5 h-5 text-[#d4a853] shrink-0" />
             <div className="min-w-0">
               <h2 className="font-display text-lg sm:text-2xl font-bold tracking-wide text-[#f4f8f4] truncate">
-                СПРАВОЧНИК И ДНЕВНИК РЫБ
+                ДНЕВНИК ТРОФЕЕВ И СПРАВОЧНИК
               </h2>
               <p className="text-[11px] sm:text-xs text-[#9eb4a2] font-mono-num">
-                Поймано видов: {Object.keys(save.diary).length} / {FISH_CATALOG.length} · Редких: {caughtRareCount}/{rareSpeciesList.length}
+                Видов: {Object.keys(save.diary).length}/{FISH_CATALOG.length} · Трофеев: {trophyCount} · Редких: {caughtRareCount}/{rareSpeciesList.length}
               </p>
             </div>
           </div>
@@ -77,47 +147,86 @@ export function FishDiaryModal({ save, onClose }: FishDiaryModalProps) {
           </button>
         </div>
 
-        {/* Search & Filters */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 border-b border-white/10 bg-[#111e18] shrink-0">
-          <div className="relative flex-1 min-w-[200px] max-w-sm">
-            <Search className="w-4 h-4 text-[#8ea693] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Поиск рыбы по названию..."
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#0c1511] border border-white/10 text-xs sm:text-sm text-white placeholder-[#7d9482] focus:outline-none focus:border-[#d4a853]/70"
-            />
+        {/* All-time biggest trophy highlight banner */}
+        {biggest && (
+          <div
+            data-testid="diary-biggest-banner"
+            className="px-4 sm:px-6 py-2.5 bg-[#1b170e] border-b border-[#e5b34b]/30 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Trophy className="w-4 h-4 text-[#f5c45a] shrink-0" />
+              <span className="text-[#d6c291]">Рекорд рыбалки:</span>
+              <span className="font-bold text-white truncate">{biggest.name}</span>
+              <span className="font-mono-num font-bold text-[#ffd466]">
+                {biggest.rec.maxWeightKg.toFixed(2)} кг · {biggest.rec.maxLengthCm} см
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#c7bfa9] font-mono-num">
+              <span className="inline-flex items-center gap-1">
+                <MapPin className="w-3 h-3 text-[#8ad8ec]" />
+                {biggest.rec.bestWaterName}
+                {biggest.rec.bestSpotLabel ? ` · ${biggest.rec.bestSpotLabel}` : ''}
+                {typeof biggest.rec.bestDepthM === 'number' ? ` (${biggest.rec.bestDepthM.toFixed(1)} м)` : ''}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Calendar className="w-3 h-3 text-[#e8bc5c]" />
+                {formatCatchDate(biggest.rec.bestDateIso, biggest.rec.bestCaughtAt)}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Search, Sort & Filters */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-2.5 border-b border-white/10 bg-[#111e18] shrink-0">
+          <div className="flex items-center gap-2 flex-1 min-w-[210px]">
+            <div className="relative flex-1 max-w-xs">
+              <Search className="w-4 h-4 text-[#8ea693] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Рыба, водоём или точка..."
+                className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-[#0c1511] border border-white/10 text-xs text-white placeholder-[#7d9482] focus:outline-none focus:border-[#d4a853]/70"
+              />
+            </div>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              aria-label="Сортировка дневника"
+              className="py-1.5 px-2.5 rounded-xl bg-[#0c1511] border border-white/10 text-xs text-[#dce8de] focus:outline-none focus:border-[#d4a853]/70 cursor-pointer"
+            >
+              <option value="name">По имени</option>
+              <option value="weight">По рекорду (кг)</option>
+              <option value="date">По дате поимки</option>
+              <option value="count">По количеству</option>
+            </select>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[#0e1813] rounded-xl border border-white/10">
-            <button
-              type="button"
-              onClick={() => setDiaryFilter('all')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                diaryFilter === 'all' ? 'bg-[#2a6b4e] text-white' : 'text-[#a6baa9]'
-              }`}
-            >
-              Все ({FISH_CATALOG.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setDiaryFilter('rare')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                diaryFilter === 'rare' ? 'bg-[#b98225] text-[#111914]' : 'text-[#e8c26b]'
-              }`}
-            >
-              Редкие ({caughtRareCount}/{rareSpeciesList.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setDiaryFilter('caught')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
-                diaryFilter === 'caught' ? 'bg-[#2a6b4e] text-white' : 'text-[#a6baa9]'
-              }`}
-            >
-              Пойманные ({Object.keys(save.diary).length})
-            </button>
+          <div className="flex items-center gap-1 p-1 bg-[#0e1813] rounded-xl border border-white/10 overflow-x-auto max-w-full">
+            {(
+              [
+                ['all', `Все (${FISH_CATALOG.length})`],
+                ['trophies', `Трофеи (${trophyCount})`],
+                ['rare', `Редкие (${caughtRareCount}/${rareSpeciesList.length})`],
+                ['caught', `Пойманные (${Object.keys(save.diary).length})`],
+                ['uncaught', 'Осталось'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setDiaryFilter(key)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap ${
+                  diaryFilter === key
+                    ? key === 'rare' || key === 'trophies'
+                      ? 'bg-[#b98225] text-[#111914]'
+                      : 'bg-[#2a6b4e] text-white'
+                    : 'text-[#a6baa9] hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -125,15 +234,19 @@ export function FishDiaryModal({ save, onClose }: FishDiaryModalProps) {
         <div className="flex-1 overflow-y-auto custom-scroll p-4 sm:p-6">
           {filteredSpecies.length === 0 ? (
             <div className="text-center py-14 text-sm text-[#9bb1a0]">
-              По вашему запросу виды не найдены.
+              По вашему запросу записи не найдены.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {filteredSpecies.map((sp) => {
                 const rec = save.diary[sp.id];
+                const topList = rec?.topCatches ?? [];
+                const isExpanded = expandedId === sp.id;
+
                 return (
                   <div
                     key={sp.id}
+                    data-testid={`diary-card-${sp.id}`}
                     className={`rounded-2xl p-4 border ${
                       sp.isRareSpecial
                         ? 'bg-[#1c1a12] border-[#e5b34b]/60'
@@ -161,7 +274,7 @@ export function FishDiaryModal({ save, onClose }: FishDiaryModalProps) {
                         <div className="text-right font-mono-num shrink-0">
                           <div className="text-xs font-bold text-[#f0c05a] flex items-center gap-1 justify-end">
                             <Award className="w-3.5 h-3.5" />
-                            Рекорд: {rec.maxWeightKg.toFixed(2)} кг
+                            {rec.maxWeightKg.toFixed(2)} кг
                           </div>
                           <div className="text-[11px] text-[#9eb4a2]">
                             {rec.maxLengthCm} см · Поймано: {rec.caughtCount}
@@ -176,7 +289,76 @@ export function FishDiaryModal({ save, onClose }: FishDiaryModalProps) {
                       <FishIllustration species={sp} className="w-full h-24" />
                     </div>
 
+                    {/* Detailed Trophy Record Box */}
+                    {rec && (
+                      <div className="mb-2.5 p-2.5 rounded-xl bg-[#0e1914] border border-[#d4a853]/35 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10.5px] font-bold uppercase tracking-wide text-[#d4a853]">
+                            Личный рекорд
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${TROPHY_RANK_CLASSES[rec.bestTrophyRank]}`}
+                          >
+                            {TROPHY_RANK_LABELS[rec.bestTrophyRank]}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-1 text-[11px] text-[#cdded0] font-mono-num">
+                          <div className="flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5 text-[#7fd2f5] shrink-0" />
+                            <span className="truncate">
+                              {rec.bestWaterName}
+                              {rec.bestSpotLabel ? ` · ${rec.bestSpotLabel}` : ''}
+                              {typeof rec.bestDepthM === 'number' ? ` · ${rec.bestDepthM.toFixed(1)} м` : ''}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[#c9d1ba]">
+                            <Calendar className="w-3.5 h-3.5 text-[#e8bc5c] shrink-0" />
+                            <span>{formatCatchDate(rec.bestDateIso, rec.bestCaughtAt)}</span>
+                          </div>
+                        </div>
+
+                        {topList.length > 1 && (
+                          <div className="pt-1 border-t border-white/10">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedId(isExpanded ? null : sp.id)}
+                              className="w-full flex items-center justify-between text-[10.5px] font-semibold text-[#9fc4b0] hover:text-white cursor-pointer"
+                            >
+                              <span>История лучших поимок ({topList.length})</span>
+                              {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                            </button>
+                            {isExpanded && (
+                              <div className="mt-1.5 space-y-1">
+                                {topList.map((entry, idx) => (
+                                  <div
+                                    key={entry.uid}
+                                    className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] font-mono-num px-2 py-1 rounded-lg bg-black/25 border border-white/5"
+                                  >
+                                    <span className="font-bold text-[#f3dfb0]">
+                                      #{idx + 1} · {entry.weightKg.toFixed(2)} кг ({entry.lengthCm} см)
+                                    </span>
+                                    <span className="text-[#9ec7d6] truncate max-w-[190px]">
+                                      {entry.waterName}
+                                      {entry.spotLabel ? `, ${entry.spotLabel}` : ''}
+                                    </span>
+                                    <span className="text-[#8ea693] w-full">
+                                      {formatCatchDate(entry.caughtDateIso, entry.caughtAt)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     <p className="text-xs text-[#c2d3c5] leading-relaxed mb-2">{sp.description}</p>
+                    {sp.behaviorDescription && (
+                      <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-[#231f13] border border-[#d49a38]/35 text-[11px] text-[#f0cb73] leading-snug">
+                        Особенность: {sp.behaviorDescription}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-[#9eb4a2] font-mono-num pt-2 border-t border-white/10">
                       <div>

@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
   Anchor,
+  Award,
   Briefcase,
   Car,
   Check,
+  Clock,
   FlaskConical,
   Gavel,
   Lock,
@@ -56,6 +58,18 @@ import {
   getQuestsForWater,
 } from '../game/quests';
 import {
+  ACHIEVEMENT_CATEGORIES,
+  countClaimableAchievements,
+  countUnlockedAchievements,
+  evaluateAllAchievements,
+  getUnlockedTitleBadges,
+  type AchievementCategory,
+} from '../game/achievements';
+import {
+  evaluateTournament,
+  formatTournamentCountdown,
+} from '../game/tournaments';
+import {
   RIG_LABELS,
   calculateLevelFromXp,
   canVehicleAccessWater,
@@ -77,7 +91,15 @@ import type {
 import { ArtifactIllustration } from './ArtifactIllustration';
 import { FishIllustration } from './FishIllustration';
 
-export type HubTab = 'waters' | 'quests' | 'shop' | 'market' | 'craft' | 'work';
+export type HubTab =
+  | 'waters'
+  | 'quests'
+  | 'achievements'
+  | 'tournaments'
+  | 'shop'
+  | 'market'
+  | 'craft'
+  | 'work';
 
 interface WorldHubModalProps {
   initialTab: HubTab;
@@ -118,6 +140,8 @@ interface WorldHubModalProps {
   onThrowGroundbait: (batchId: string) => void;
   onSellGroundbait: (batchId: string) => void;
   onClaimQuest: (questId: string) => void;
+  onClaimAchievement: (achievementId: string) => void;
+  onClaimTournamentPrize: () => void;
 }
 
 const SHOP_CATEGORIES = [
@@ -181,11 +205,22 @@ export function WorldHubModal({
   onThrowGroundbait,
   onSellGroundbait,
   onClaimQuest,
+  onClaimAchievement,
+  onClaimTournamentPrize,
 }: WorldHubModalProps) {
   const [tab, setTab] = useState<HubTab>(initialTab);
   const [questWaterId, setQuestWaterId] = useState<string>(save.currentWaterId);
+  const [achCategory, setAchCategory] = useState<'all' | AchievementCategory>('all');
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [shopCat, setShopCat] = useState<(typeof SHOP_CATEGORIES)[number]['id']>('rods');
   const [traitFilter, setTraitFilter] = useState<'all' | FishTraitTag>('all');
+
+  useEffect(() => {
+    if (tab !== 'tournaments') return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [tab]);
 
   useEffect(() => {
     setTab(initialTab);
@@ -213,12 +248,25 @@ export function WorldHubModal({
   const artifactsTotal = save.artifacts.reduce((acc, a) => acc + a.marketPrice, 0);
 
   const claimableCount = countClaimableQuests(save);
+  const claimableAchCount = countClaimableAchievements(save);
+  const tournamentOverview = evaluateTournament(save, nowMs);
+  const hasTournamentPrize = tournamentOverview.claimableMoney > 0;
   const tabs: Array<{ id: HubTab; label: string; icon: typeof MapPin }> = [
     { id: 'waters', label: 'Водоёмы (10)', icon: MapPin },
     {
       id: 'quests',
       label: claimableCount > 0 ? `Квесты (${claimableCount}!)` : 'Квесты',
       icon: ScrollText,
+    },
+    {
+      id: 'achievements',
+      label: claimableAchCount > 0 ? `Достижения (${claimableAchCount}!)` : 'Достижения',
+      icon: Award,
+    },
+    {
+      id: 'tournaments',
+      label: hasTournamentPrize ? 'Турниры (!)' : 'Турниры',
+      icon: Trophy,
     },
     { id: 'shop', label: 'Магазин', icon: ShoppingBag },
     {
@@ -633,6 +681,339 @@ export function WorldHubModal({
             </div>
             );
           })()}
+
+          {/* ================= ACHIEVEMENTS & REWARDS ================= */}
+          {tab === 'achievements' && (() => {
+            const allEvals = evaluateAllAchievements(save);
+            const unlockedTotal = countUnlockedAchievements(save);
+            const totalCount = allEvals.length;
+            const overallPct = Math.round((unlockedTotal / Math.max(1, totalCount)) * 100);
+            const titles = getUnlockedTitleBadges(save);
+            const filtered = allEvals.filter(
+              (ev) => achCategory === 'all' || ev.spec.category === achCategory,
+            );
+            const categoryLabel: Record<AchievementCategory, string> = {
+              trophies: 'Трофеи',
+              exploration: 'Водоёмы',
+              treasures: 'Клады и раки',
+              mastery: 'Мастерство',
+            };
+
+            return (
+              <div className="space-y-5" data-testid="achievements-panel">
+                <div className="rounded-xl bg-[#122019] border border-[#d49a38]/35 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-lg font-bold text-[#f4f7f2] flex items-center gap-2">
+                        <Award className="w-5 h-5 text-[#e8bc5c]" />
+                        Достижения и награды
+                      </h3>
+                      <p className="text-xs text-[#a5b9a8]">
+                        За редкие трофеи, открытие водоёмов, найденные артефакты и улов раков.
+                      </p>
+                    </div>
+                    <div className="text-right font-mono-num">
+                      <div className="text-sm font-bold text-[#e8bc5c]">
+                        Открыто {unlockedTotal} / {totalCount}
+                      </div>
+                      <div className="text-[11px] text-[#9eb5a3]">
+                        {claimableAchCount > 0
+                          ? `Ждут награды: ${claimableAchCount}`
+                          : `${overallPct}% пути`}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full bg-[#e8bc5c] transition-all"
+                      style={{ width: `${overallPct}%` }}
+                    />
+                  </div>
+                  {titles.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="text-[11px] text-[#9eb5a3] mr-1">Титулы:</span>
+                      {titles.map((title) => (
+                        <span
+                          key={title}
+                          className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-[#2b2413] text-[#f0c766] border border-[#d49a38]/40"
+                        >
+                          {title}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-1.5 overflow-x-auto custom-scroll pb-1">
+                  {ACHIEVEMENT_CATEGORIES.map((cat) => {
+                    const active = achCategory === cat.id;
+                    const catClaimable = allEvals.filter(
+                      (ev) => (cat.id === 'all' || ev.spec.category === cat.id) && ev.claimable,
+                    ).length;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        data-testid={`ach-filter-${cat.id}`}
+                        onClick={() => setAchCategory(cat.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#2a6b4e] text-white border border-[#72b895]/60'
+                            : 'bg-white/6 text-[#b8cbbb] hover:bg-white/12 border border-transparent'
+                        }`}
+                      >
+                        {cat.label}
+                        {catClaimable > 0 ? ` (${catClaimable}!)` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {filtered.map((ev) => {
+                    const { spec } = ev;
+                    const formatNum = (val: number) =>
+                      spec.unit === '₽'
+                        ? Math.round(val).toLocaleString('ru-RU')
+                        : spec.unit === 'кг'
+                          ? val.toFixed(1)
+                          : `${Math.round(val)}`;
+                    const cardBorder = ev.claimable
+                      ? 'border-[#e8bc5c]/70 bg-[#1c2317]'
+                      : ev.claimed
+                        ? 'border-[#62b587]/40 bg-[#101c16]'
+                        : 'border-white/12 bg-[#121f19]';
+                    return (
+                      <div
+                        key={spec.id}
+                        data-testid={`achievement-card-${spec.id}`}
+                        className={`border rounded-xl p-4 flex flex-col justify-between gap-3 ${cardBorder}`}
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-[#8ed8e6]">
+                              {categoryLabel[spec.category]}
+                            </span>
+                            {spec.titleBadge && (
+                              <span className="text-[#e8bc5c] font-semibold truncate">
+                                «{spec.titleBadge}»
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-display text-base font-bold text-white leading-snug flex items-center gap-1.5">
+                            {ev.claimed ? (
+                              <Trophy className="w-4 h-4 text-[#e8bc5c] shrink-0" />
+                            ) : ev.claimable ? (
+                              <Sparkles className="w-4 h-4 text-[#f0c766] shrink-0" />
+                            ) : (
+                              <Lock className="w-3.5 h-3.5 text-[#7f9786] shrink-0" />
+                            )}
+                            <span>{spec.title}</span>
+                          </div>
+                          <p className="text-xs text-[#b3c5b6]">{spec.description}</p>
+                        </div>
+
+                        <div className="space-y-2 pt-2 border-t border-white/10">
+                          <div className="flex items-center justify-between text-[11px] font-mono-num">
+                            <span className="text-[#9eb5a3]">Прогресс</span>
+                            <span className="font-bold text-white">
+                              {formatNum(ev.current)} / {formatNum(ev.target)}
+                              {spec.unit ? ` ${spec.unit}` : ''}
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                            <div
+                              className={`h-full transition-all ${
+                                ev.unlocked ? 'bg-[#e8bc5c]' : 'bg-[#62b587]'
+                              }`}
+                              style={{ width: `${ev.pct}%` }}
+                            />
+                          </div>
+                          <div className="text-[11px] text-[#e8c670] leading-snug">
+                            Награда: {spec.rewardMoney.toLocaleString('ru-RU')} ₽ · +{spec.rewardXp} XP
+                            {spec.titleBadge ? ` · Титул «${spec.titleBadge}»` : ''}
+                          </div>
+                          {ev.claimed ? (
+                            <div className="text-xs font-semibold text-[#7fd19f] flex items-center gap-1 pt-0.5">
+                              <Check className="w-4 h-4" /> Получено
+                            </div>
+                          ) : ev.claimable ? (
+                            <button
+                              type="button"
+                              data-testid={`claim-achievement-${spec.id}`}
+                              onClick={() => onClaimAchievement(spec.id)}
+                              className="w-full py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-xs cursor-pointer"
+                            >
+                              Забрать награду
+                            </button>
+                          ) : (
+                            <div className="text-[11px] text-[#8ba190] font-medium">
+                              Выполнено на {ev.pct}%
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* ================= WEEKLY FISHING TOURNAMENTS ================= */}
+          {tab === 'tournaments' && (
+            <div className="space-y-5" data-testid="tournaments-panel">
+              <div className="rounded-xl bg-[#181f16] border border-[#d49a38]/45 p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#f0c766] flex items-center gap-1.5">
+                      <Trophy className="w-3.5 h-3.5" />
+                      <span>Еженедельный турнир · {tournamentOverview.spec.weekKey}</span>
+                    </div>
+                    <h3 className="font-display text-xl font-bold text-white leading-tight">
+                      {tournamentOverview.spec.title}
+                    </h3>
+                    <p className="text-xs text-[#b7c9bb] max-w-2xl">
+                      {tournamentOverview.spec.description}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[#0e1712] border border-white/10 px-3.5 py-2.5 text-right shrink-0">
+                    <div className="text-[10px] uppercase tracking-wider text-[#9bb3a1] flex items-center justify-end gap-1">
+                      <Clock className="w-3 h-3 text-[#e8bc5c]" />
+                      <span>До конца недели</span>
+                    </div>
+                    <div
+                      data-testid="tournament-timer"
+                      className="font-mono-num text-base font-extrabold text-[#f3cb6a] mt-0.5"
+                    >
+                      {formatTournamentCountdown(tournamentOverview.remainingMs)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-white/10">
+                  <div className="flex flex-wrap items-center gap-4 text-xs font-mono-num">
+                    <div>
+                      <span className="text-[#9bb3a1]">Ваше место: </span>
+                      <span className="font-bold text-white text-sm">
+                        #{tournamentOverview.playerRank}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[#9bb3a1]">Результат: </span>
+                      <span className="font-bold text-[#7fd19f] text-sm">
+                        {tournamentOverview.playerScore} {tournamentOverview.spec.unit}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[#9bb3a1]">Поймано в зачёт: </span>
+                      <span className="font-bold text-white">
+                        {tournamentOverview.state.fishCount}
+                      </span>
+                    </div>
+                  </div>
+
+                  {tournamentOverview.claimableMoney > 0 ? (
+                    <button
+                      type="button"
+                      data-testid="claim-tournament-prize-btn"
+                      onClick={onClaimTournamentPrize}
+                      className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-extrabold text-xs cursor-pointer"
+                    >
+                      Забрать приз (+{tournamentOverview.claimableMoney.toLocaleString('ru-RU')} ₽ · +{tournamentOverview.claimableXp} XP)
+                    </button>
+                  ) : tournamentOverview.state.claimedMoneyRubles > 0 ? (
+                    <div className="text-xs font-semibold text-[#7fd19f] flex items-center gap-1">
+                      <Check className="w-4 h-4" />
+                      Уже получено: {tournamentOverview.state.claimedMoneyRubles.toLocaleString('ru-RU')} ₽
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-[#9bb3a1]">
+                      Поймайте рыбу в зачёт, чтобы открыть призы
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                {/* Leaderboard */}
+                <div className="lg:col-span-2 rounded-xl bg-[#101c16] border border-white/10 overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-white/10 text-xs font-bold text-[#e5eee7] flex items-center justify-between">
+                    <span>Таблица лидеров</span>
+                    <span className="text-[#9bb3a1] font-normal">
+                      Зачёт: {tournamentOverview.spec.targetWaterName}
+                    </span>
+                  </div>
+                  <div className="divide-y divide-white/8">
+                    {tournamentOverview.standings.map((row) => (
+                      <div
+                        key={row.id}
+                        className={`px-4 py-2.5 flex items-center justify-between gap-2 text-xs ${
+                          row.isPlayer ? 'bg-[#213322] text-white font-bold' : 'text-[#cad7cd]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className={`w-6 text-center font-mono-num font-extrabold shrink-0 ${
+                              row.rank === 1
+                                ? 'text-[#f3cb6a]'
+                                : row.rank === 2
+                                  ? 'text-[#d2dce0]'
+                                  : row.rank === 3
+                                    ? 'text-[#d69766]'
+                                    : 'text-[#8ea595]'
+                            }`}
+                          >
+                            {row.rank}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate">
+                              {row.name}
+                              {row.isPlayer ? ' ★' : ''}
+                            </div>
+                            <div className="text-[10px] text-[#8ea595] font-normal truncate">
+                              {row.region}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-4 shrink-0 font-mono-num">
+                          <span className="text-[#e8f0e9]">
+                            {row.score} {tournamentOverview.spec.unit}
+                          </span>
+                          <span className="text-[#e8bc5c] w-20 text-right">
+                            {row.prizeMoney > 0 ? `${row.prizeMoney.toLocaleString('ru-RU')} ₽` : '—'}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Prize Tiers */}
+                <div className="rounded-xl bg-[#101c16] border border-white/10 p-4 space-y-2.5 h-fit">
+                  <div className="text-xs font-bold text-[#f0c766] uppercase tracking-wider">
+                    Призовой фонд
+                  </div>
+                  <div className="space-y-2">
+                    {tournamentOverview.spec.prizeTiers.map((tier) => (
+                      <div
+                        key={tier.label}
+                        className="rounded-lg bg-white/5 border border-white/8 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="text-[#dbe6dd]">{tier.label}</span>
+                        <span className="font-mono-num font-bold text-[#e8bc5c] shrink-0">
+                          {tier.money.toLocaleString('ru-RU')} ₽
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-[#8fa695] leading-relaxed pt-1">
+                    При росте позиции в таблице можно дозабрать разницу до более высокой награды.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* ================= 1. 10 WATER BODIES ================= */}
           {tab === 'waters' && (

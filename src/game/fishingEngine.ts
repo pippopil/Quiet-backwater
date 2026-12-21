@@ -13,6 +13,12 @@ import {
 } from './data/catalog';
 import { FISH_BY_ID } from './data/fishCatalog';
 import { WATER_BY_ID } from './data/waters';
+import {
+  computePressureJumpMultiplier,
+  computeWindDirectionMultiplier,
+  pickWindDirection,
+  shiftWindDirection,
+} from './weatherDynamics';
 import type {
   ActiveFightState,
   ActiveGroundbaitEffect,
@@ -159,6 +165,17 @@ export function generateWeather(
     night: 23.0,
   };
 
+  const windDirection = pickWindDirection(condition, season, rng);
+  // Simulate realistic pressure jump relative to baseline trend
+  const pressureDeltaMmHg =
+    condition === 'storm'
+      ? -Math.round((4 + rng() * 5) * 10) / 10
+      : pressureTrend === 'falling'
+        ? -Math.round((1.5 + rng() * 4.5) * 10) / 10
+        : pressureTrend === 'rising'
+          ? Math.round((1.5 + rng() * 4.5) * 10) / 10
+          : Math.round(((rng() - 0.5) * 2.2) * 10) / 10;
+
   return {
     season,
     condition,
@@ -168,7 +185,9 @@ export function generateWeather(
     waterTempC,
     pressureMmHg: pressureBase,
     pressureTrend,
+    pressureDeltaMmHg,
     windSpeedMs,
+    windDirection,
     dayNumber,
   };
 }
@@ -201,12 +220,34 @@ export function advanceTimeOfDay(weather: WeatherState, rng: () => number = Math
     const nextDay = weather.dayNumber + 1;
     // Season cycles every 5 days automatically (can also be switched manually in menu)
     const seasonIdx = Math.floor(((nextDay - 1) / 5) % SEASONS.length);
-    return generateWeather(nextDay, SEASONS[seasonIdx], nextTime, rng);
+    const next = generateWeather(nextDay, SEASONS[seasonIdx], nextTime, rng);
+    return {
+      ...next,
+      pressureDeltaMmHg: Math.max(-12, Math.min(12, Math.round((next.pressureMmHg - weather.pressureMmHg) * 10) / 10)),
+    };
   }
+  // Intraday barometric shift & gentle wind rotation
+  const shiftRaw =
+    weather.condition === 'storm'
+      ? -3 - rng() * 3
+      : weather.pressureTrend === 'rising'
+        ? 1 + rng() * 3
+        : weather.pressureTrend === 'falling'
+          ? -(1 + rng() * 3)
+          : (rng() - 0.5) * 3.2;
+  const pressureDeltaMmHg = Math.round(shiftRaw * 10) / 10;
+  const nextPressure = Math.max(726, Math.min(780, Math.round(weather.pressureMmHg + pressureDeltaMmHg)));
+  const nextTrend: WeatherState['pressureTrend'] =
+    pressureDeltaMmHg >= 1.5 ? 'rising' : pressureDeltaMmHg <= -1.5 ? 'falling' : 'steady';
+
   return {
     ...weather,
     timeOfDay: nextTime,
     timeHours: defaultHours[nextTime],
+    pressureMmHg: nextPressure,
+    pressureTrend: nextTrend,
+    pressureDeltaMmHg,
+    windDirection: shiftWindDirection(weather.windDirection, rng),
     temperatureC:
       weather.temperatureC + (nextTime === 'day' ? 4 : nextTime === 'night' ? -4 : -1),
   };
@@ -440,8 +481,9 @@ export function calculateBiteScore(
   } else if (weather.pressureTrend === 'rising') {
     score *= 0.94;
   }
+  score *= computePressureJumpMultiplier(weather.pressureDeltaMmHg, weather.pressureTrend, species);
 
-  // 6. Weather condition & wind oxygenation / ripple cover
+  // 6. Weather condition, wind oxygenation & wind direction (onshore vs offshore)
   if (species.preferredWeather.includes(weather.condition)) {
     score *= 1.24;
   } else if (weather.condition === 'storm' && !species.predator) {
@@ -455,6 +497,7 @@ export function calculateBiteScore(
   } else if (wind > 9.0) {
     score *= species.feedingLayer === 'bottom' || species.predator ? 1.08 : 0.76;
   }
+  score *= computeWindDirectionMultiplier(weather.windDirection, wind, species);
 
   // 7. Time of day & light sensitivity (e.g. zander/catfish/burbot nocturnal peak)
   if (species.preferredTime.includes(weather.timeOfDay)) {
@@ -848,6 +891,15 @@ export function createArtifactFight(
  * Classifies authentic fighting & biting habits per fish species.
  */
 export function getFishBehaviorStyle(species: FishSpecies): FishBehaviorStyle {
+  if (species.uniqueBehavior === 'suction_anchor' || species.uniqueBehavior === 'current_glider') {
+    return 'bottom_tank';
+  }
+  if (species.uniqueBehavior === 'boulder_acrobat') {
+    return 'acrobat_jumper';
+  }
+  if (species.uniqueBehavior === 'phantom_sprinter' || species.uniqueBehavior === 'surface_skitter') {
+    return 'jerky_striker';
+  }
   if (
     species.bodyShape === 'catfish' ||
     species.bodyShape === 'sturgeon' ||
@@ -1088,12 +1140,56 @@ export function stepFightPhysics(
         ? 1.15
         : 1.0;
 
-  // Species-specific burst / jump / deep-dive behavior
+  // Species-specific burst / jump / deep-dive behavior (+ 5 unique rare river behaviors)
+  const unique = species.uniqueBehavior;
   next.fishRunTimer -= clampedDt;
   if (next.fishRunTimer <= 0) {
     const staminaFrac = next.fishStamina / Math.max(1, next.maxStamina);
     const runBoost = overloadRatio > 1.05 ? 0.14 : isNearLimit ? 0.06 : 0;
-    if (style === 'acrobat_jumper') {
+    if (unique === 'suction_anchor') {
+      const anchoring = staminaFrac > 0.1 && rng() < 0.52 + runBoost;
+      next.fishRunning = anchoring;
+      next.isJumping = false;
+      next.fishRunTimer = anchoring ? 1.55 + rng() * 1.4 : 0.9 + rng() * 1.0;
+      next.fishDirection = anchoring ? 0 : (rng() * 2 - 1) * 0.65;
+      next.behaviorHint = anchoring
+        ? 'Присосалась к камню! Потяните удилище вверх!'
+        : 'Сорвалась с камня — выкачивайте!';
+    } else if (unique === 'phantom_sprinter') {
+      next.fishRunning = staminaFrac > 0.08 && rng() < 0.58 + staminaFrac * 0.3 + runBoost;
+      next.isJumping = false;
+      next.fishRunTimer = next.fishRunning ? 0.72 + rng() * 0.68 : 0.6 + rng() * 0.7;
+      next.fishDirection = (next.fishDirection >= 0 ? -1 : 1) * (next.fishRunning ? 1.0 : 0.45);
+      next.behaviorHint = next.fishRunning
+        ? 'Спринт по течению с резким разворотом!'
+        : 'Короткая пауза — выбирайте леску!';
+    } else if (unique === 'boulder_acrobat') {
+      next.fishRunning = staminaFrac > 0.08 && rng() < 0.55 + staminaFrac * 0.35 + runBoost;
+      next.isJumping = next.fishRunning && next.distanceM > 2.4 && rng() < 0.78;
+      next.fishRunTimer = next.fishRunning ? 0.65 + rng() * 0.85 : 0.7 + rng() * 0.9;
+      next.fishDirection = (rng() * 2 - 1) * 1.0;
+      next.behaviorHint = next.isJumping
+        ? 'Серия свечек! Не давайте слабины!'
+        : next.fishRunning
+          ? 'Рывок за валуны!'
+          : 'Передышка — подматывайте!';
+    } else if (unique === 'current_glider') {
+      next.fishRunning = staminaFrac > 0.12 && rng() < 0.5 + staminaFrac * 0.35 + runBoost;
+      next.isJumping = false;
+      next.fishRunTimer = next.fishRunning ? 1.45 + rng() * 1.35 : 1.05 + rng() * 1.25;
+      next.fishDirection = (rng() * 2 - 1) * 0.95;
+      next.behaviorHint = next.fishRunning
+        ? 'Подставила бок течению — не форсируйте!'
+        : 'Уходит по дуге — подбирайте слабину!';
+    } else if (unique === 'surface_skitter') {
+      next.fishRunning = staminaFrac > 0.1 && rng() < 0.56 + staminaFrac * 0.3 + runBoost;
+      next.isJumping = next.fishRunning && rng() < 0.4;
+      next.fishRunTimer = 0.42 + rng() * 0.52;
+      next.fishDirection = (rng() * 2 - 1) * 0.96;
+      next.behaviorHint = next.fishRunning
+        ? 'Глиссирует по поверхности с тряской!'
+        : 'Ведите плавно у самой плёнки!';
+    } else if (style === 'acrobat_jumper') {
       next.fishRunning = staminaFrac > 0.1 && rng() < 0.45 + staminaFrac * 0.4 + runBoost;
       next.isJumping = next.fishRunning && next.distanceM > 3.2 && rng() < 0.55;
       next.fishRunTimer = next.fishRunning ? 0.75 + rng() * 1.05 : 0.85 + rng() * 1.1;
@@ -1128,16 +1224,31 @@ export function stepFightPhysics(
 
   // Fish pull force in kg tailored by species archetype + overload escalation
   const staminaFactor = 0.35 + 0.65 * (next.fishStamina / Math.max(1, next.maxStamina));
+  const suctionBroken = unique === 'suction_anchor' && pullRodUp;
   const burstMultiplier = next.fishRunning
-    ? style === 'bottom_tank'
-      ? 1.98
-      : style === 'acrobat_jumper'
-        ? 1.88
-        : 1.75
+    ? unique === 'suction_anchor'
+      ? suctionBroken
+        ? 0.95
+        : 2.15
+      : unique === 'phantom_sprinter'
+        ? 2.12
+        : unique === 'boulder_acrobat'
+          ? 1.96
+          : unique === 'surface_skitter'
+            ? 1.88
+            : style === 'bottom_tank'
+              ? 1.98
+              : style === 'acrobat_jumper'
+                ? 1.88
+                : 1.75
     : style === 'bottom_tank'
       ? 0.88
       : 0.7;
-  const currentDragKg = Math.max(0, Math.min(1.25, localCurrentStrength)) * (0.45 + Math.min(1.8, next.weightKg * 0.18));
+  const currentGliderMult = unique === 'current_glider' && next.fishRunning ? 1.9 : 1.0;
+  const currentDragKg =
+    Math.max(0, Math.min(1.25, localCurrentStrength)) *
+    (0.45 + Math.min(1.8, next.weightKg * 0.18)) *
+    currentGliderMult;
   const fishPullKg =
     next.weightKg * species.fightPower * staminaFactor * burstMultiplier * 0.72 * overloadForceMult +
     currentDragKg;
@@ -1158,14 +1269,19 @@ export function stepFightPhysics(
   next.lineTension = next.lineTension + (targetTension - next.lineTension) * Math.min(1, clampedDt * 6.5);
   next.lineTension = Math.max(0, Math.min(100, next.lineTension));
 
-  // Drain fish stamina when line is taut (slower when fish overpowers tackle)
+  // Drain fish stamina when line is taut (slower when fish overpowers tackle or glides broadside)
   if (next.lineTension > 15) {
     const stoppingPowerRatio = Math.min(
       1.25,
       Math.max(0.35, (weakLinkKg * 1.1) / Math.max(0.8, fishLoadPotentialKg)),
     );
+    const gliderConserve = unique === 'current_glider' && next.fishRunning ? 0.72 : 1.0;
     const drain =
-      (next.lineTension * 0.35 + (reeling ? 10 : 3)) * staminaResist * stoppingPowerRatio * clampedDt;
+      (next.lineTension * 0.35 + (reeling ? 10 : 3)) *
+      staminaResist *
+      stoppingPowerRatio *
+      gliderConserve *
+      clampedDt;
     next.fishStamina = Math.max(0, next.fishStamina - drain);
   }
 
@@ -1334,6 +1450,22 @@ export function recordCatchInSave(
     xpEarned: keepInNet ? caught.xpEarned : Math.round(caught.xpEarned * 1.35),
   };
 
+  const entry = {
+    uid: updatedCaught.uid,
+    weightKg: updatedCaught.weightKg,
+    lengthCm: updatedCaught.lengthCm,
+    waterName: updatedCaught.waterName,
+    spotLabel: updatedCaught.spotLabel,
+    depthM: updatedCaught.depthM,
+    caughtAt: updatedCaught.caughtAt,
+    caughtDateIso: updatedCaught.caughtDateIso,
+    trophyRank: updatedCaught.trophyRank,
+  };
+  const prevTop = Array.isArray(prevRec?.topCatches) ? prevRec.topCatches : [];
+  const nextTopCatches = [...prevTop, entry]
+    .sort((a, b) => b.weightKg - a.weightKg)
+    .slice(0, 5);
+
   const nextDiary = {
     ...state.diary,
     [caught.speciesId]: {
@@ -1342,8 +1474,12 @@ export function recordCatchInSave(
       maxWeightKg: isNewRecord ? caught.weightKg : prevRec.maxWeightKg,
       maxLengthCm: isNewRecord ? caught.lengthCm : prevRec.maxLengthCm,
       bestWaterName: isNewRecord ? caught.waterName : prevRec.bestWaterName,
+      bestSpotLabel: isNewRecord ? caught.spotLabel : prevRec?.bestSpotLabel,
+      bestDepthM: isNewRecord ? caught.depthM : prevRec?.bestDepthM,
       bestCaughtAt: isNewRecord ? caught.caughtAt : prevRec.bestCaughtAt,
+      bestDateIso: isNewRecord ? caught.caughtDateIso : prevRec?.bestDateIso,
       bestTrophyRank: isNewRecord ? caught.trophyRank : prevRec.bestTrophyRank,
+      topCatches: nextTopCatches,
     },
   };
 

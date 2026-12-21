@@ -3,6 +3,17 @@ import type { FishingPhase, RigType } from '../types';
 import type { TextureBundle } from './textures';
 import { PIER_DECK_Y, shoreHeightAt } from './worldPhysics';
 import { computeHumanGaitPose } from './gaitMath';
+import {
+  createBootSoleGeometry,
+  createCurvedCapVisor,
+  createSculptedBootFoot,
+  createSculptedEarGeometry,
+  createSculptedHand,
+  createSculptedLoft,
+  createSculptedNoseGeometry,
+  createStrapGeometry,
+} from './anglerGeometry';
+import { createAnglerTextures } from './anglerTextures';
 export { createVehicleRig, type VehicleRig } from './vehicles';
 
 export interface AnglerRig {
@@ -82,131 +93,299 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
 
   // Grounding contact shadow right under boots
   const shadowDisc = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.15, 1.15),
+    new THREE.PlaneGeometry(1.18, 1.18),
     new THREE.MeshBasicMaterial({
       map: textures.contactShadowMap,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.46,
       depthWrite: false,
     }),
   );
   shadowDisc.rotation.x = -Math.PI / 2;
-  shadowDisc.position.y = 0.02;
+  shadowDisc.position.y = 0.018;
   bodyGroup.add(shadowDisc);
 
-  // Calibrated PBR outdoor materials with real ripstop woven fabric normal maps
-  const bootMat = new THREE.MeshStandardMaterial({ color: 0x202421, roughness: 0.44, metalness: 0.08 });
-  const soleMat = new THREE.MeshStandardMaterial({ color: 0x121413, roughness: 0.94, metalness: 0.02 });
-  const pantsMat = new THREE.MeshStandardMaterial({
-    color: 0x626b5c,
-    map: textures.fabricMap,
-    normalMap: textures.fabricNormal,
-    normalScale: new THREE.Vector2(1.25, 1.25),
-    roughness: 0.88,
+  // Dedicated high-resolution procedural PBR garment, leather, boot, hair & face texture suite
+  const aTex = createAnglerTextures(12);
+
+  const bootMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: aTex.bootMap,
+    normalMap: aTex.bootNormal,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughness: 0.56,
+    metalness: 0.04,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.5,
+  });
+  const soleMat = new THREE.MeshStandardMaterial({
+    color: 0x161816,
+    roughness: 0.94,
     metalness: 0.02,
   });
-  const jacketMat = new THREE.MeshStandardMaterial({
-    color: 0x738468,
-    map: textures.fabricMap,
-    normalMap: textures.fabricNormal,
-    normalScale: new THREE.Vector2(1.35, 1.35),
-    roughness: 0.78,
-    metalness: 0.04,
+  const randMat = new THREE.MeshStandardMaterial({
+    color: 0x3b362e,
+    roughness: 0.85,
+    metalness: 0.03,
   });
-  const vestMat = new THREE.MeshStandardMaterial({
-    color: 0xb49f7b,
-    map: textures.fabricMap,
-    normalMap: textures.fabricNormal,
+  const pantsMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: aTex.pantsMap,
+    normalMap: aTex.pantsNormal,
+    normalScale: new THREE.Vector2(1.3, 1.3),
+    roughness: 0.88,
+    metalness: 0.01,
+    sheen: 0.3,
+    sheenRoughness: 0.8,
+    sheenColor: new THREE.Color(0x909c8a),
+  });
+  const kneePadMat = new THREE.MeshPhysicalMaterial({
+    color: 0x3e463e,
+    normalMap: aTex.pantsNormal,
+    normalScale: new THREE.Vector2(1.6, 1.6),
+    roughness: 0.84,
+    metalness: 0.03,
+    sheen: 0.2,
+    sheenRoughness: 0.82,
+  });
+  const jacketMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: aTex.jacketMap,
+    normalMap: aTex.jacketNormal,
+    normalScale: new THREE.Vector2(1.35, 1.35),
+    roughness: 0.8,
+    metalness: 0.02,
+    sheen: 0.44,
+    sheenRoughness: 0.72,
+    sheenColor: new THREE.Color(0xadc29d),
+  });
+  const vestMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: aTex.vestMap,
+    normalMap: aTex.vestNormal,
     normalScale: new THREE.Vector2(1.3, 1.3),
     roughness: 0.86,
     metalness: 0.02,
+    sheen: 0.36,
+    sheenRoughness: 0.78,
+    sheenColor: new THREE.Color(0xe0cfa8),
   });
-  const leatherMat = new THREE.MeshStandardMaterial({ color: 0x3f2a1d, roughness: 0.54, metalness: 0.08 });
-  const brassMat = new THREE.MeshStandardMaterial({ color: 0xc9a24c, roughness: 0.26, metalness: 0.88 });
-  const steelMat = new THREE.MeshStandardMaterial({ color: 0xb6c0c6, roughness: 0.22, metalness: 0.92 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a584, roughness: 0.62, metalness: 0.0 });
-  const faceMat = new THREE.MeshStandardMaterial({
+  const leatherMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
-    map: textures.faceMap,
+    map: aTex.leatherMap,
+    normalMap: aTex.leatherNormal,
+    normalScale: new THREE.Vector2(1.4, 1.4),
+    roughness: 0.48,
+    metalness: 0.05,
+    clearcoat: 0.16,
+    clearcoatRoughness: 0.56,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xcfa750, roughness: 0.24, metalness: 0.92 });
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0xc6d0d6, roughness: 0.18, metalness: 0.94 });
+  const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x2a2f32, roughness: 0.42, metalness: 0.76 });
+  const skinMat = new THREE.MeshPhysicalMaterial({
+    color: 0xd69f7e,
+    roughness: 0.62,
+    metalness: 0.0,
+    sheen: 0.16,
+    sheenRoughness: 0.68,
+    sheenColor: new THREE.Color(0xf2c4aa),
+  });
+  const faceMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: aTex.faceMap,
     roughness: 0.6,
     metalness: 0.0,
+    sheen: 0.15,
+    sheenRoughness: 0.7,
+    sheenColor: new THREE.Color(0xf0c0a5),
   });
-  const capMat = new THREE.MeshStandardMaterial({
-    color: 0x465441,
-    map: textures.fabricMap,
-    normalMap: textures.fabricNormal,
-    normalScale: new THREE.Vector2(1.1, 1.1),
+  const hairMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: aTex.hairMap,
+    roughness: 0.88,
+    metalness: 0.0,
+    sheen: 0.2,
+    sheenRoughness: 0.72,
+  });
+  const capMat = new THREE.MeshPhysicalMaterial({
+    color: 0x526449,
+    normalMap: aTex.jacketNormal,
+    normalScale: new THREE.Vector2(1.05, 1.05),
     roughness: 0.82,
     metalness: 0.02,
+    sheen: 0.34,
+    sheenRoughness: 0.76,
+    sheenColor: new THREE.Color(0x90a384),
   });
-  const packMat = new THREE.MeshStandardMaterial({
-    color: 0x8a7558,
-    map: textures.fabricMap,
-    normalMap: textures.fabricNormal,
-    normalScale: new THREE.Vector2(1.4, 1.4),
+  const packMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: aTex.packMap,
+    normalMap: aTex.packNormal,
+    normalScale: new THREE.Vector2(1.5, 1.5),
     roughness: 0.9,
     metalness: 0.02,
+    sheen: 0.28,
+    sheenRoughness: 0.82,
+    sheenColor: new THREE.Color(0xc4ab87),
   });
-  const packFlapMat = new THREE.MeshStandardMaterial({
-    color: 0x6f5c43,
-    map: textures.fabricMap,
-    normalMap: textures.fabricNormal,
+  const packAccentMat = new THREE.MeshPhysicalMaterial({
+    color: 0x6f553b,
+    map: aTex.packMap,
+    normalMap: aTex.packNormal,
     normalScale: new THREE.Vector2(1.4, 1.4),
     roughness: 0.88,
     metalness: 0.02,
+    sheen: 0.22,
+    sheenRoughness: 0.84,
+  });
+  const rodTubeMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4938,
+    roughness: 0.44,
+    metalness: 0.14,
+  });
+  const cordMat = new THREE.MeshStandardMaterial({
+    color: 0x4b5c42,
+    roughness: 0.92,
+    metalness: 0.0,
+  });
+  const watchDialMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: aTex.watchDialMap,
+    roughness: 0.16,
+    metalness: 0.12,
+    emissive: 0x264234,
+    emissiveIntensity: 0.35,
   });
 
-  // 1. Articulated Legs (Hip -> Thigh -> Knee Pivot -> Calf -> Ankle Pivot -> Waterproof Wading Boot)
+  // 1. Anatomically Sculpted Legs, Cargo Trousers & Rugged Vibram Wading Boots
+  const thighGeo = createSculptedLoft(
+    [
+      { y: -0.43, rx: 0.078, rz: 0.082, backScale: 1.04, wrinkleAmp: 0.032, wrinkleFreq: 5, wrinklePhase: 0.4 },
+      { y: -0.35, rx: 0.084, rz: 0.09, frontScale: 1.06, backScale: 1.08, wrinkleAmp: 0.026, wrinkleFreq: 4, wrinklePhase: 1.2 },
+      { y: -0.24, rx: 0.096, rz: 0.104, frontScale: 1.08, backScale: 1.1, wrinkleAmp: 0.018, wrinkleFreq: 4, wrinklePhase: 2.1 },
+      { y: -0.11, rx: 0.109, rz: 0.116, frontScale: 1.04, backScale: 1.14, wrinkleAmp: 0.015, wrinkleFreq: 3, wrinklePhase: 0.8 },
+      { y: 0.02, rx: 0.112, rz: 0.116, backScale: 1.16, power: 2.15 },
+      { y: 0.085, rx: 0.086, rz: 0.092, power: 2.1 },
+    ],
+    { radialSegments: 22 },
+  );
+
+  // Contoured knee-high wading boot shaft with calf bulge & ankle flex ripples
+  const calfBootGeo = createSculptedLoft(
+    [
+      { y: -0.355, cz: -0.008, rx: 0.06, rz: 0.066, backScale: 1.06 },
+      { y: -0.3, cz: -0.008, rx: 0.063, rz: 0.072, frontScale: 1.06, wrinkleAmp: 0.036, wrinkleFreq: 6, wrinklePhase: 0.5 },
+      { y: -0.23, cz: -0.012, rx: 0.069, rz: 0.078, backScale: 1.18, wrinkleAmp: 0.02, wrinkleFreq: 5, wrinklePhase: 1.4 },
+      { y: -0.13, cz: -0.016, rx: 0.081, rz: 0.089, backScale: 1.24 }, // gastrocnemius calf fullness
+      { y: -0.04, cz: -0.012, rx: 0.083, rz: 0.087, backScale: 1.1 },
+      { y: 0.018, cz: -0.006, rx: 0.086, rz: 0.089, power: 2.1 }, // flared cuff opening
+    ],
+    { radialSegments: 22 },
+  );
+
+  const bootFootGeo = createSculptedBootFoot();
+  const bootSoleGeo = createBootSoleGeometry();
+
+  // Gusseted cargo pocket with beveled flap
+  const pocketShape = new THREE.Shape();
+  pocketShape.moveTo(-0.046, -0.068);
+  pocketShape.lineTo(0.046, -0.068);
+  pocketShape.lineTo(0.048, 0.056);
+  pocketShape.lineTo(-0.048, 0.056);
+  pocketShape.closePath();
+  const cargoPocketGeo = new THREE.ExtrudeGeometry(pocketShape, {
+    depth: 0.02,
+    bevelEnabled: true,
+    bevelThickness: 0.006,
+    bevelSize: 0.005,
+    bevelSegments: 2,
+  });
+  cargoPocketGeo.rotateY(Math.PI / 2);
+
+  const flapShape = new THREE.Shape();
+  flapShape.moveTo(-0.05, -0.018);
+  flapShape.lineTo(0.05, -0.018);
+  flapShape.lineTo(0.048, 0.018);
+  flapShape.lineTo(-0.048, 0.018);
+  flapShape.closePath();
+  const pocketFlapGeo = new THREE.ExtrudeGeometry(flapShape, {
+    depth: 0.01,
+    bevelEnabled: true,
+    bevelThickness: 0.004,
+    bevelSize: 0.004,
+    bevelSegments: 2,
+  });
+  pocketFlapGeo.rotateY(Math.PI / 2);
+
   const buildLeg = (
     side: -1 | 1,
   ): { root: THREE.Group; kneePivot: THREE.Group; anklePivot: THREE.Group } => {
     const legRoot = new THREE.Group();
-    legRoot.position.set(side * 0.135, 0.88, 0);
+    // Athletic, natural thigh spacing (eliminates wooden stilt gap!)
+    legRoot.position.set(side * 0.114, 0.884, 0);
 
-    // Tapered thigh
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.078, 0.42, 12), pantsMat);
-    thigh.position.set(0, -0.2, 0);
+    const thigh = new THREE.Mesh(thighGeo, pantsMat);
     legRoot.add(thigh);
 
-    // Articulated Knee Pivot (natural human flexion on swing & heel-strike loading!)
+    // Sculpted outer cargo pocket + flap + brass snap button
+    const pocket = new THREE.Mesh(cargoPocketGeo, pantsMat);
+    pocket.position.set(side === 1 ? 0.094 : -0.114, -0.21, 0.012);
+    pocket.rotation.z = side * -0.04;
+    const flap = new THREE.Mesh(pocketFlapGeo, kneePadMat);
+    flap.position.set(side === 1 ? 0.11 : -0.122, -0.156, 0.012);
+    flap.rotation.z = side * -0.05;
+    const snap = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.006, 8), brassMat);
+    snap.rotation.z = Math.PI / 2;
+    snap.position.set(side * 0.124, -0.165, 0.012);
+    legRoot.add(pocket, flap, snap);
+
+    // Articulated Knee Pivot with reinforced Cordura knee patch
     const kneePivot = new THREE.Group();
-    kneePivot.position.set(0, -0.41, 0.005);
+    kneePivot.position.set(0, -0.415, 0.006);
     legRoot.add(kneePivot);
 
-    // Knee cap & pant fold
-    const knee = new THREE.Mesh(new THREE.SphereGeometry(0.079, 10, 8), pantsMat);
-    knee.position.set(0, 0, 0.005);
-    kneePivot.add(knee);
+    const kneePatch = new THREE.Mesh(
+      createSculptedLoft(
+        [
+          { y: -0.068, cz: 0.006, rx: 0.081, rz: 0.086, frontScale: 1.06, backScale: 1.02 },
+          { y: 0.0, cz: 0.01, rx: 0.084, rz: 0.092, frontScale: 1.12, backScale: 0.98 },
+          { y: 0.068, cz: 0.006, rx: 0.081, rz: 0.086, frontScale: 1.06, backScale: 1.02 },
+        ],
+        { radialSegments: 18 },
+      ),
+      kneePadMat,
+    );
+    kneePivot.add(kneePatch);
 
-    // Calf / rubber boot shaft
-    const calf = new THREE.Mesh(new THREE.CylinderGeometry(0.076, 0.064, 0.34, 12), bootMat);
-    calf.position.set(0, -0.17, -0.015);
+    // Sculpted calf-hugging knee-high rubber wading boot shaft
+    const calf = new THREE.Mesh(calfBootGeo, bootMat);
     kneePivot.add(calf);
 
-    // Boot cuff trim
-    const cuff = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.012, 6, 14), leatherMat);
-    cuff.rotation.x = Math.PI / 2;
-    cuff.position.set(0, -0.02, -0.01);
-    kneePivot.add(cuff);
+    // Molded boot top collar rim + leather gusset strap + brass roller buckle
+    const bootCollar = new THREE.Mesh(new THREE.TorusGeometry(0.084, 0.009, 8, 22), randMat);
+    bootCollar.rotation.x = Math.PI / 2;
+    bootCollar.scale.set(1.0, 1.06, 1.0);
+    bootCollar.position.set(0, 0.012, -0.006);
+    const cinchTab = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.022, 0.065), leatherMat);
+    cinchTab.position.set(side * 0.084, -0.042, -0.006);
+    const bootBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.026, 0.024), brassMat);
+    bootBuckle.position.set(side * 0.089, -0.042, 0.008);
+    kneePivot.add(bootCollar, cinchTab, bootBuckle);
 
-    // Articulated Ankle Pivot (heel-strike dorsiflexion & toe-off push!)
+    // Articulated Ankle Pivot with sculpted boot foot & Vibram lug sole
     const anklePivot = new THREE.Group();
-    anklePivot.position.set(0, -0.35, -0.01);
+    anklePivot.position.set(0, -0.355, -0.008);
     kneePivot.add(anklePivot);
 
-    // Sculpted boot foot & toe box
-    const foot = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.14, 6, 10), bootMat);
-    foot.rotation.x = Math.PI / 2;
-    foot.scale.set(1.05, 1.0, 0.78);
-    foot.position.set(0, -0.05, 0.06);
-    anklePivot.add(foot);
-
-    // Rounded tread sole
-    const sole = new THREE.Mesh(new THREE.CapsuleGeometry(0.064, 0.145, 4, 8), soleMat);
-    sole.rotation.x = Math.PI / 2;
-    sole.scale.set(1.06, 1.0, 0.28);
-    sole.position.set(0, -0.102, 0.06);
-    anklePivot.add(sole);
+    const foot = new THREE.Mesh(bootFootGeo, bootMat);
+    const sole = new THREE.Mesh(bootSoleGeo, soleMat);
+    // Protective rubber mudguard welt wrapping foot perimeter
+    const mudguard = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.011, 6, 18), randMat);
+    mudguard.rotation.x = Math.PI / 2;
+    mudguard.scale.set(0.84, 1.98, 0.65);
+    mudguard.position.set(0, -0.065, 0.072);
+    anklePivot.add(foot, sole, mudguard);
 
     return { root: legRoot, kneePivot, anklePivot };
   };
@@ -221,293 +400,557 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   const rightAnkle = rightLegBuild.anklePivot;
   bodyGroup.add(leftLeg, rightLeg);
 
-  // 2. Pelvis / Hips & Sculpted Anatomical Torso (LatheGeometry + Utility Fishing Vest)
+  // 2. Sculpted Pelvis, Athletic V-Tapered Parka Torso, Curved Utility Vest & Expedition Rucksack
   const torsoGroup = new THREE.Group();
-  torsoGroup.position.set(0, 0.88, 0);
+  torsoGroup.position.set(0, 0.884, 0);
   bodyGroup.add(torsoGroup);
 
-  const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 10), pantsMat);
-  pelvis.scale.set(1.22, 0.72, 0.82);
-  pelvis.position.set(0, 0.02, 0);
+  // Seamless sculpted pelvis / glutes connecting waist into upper thighs
+  const pelvisGeo = createSculptedLoft(
+    [
+      { y: -0.08, rx: 0.162, rz: 0.118, backScale: 1.18, power: 2.2 },
+      { y: 0.0, rx: 0.205, rz: 0.132, backScale: 1.22, power: 2.35 }, // realistic glutes fullness
+      { y: 0.075, rx: 0.198, rz: 0.128, backScale: 1.08, power: 2.3 },
+      { y: 0.135, rx: 0.184, rz: 0.124, power: 2.25 },
+    ],
+    { radialSegments: 24 },
+  );
+  const pelvis = new THREE.Mesh(pelvisGeo, pantsMat);
   torsoGroup.add(pelvis);
 
-  // Belt & brass buckle
-  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.2, 0.055, 16), leatherMat);
-  belt.scale.set(1.16, 1, 0.78);
-  belt.position.set(0, 0.085, 0);
-  torsoGroup.add(belt);
-  const buckle = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.026, 4, 8), brassMat);
-  buckle.rotation.z = Math.PI / 2;
-  buckle.scale.set(1.0, 1.0, 0.45);
-  buckle.position.set(0, 0.085, 0.16);
-  torsoGroup.add(buckle);
-
-  // Tapered human ribcage / torso via LatheGeometry
-  const torsoPts = [
-    new THREE.Vector2(0.165, 0.08),
-    new THREE.Vector2(0.175, 0.22),
-    new THREE.Vector2(0.205, 0.42),
-    new THREE.Vector2(0.225, 0.56),
-    new THREE.Vector2(0.185, 0.63),
-    new THREE.Vector2(0.08, 0.66),
-  ];
-  const torsoGeo = new THREE.LatheGeometry(torsoPts, 16);
+  // Continuous Tailored Outdoor Parka Jacket (flared lower hem, cinched waist folds, broad V-taper back & chest!)
+  const torsoGeo = createSculptedLoft(
+    [
+      // Draped flared hem over hips/glutes (zero separate cylinder skirt!)
+      { y: 0.015, rx: 0.228, rz: 0.146, backScale: 1.22, power: 2.35, wrinkleAmp: 0.028, wrinkleFreq: 6, wrinklePhase: 0.6 },
+      { y: 0.095, rx: 0.214, rz: 0.138, backScale: 1.14, power: 2.3, wrinkleAmp: 0.032, wrinkleFreq: 7, wrinklePhase: 1.8 },
+      // Natural waist gather above belt
+      { y: 0.18, rx: 0.192, rz: 0.132, backScale: 1.06, power: 2.25, wrinkleAmp: 0.026, wrinkleFreq: 6, wrinklePhase: 0.9 },
+      // Lower ribcage / oblique flare
+      { y: 0.3, rx: 0.208, rz: 0.14, frontScale: 1.04, backScale: 1.08, power: 2.3, wrinkleAmp: 0.014, wrinkleFreq: 5, wrinklePhase: 2.2 },
+      // Broad muscular chest & upper-back lats / scapula
+      { y: 0.44, rx: 0.238, rz: 0.152, frontScale: 1.08, backScale: 1.12, power: 2.4 },
+      // Athletic flat shoulder girdle
+      { y: 0.555, rx: 0.244, rz: 0.142, frontScale: 1.02, backScale: 1.1, power: 2.55 },
+      // Sloped trapezius muscles leading cleanly into collar
+      { y: 0.625, rx: 0.174, rz: 0.118, backScale: 1.08, power: 2.2 },
+      { y: 0.675, rx: 0.102, rz: 0.092, power: 2.0 },
+    ],
+    { radialSegments: 30, uRepeat: 1, vRepeat: 1 },
+  );
   const torsoMesh = new THREE.Mesh(torsoGeo, jacketMat);
-  torsoMesh.scale.set(1.16, 1.0, 0.74);
   torsoGroup.add(torsoMesh);
 
-  // Layered Multi-Pocket Angler Utility Vest
-  const vestPts = [
-    new THREE.Vector2(0.18, 0.14),
-    new THREE.Vector2(0.214, 0.36),
-    new THREE.Vector2(0.232, 0.53),
-    new THREE.Vector2(0.175, 0.60),
-  ];
-  const vestMesh = new THREE.Mesh(new THREE.LatheGeometry(vestPts, 16), vestMat);
-  vestMesh.scale.set(1.17, 1.0, 0.77);
+  // Tailored leather utility belt + solid brass buckle + rear loops
+  const beltGeo = createSculptedLoft(
+    [
+      { y: 0.092, rx: 0.222, rz: 0.144, backScale: 1.14, power: 2.32 },
+      { y: 0.138, rx: 0.214, rz: 0.141, backScale: 1.12, power: 2.3 },
+    ],
+    { radialSegments: 26 },
+  );
+  const belt = new THREE.Mesh(beltGeo, leatherMat);
+  torsoGroup.add(belt);
+  const buckleFrame = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.044, 0.014), brassMat);
+  buckleFrame.position.set(0, 0.116, 0.146);
+  const hipPouch = new THREE.Mesh(cargoPocketGeo, leatherMat);
+  hipPouch.scale.set(1.2, 0.85, 0.92);
+  hipPouch.position.set(0.215, 0.088, 0.025);
+  // Leather knife sheath with carved birch handle peeking out on left hip
+  const sheath = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.095, 4, 8), leatherMat);
+  sheath.position.set(-0.226, 0.045, -0.025);
+  sheath.rotation.z = -0.14;
+  const knifeHandle = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.052, 4, 8), vestMat);
+  knifeHandle.position.set(-0.236, 0.115, -0.025);
+  knifeHandle.rotation.z = -0.14;
+  torsoGroup.add(buckleFrame, hipPouch, sheath, knifeHandle);
+
+  // True Curved C-Shaped Multi-Pocket Angler Utility Vest (open front zipper, sleek back fit!)
+  const vestGeo = createSculptedLoft(
+    [
+      { y: 0.17, rx: 0.204, rz: 0.14, frontScale: 1.06, backScale: 1.05, power: 2.32 },
+      { y: 0.31, rx: 0.22, rz: 0.149, frontScale: 1.09, backScale: 1.08, power: 2.35 },
+      { y: 0.46, rx: 0.244, rz: 0.158, frontScale: 1.09, backScale: 1.08, power: 2.42 },
+      { y: 0.565, rx: 0.202, rz: 0.144, frontScale: 1.04, backScale: 1.05, power: 2.32 },
+    ],
+    {
+      radialSegments: 26,
+      thetaStart: Math.PI * 0.56,
+      thetaLength: Math.PI * 1.88,
+      capBottom: false,
+      capTop: false,
+    },
+  );
+  const vestMatDouble = vestMat.clone();
+  vestMatDouble.side = THREE.DoubleSide;
+  const vestMesh = new THREE.Mesh(vestGeo, vestMatDouble);
   torsoGroup.add(vestMesh);
 
-  // Rounded vest pockets & center brass zipper strip
-  const zipper = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.44, 6), brassMat);
-  zipper.position.set(0, 0.36, 0.172);
-  torsoGroup.add(zipper);
-  [-0.105, 0.105].forEach((px) => {
-    const chestPocket = new THREE.Mesh(new THREE.CapsuleGeometry(0.044, 0.036, 4, 8), vestMat);
-    chestPocket.scale.set(1.1, 1.0, 0.45);
-    chestPocket.position.set(px, 0.44, 0.162);
-    const lowerPocket = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.045, 4, 8), vestMat);
-    lowerPocket.scale.set(1.1, 1.0, 0.48);
-    lowerPocket.position.set(px, 0.24, 0.156);
-    torsoGroup.add(chestPocket, lowerPocket);
+  // Front pleated vest pockets + flaps + center brass zipper + clip-on tippet D-ring
+  const zipper = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.41, 0.012), brassMat);
+  zipper.position.set(0, 0.365, 0.162);
+  const zipperPull = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.022, 0.008), steelMat);
+  zipperPull.position.set(0, 0.525, 0.172);
+  torsoGroup.add(zipper, zipperPull);
+
+  [-1, 1].forEach((sx) => {
+    const chestP = new THREE.Mesh(cargoPocketGeo, vestMat);
+    chestP.rotation.y = -Math.PI / 2;
+    chestP.scale.set(0.68, 0.72, 0.85);
+    chestP.position.set(sx * 0.105, 0.435, 0.154);
+
+    const lowP = new THREE.Mesh(cargoPocketGeo, vestMat);
+    lowP.rotation.y = -Math.PI / 2;
+    lowP.scale.set(0.92, 0.82, 0.92);
+    lowP.position.set(sx * 0.108, 0.255, 0.146);
+
+    const dRing = new THREE.Mesh(new THREE.TorusGeometry(0.014, 0.003, 6, 12), steelMat);
+    dRing.position.set(sx * 0.072, 0.5, 0.162);
+    torsoGroup.add(chestP, lowP, dRing);
   });
 
-  // Folded jacket collar + relaxed draped rain-hood behind shoulders (realistic outdoor jacket silhouette!)
-  const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.122, 0.112, 14), jacketMat);
-  collar.position.set(0, 0.658, -0.005);
+  // Tailored curved storm collar hugging neck + naturally draped folded rain hood resting on upper back
+  const collarGeo = createSculptedLoft(
+    [
+      { y: 0.648, rx: 0.108, rz: 0.098, backScale: 1.12 },
+      { y: 0.708, rx: 0.096, rz: 0.092, backScale: 1.14, wrinkleAmp: 0.024, wrinkleFreq: 5 },
+    ],
+    { radialSegments: 22, capTop: false },
+  );
+  const collarMat = jacketMat.clone();
+  collarMat.side = THREE.DoubleSide;
+  const collar = new THREE.Mesh(collarGeo, collarMat);
   torsoGroup.add(collar);
 
-  const foldedHood = new THREE.Mesh(new THREE.TorusGeometry(0.114, 0.045, 10, 16, Math.PI * 1.2), jacketMat);
-  foldedHood.rotation.x = Math.PI * 0.54;
-  foldedHood.rotation.z = Math.PI * 0.9;
-  foldedHood.scale.set(1.15, 1.0, 0.85);
-  foldedHood.position.set(0, 0.618, -0.055);
-  torsoGroup.add(foldedHood);
+  // Soft pleated rain hood draped naturally behind the storm collar (no donut torus!)
+  const hoodGeo = createSculptedLoft(
+    [
+      { y: 0.56, cz: -0.108, rx: 0.132, rz: 0.056, backScale: 1.25, wrinkleAmp: 0.055, wrinkleFreq: 5, wrinklePhase: 0.4 },
+      { y: 0.618, cz: -0.095, rx: 0.146, rz: 0.068, backScale: 1.2, wrinkleAmp: 0.048, wrinkleFreq: 6, wrinklePhase: 1.1 },
+      { y: 0.668, cz: -0.064, rx: 0.122, rz: 0.058, backScale: 1.12, wrinkleAmp: 0.036, wrinkleFreq: 5, wrinklePhase: 2.0 },
+    ],
+    { radialSegments: 20 },
+  );
+  const hood = new THREE.Mesh(hoodGeo, jacketMat);
+  torsoGroup.add(hood);
 
-  // Flared parka jacket hem draping naturally over hips
-  const jacketHem = new THREE.Mesh(new THREE.CylinderGeometry(0.205, 0.228, 0.14, 16), jacketMat);
-  jacketHem.scale.set(1.18, 1.0, 0.8);
-  jacketHem.position.set(0, 0.09, 0);
-  torsoGroup.add(jacketHem);
-
-  // Smooth anatomical deltoid shoulders blended into torso
-  [-0.225, 0.225].forEach((sx) => {
-    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.088, 12, 10), jacketMat);
-    shoulder.scale.set(0.95, 0.92, 0.95);
-    shoulder.position.set(sx, 0.555, 0.0);
-    torsoGroup.add(shoulder);
-  });
-
-  // Realistic Multi-Compartment Canvas Expedition Rucksack + Top Flap + Leather Straps + Steel Thermos + Bedroll
-  const packBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.148, 0.21, 8, 14), packMat);
-  packBody.scale.set(1.22, 1.0, 0.66);
-  packBody.position.set(0, 0.35, -0.21);
-  torsoGroup.add(packBody);
-
-  // Overhanging canvas top lid flap with twin leather cinch straps & brass buckles
-  const packFlap = new THREE.Mesh(new THREE.SphereGeometry(0.165, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), packFlapMat);
-  packFlap.scale.set(1.16, 0.72, 0.72);
-  packFlap.position.set(0, 0.45, -0.215);
-  torsoGroup.add(packFlap);
-
-  const rearPocket = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.075, 6, 10), packFlapMat);
-  rearPocket.scale.set(1.3, 0.92, 0.55);
-  rearPocket.position.set(0, 0.24, -0.305);
-  torsoGroup.add(rearPocket);
-
-  [-0.08, 0.08].forEach((bx) => {
-    const cinchStrap = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.25, 0.014), leatherMat);
-    cinchStrap.position.set(bx, 0.39, -0.305);
-    const cinchBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.028, 0.02), brassMat);
-    cinchBuckle.position.set(bx, 0.32, -0.31);
-    torsoGroup.add(cinchStrap, cinchBuckle);
-  });
-
-  // Side mesh/canvas pocket holding a real brushed stainless steel thermos flask
-  const sidePocket = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.044, 0.14, 10), packFlapMat);
-  sidePocket.position.set(0.195, 0.26, -0.21);
-  const thermosBody = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.19, 12), steelMat);
-  thermosBody.position.set(0.195, 0.34, -0.21);
-  const thermosCap = new THREE.Mesh(new THREE.CylinderGeometry(0.037, 0.037, 0.048, 12), bootMat);
-  thermosCap.position.set(0.195, 0.455, -0.21);
-  torsoGroup.add(sidePocket, thermosBody, thermosCap);
-
-  [-0.145, 0.145].forEach((sx) => {
-    const strapCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(sx, 0.54, -0.14),
-      new THREE.Vector3(sx, 0.59, 0.04),
-      new THREE.Vector3(sx, 0.42, 0.15),
-      new THREE.Vector3(sx, 0.18, 0.11),
-      new THREE.Vector3(sx, 0.18, -0.15),
+  // Draped rain-hood drawcords resting cleanly over upper chest
+  [-0.048, 0.048].forEach((cx) => {
+    const cordCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(cx, 0.665, 0.088),
+      new THREE.Vector3(cx * 1.15, 0.58, 0.142),
+      new THREE.Vector3(cx * 1.05, 0.495, 0.158),
     ]);
-    const strap = new THREE.Mesh(new THREE.TubeGeometry(strapCurve, 12, 0.018, 6, false), leatherMat);
-    torsoGroup.add(strap);
+    const cord = new THREE.Mesh(new THREE.TubeGeometry(cordCurve, 10, 0.004, 6, false), cordMat);
+    const toggle = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.016, 8), darkMetalMat);
+    toggle.position.set(cx * 1.05, 0.495, 0.158);
+    torsoGroup.add(cord, toggle);
   });
 
-  const bedroll = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.35, 14), capMat);
+  // 2B. Hero Multi-Compartment Canvas Expedition Rucksack (centerpiece of 3rd-person back view!)
+  const packGroup = new THREE.Group();
+  packGroup.position.set(0, 0.0, -0.135);
+  torsoGroup.add(packGroup);
+
+  // Ergonomic sculpted waxed-canvas body (wider at base, soft shoulder taper, organic fabric folds)
+  const packBodyGeo = createSculptedLoft(
+    [
+      { y: 0.175, cz: -0.082, rx: 0.176, rz: 0.095, backScale: 1.12, power: 2.95, wrinkleAmp: 0.018, wrinkleFreq: 6, wrinklePhase: 0.2 },
+      { y: 0.26, cz: -0.096, rx: 0.184, rz: 0.104, backScale: 1.14, power: 2.85, wrinkleAmp: 0.022, wrinkleFreq: 5, wrinklePhase: 1.0 },
+      { y: 0.39, cz: -0.092, rx: 0.178, rz: 0.1, backScale: 1.12, power: 2.75, wrinkleAmp: 0.02, wrinkleFreq: 6, wrinklePhase: 1.9 },
+      { y: 0.5, cz: -0.078, rx: 0.162, rz: 0.092, backScale: 1.06, power: 2.65, wrinkleAmp: 0.016, wrinkleFreq: 5, wrinklePhase: 0.7 },
+      { y: 0.545, cz: -0.072, rx: 0.136, rz: 0.08, power: 2.4 },
+    ],
+    { radialSegments: 26, uRepeat: 1.2, vRepeat: 1.0 },
+  );
+  const packBody = new THREE.Mesh(packBodyGeo, packMat);
+  packGroup.add(packBody);
+
+  // Reinforced full-grain leather pack bottom boot
+  const packBaseGeo = createSculptedLoft(
+    [
+      { y: 0.158, cz: -0.078, rx: 0.172, rz: 0.093, backScale: 1.12, power: 2.95 },
+      { y: 0.215, cz: -0.086, rx: 0.18, rz: 0.099, backScale: 1.13, power: 2.9 },
+    ],
+    { radialSegments: 24 },
+  );
+  const packBase = new THREE.Mesh(packBaseGeo, leatherMat);
+  packGroup.add(packBase);
+
+  // Overhanging draped canvas top lid flap with sewn edge profile
+  const lidGeo = createSculptedLoft(
+    [
+      { y: 0.435, cz: -0.098, rx: 0.172, rz: 0.104, backScale: 1.14, power: 2.75, wrinkleAmp: 0.022, wrinkleFreq: 5 },
+      { y: 0.505, cz: -0.088, rx: 0.17, rz: 0.102, backScale: 1.12, power: 2.7 },
+      { y: 0.556, cz: -0.076, rx: 0.148, rz: 0.086, backScale: 1.06, power: 2.55 },
+      { y: 0.572, cz: -0.072, rx: 0.09, rz: 0.056, power: 2.2 },
+    ],
+    { radialSegments: 24 },
+  );
+  const packLid = new THREE.Mesh(lidGeo, packAccentMat);
+  packGroup.add(packLid);
+
+  // Beveled zippered rear outer pocket + storm flap + paracord pull
+  const rearPocketShape = new THREE.Shape();
+  rearPocketShape.moveTo(-0.12, -0.068);
+  rearPocketShape.lineTo(0.12, -0.068);
+  rearPocketShape.lineTo(0.125, 0.062);
+  rearPocketShape.lineTo(-0.125, 0.062);
+  rearPocketShape.closePath();
+  const rearPocketGeo = new THREE.ExtrudeGeometry(rearPocketShape, {
+    depth: 0.04,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.008,
+    bevelSegments: 3,
+  });
+  const rearPocket = new THREE.Mesh(rearPocketGeo, packAccentMat);
+  rearPocket.position.set(0, 0.285, -0.228);
+  packGroup.add(rearPocket);
+
+  // Horizontal brass zipper track & dangling pull cord on outer pocket
+  const packZip = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.008, 0.01), brassMat);
+  packZip.position.set(0, 0.34, -0.242);
+  const packPatch = new THREE.Mesh(new THREE.BoxGeometry(0.054, 0.036, 0.008), leatherMat);
+  packPatch.position.set(0, 0.275, -0.244);
+  packGroup.add(packZip, packPatch);
+
+  // Curved leather lid cinch straps with beveled brass roller buckles (hugging outer lid cleanly!)
+  [-0.088, 0.088].forEach((bx) => {
+    const lidStrapCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(bx, 0.566, -0.095),
+      new THREE.Vector3(bx, 0.556, -0.184),
+      new THREE.Vector3(bx, 0.472, -0.222),
+      new THREE.Vector3(bx, 0.355, -0.226),
+      new THREE.Vector3(bx, 0.25, -0.214),
+    ]);
+    const lidStrap = new THREE.Mesh(
+      createStrapGeometry(lidStrapCurve, 0.024, 0.009, 18, new THREE.Vector3(0, 0, -1)),
+      leatherMat,
+    );
+    const buckleBox = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.028, 0.014), brassMat);
+    buckleBox.position.set(bx, 0.39, -0.228);
+    const keeper = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.01, 0.013), leatherMat);
+    keeper.position.set(bx, 0.34, -0.227);
+    packGroup.add(lidStrap, buckleBox, keeper);
+  });
+
+  // Right-side gusseted pocket holding brushed stainless steel thermos flask
+  const sidePocket = new THREE.Mesh(
+    createSculptedLoft(
+      [
+        { y: 0.195, rx: 0.048, rz: 0.052, power: 2.3 },
+        { y: 0.335, rx: 0.052, rz: 0.054, power: 2.3 },
+      ],
+      { radialSegments: 16 },
+    ),
+    packAccentMat,
+  );
+  sidePocket.position.set(0.194, 0, -0.085);
+  const thermosBody = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.215, 16), steelMat);
+  thermosBody.position.set(0.196, 0.345, -0.085);
+  const thermosNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.024, 16), darkMetalMat);
+  thermosNeck.position.set(0.196, 0.456, -0.085);
+  const thermosCap = new THREE.Mesh(new THREE.CylinderGeometry(0.037, 0.035, 0.054, 16), steelMat);
+  thermosCap.position.set(0.196, 0.486, -0.085);
+  packGroup.add(sidePocket, thermosBody, thermosNeck, thermosCap);
+
+  // Left-side olive spare rod transport tube with leather lashings & metal end caps
+  const rodTube = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.56, 14), rodTubeMat);
+  rodTube.position.set(-0.205, 0.44, -0.09);
+  rodTube.rotation.z = 0.06;
+  const tubeCapTop = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.04, 14), darkMetalMat);
+  tubeCapTop.position.set(-0.222, 0.72, -0.09);
+  tubeCapTop.rotation.z = 0.06;
+  const tubeCapBot = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.034, 14), darkMetalMat);
+  tubeCapBot.position.set(-0.188, 0.165, -0.09);
+  tubeCapBot.rotation.z = 0.06;
+  packGroup.add(rodTube, tubeCapTop, tubeCapBot);
+  [0.26, 0.46].forEach((ly) => {
+    const lash = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.006, 6, 14), leatherMat);
+    lash.rotation.x = Math.PI / 2;
+    lash.position.set(-0.205 + (0.44 - ly) * 0.06, ly, -0.09);
+    packGroup.add(lash);
+  });
+
+  // Rolled canvas rain poncho / bedroll strapped snugly along the top lid with brass carabiner
+  const bedrollGeo = createSculptedLoft(
+    [
+      { y: -0.185, rx: 0.056, rz: 0.056, wrinkleAmp: 0.03, wrinkleFreq: 5 },
+      { y: -0.08, rx: 0.061, rz: 0.059, wrinkleAmp: 0.025, wrinkleFreq: 4 },
+      { y: 0.08, rx: 0.06, rz: 0.062, wrinkleAmp: 0.028, wrinkleFreq: 5, wrinklePhase: 1.0 },
+      { y: 0.185, rx: 0.055, rz: 0.056, wrinkleAmp: 0.03, wrinkleFreq: 5, wrinklePhase: 1.7 },
+    ],
+    { radialSegments: 18 },
+  );
+  const bedroll = new THREE.Mesh(bedrollGeo, capMat);
   bedroll.rotation.z = Math.PI / 2;
-  bedroll.position.set(0, 0.585, -0.205);
-  torsoGroup.add(bedroll);
+  bedroll.position.set(0, 0.595, -0.125);
+  packGroup.add(bedroll);
   [-0.105, 0.105].forEach((rx) => {
-    const rollBand = new THREE.Mesh(new THREE.TorusGeometry(0.062, 0.008, 6, 14), leatherMat);
-    rollBand.rotation.y = Math.PI / 2;
-    rollBand.position.set(rx, 0.585, -0.205);
-    torsoGroup.add(rollBand);
+    const rollStrap = new THREE.Mesh(new THREE.TorusGeometry(0.062, 0.0085, 6, 18), leatherMat);
+    rollStrap.rotation.y = Math.PI / 2;
+    rollStrap.position.set(rx, 0.595, -0.125);
+    const rollBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.02, 0.014), brassMat);
+    rollBuckle.position.set(rx, 0.595, -0.19);
+    packGroup.add(rollStrap, rollBuckle);
   });
 
-  // 3. Sculpted Human Head, Neck, Face, Back Hair, Ears, Nose & Snug Contoured Fishing Cap
+  // Small brass carabiner & coiled green paracord hanging from left pack daisy chain
+  const carabiner = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.004, 6, 12), brassMat);
+  carabiner.position.set(-0.145, 0.28, -0.22);
+  carabiner.rotation.y = 0.3;
+  const ropeCoil = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.007, 6, 14), cordMat);
+  ropeCoil.position.set(-0.145, 0.24, -0.225);
+  ropeCoil.rotation.y = 0.2;
+  packGroup.add(carabiner, ropeCoil);
+
+  // Flat ergonomic shoulder harness straps hugging the sculpted torso + chest sternum strap
+  [-0.148, 0.148].forEach((sx) => {
+    const harnessCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(sx, 0.515, -0.14),
+      new THREE.Vector3(sx * 0.96, 0.592, -0.04),
+      new THREE.Vector3(sx * 0.94, 0.578, 0.08),
+      new THREE.Vector3(sx * 0.98, 0.44, 0.156),
+      new THREE.Vector3(sx * 1.06, 0.27, 0.144),
+      new THREE.Vector3(sx * 1.15, 0.19, 0.02),
+      new THREE.Vector3(sx * 1.04, 0.18, -0.145),
+    ]);
+    const harness = new THREE.Mesh(
+      createStrapGeometry(harnessCurve, 0.038, 0.011, 24, new THREE.Vector3(0, 1, 0)),
+      leatherMat,
+    );
+    torsoGroup.add(harness);
+  });
+  // Horizontal chest sternum strap with matte black quick-release buckle
+  const sternumCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.142, 0.425, 0.16),
+    new THREE.Vector3(0, 0.425, 0.174),
+    new THREE.Vector3(0.142, 0.425, 0.16),
+  ]);
+  const sternumStrap = new THREE.Mesh(
+    createStrapGeometry(sternumCurve, 0.018, 0.008, 12, new THREE.Vector3(0, 0, 1)),
+    cordMat,
+  );
+  const sternumBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.022, 0.012), darkMetalMat);
+  sternumBuckle.position.set(0, 0.425, 0.176);
+  torsoGroup.add(sternumStrap, sternumBuckle);
+
+  // 3. Sculpted Adult Male Head, Continuous Neck, Curved Ears, Natural Nose, Hair Skirt & 6-Panel Angler Cap
   const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.655, 0.01);
+  headGroup.position.set(0, 0.668, 0.006);
   torsoGroup.add(headGroup);
 
-  const hairMat = new THREE.MeshStandardMaterial({ color: 0x38281c, roughness: 0.9, metalness: 0.0 });
-
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.068, 0.085, 12), skinMat);
-  neck.position.set(0, 0.025, 0);
+  // Continuous muscular neck with gentle forward adult posture
+  const neckGeo = createSculptedLoft(
+    [
+      { y: -0.02, rx: 0.082, rz: 0.078, backScale: 1.08 },
+      { y: 0.03, rx: 0.064, rz: 0.066, frontScale: 1.04 },
+      { y: 0.078, rx: 0.058, rz: 0.062, frontScale: 1.06 }, // subtle Adam's apple
+      { y: 0.115, rx: 0.066, rz: 0.072 },
+    ],
+    { radialSegments: 20 },
+  );
+  const neck = new THREE.Mesh(neckGeo, skinMat);
   headGroup.add(neck);
 
-  // Tapered hair nape curving naturally down back of cranium into collar
-  const hairNape = new THREE.Mesh(new THREE.SphereGeometry(0.086, 12, 8), hairMat);
-  hairNape.scale.set(0.92, 0.85, 0.72);
-  hairNape.position.set(0, 0.105, -0.042);
-  headGroup.add(hairNape);
+  // Soft knit neck gaiter sitting naturally inside the storm collar
+  const gaiter = new THREE.Mesh(
+    createSculptedLoft(
+      [
+        { y: 0.008, rx: 0.084, rz: 0.08, wrinkleAmp: 0.03, wrinkleFreq: 6 },
+        { y: 0.048, rx: 0.076, rz: 0.074, wrinkleAmp: 0.028, wrinkleFreq: 5, wrinklePhase: 1.2 },
+      ],
+      { radialSegments: 20 },
+    ),
+    vestMat,
+  );
+  headGroup.add(gaiter);
 
-  // Sculpted human head silhouette (jaw -> cheeks -> forehead -> cranium)
-  const headGeo = new THREE.SphereGeometry(0.122, 22, 18);
-  headGeo.scale(0.87, 1.06, 0.96);
+  // High-resolution sculpted adult male cranium/cheekbones/jawline/chin
+  const headGeo = new THREE.SphereGeometry(0.122, 34, 26);
+  const hPos = headGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < hPos.count; i++) {
+    let hx = hPos.getX(i);
+    let hy = hPos.getY(i);
+    let hz = hPos.getZ(i);
+    const yn = hy / 0.122; // -1..1
+    // Taper jawline and add square masculine chin beneath cheekbones
+    if (yn < 0.08) {
+      const jt = Math.min(1, (0.08 - yn) / 1.08);
+      hx *= 1 - jt * 0.22;
+      if (hz > 0.02) {
+        hz *= 1 + (1 - jt) * 0.04;
+      }
+      if (yn < -0.72 && hz > 0.04) {
+        hz += 0.008 * Math.min(1, (-yn - 0.72) / 0.28); // subtle chin projection
+      }
+    }
+    // Slight occipital fullness at back of skull + flattened temples
+    if (hz < -0.02 && yn > -0.15) {
+      hz *= 1.05;
+    }
+    hx *= 0.85;
+    hy *= 1.08;
+    hz *= 0.96;
+    hPos.setXYZ(i, hx, hy, hz);
+  }
+  headGeo.computeVertexNormals();
   headGeo.rotateY(-Math.PI / 2);
   const headMesh = new THREE.Mesh(headGeo, faceMat);
-  headMesh.position.set(0, 0.155, 0.008);
+  headMesh.position.set(0, 0.165, 0.008);
   headGroup.add(headMesh);
 
-  // Subtle jaw / chin contour and brow ridge for realistic human profile
-  const beardMat = new THREE.MeshStandardMaterial({ color: 0x4b3b2f, roughness: 0.94, metalness: 0.0 });
-  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf0f0ec, roughness: 0.25 });
-  const irisMat = new THREE.MeshStandardMaterial({ color: 0x3b4d3e, roughness: 0.2 });
-
-  const chinJaw = new THREE.Mesh(new THREE.SphereGeometry(0.072, 12, 10), beardMat);
-  chinJaw.scale.set(1.06, 0.72, 0.94);
-  chinJaw.position.set(0, 0.088, 0.044);
-  headGroup.add(chinJaw);
-
-  const browRidge = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.078, 4, 8), skinMat);
-  browRidge.rotation.z = Math.PI / 2;
-  browRidge.scale.set(0.8, 1.0, 0.65);
-  browRidge.position.set(0, 0.184, 0.104);
-  headGroup.add(browRidge);
-
-  [-0.036, 0.036].forEach((ex) => {
-    const eyebrow = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.007, 0.012), hairMat);
-    eyebrow.position.set(ex, 0.181, 0.111);
-    const eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 6), eyeWhiteMat);
-    eyeWhite.scale.set(1.2, 0.75, 0.55);
-    eyeWhite.position.set(ex, 0.165, 0.109);
-    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.0055, 6, 6), irisMat);
-    iris.position.set(ex, 0.165, 0.114);
-    headGroup.add(eyebrow, eyeWhite, iris);
-  });
-
-  // Outdoor neck gaiter / scarf rim at collar
-  const scarf = new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.022, 8, 14), vestMat);
-  scarf.rotation.x = Math.PI / 2;
-  scarf.position.set(0, 0.045, 0.004);
-  headGroup.add(scarf);
-
-  // Side belt tackle pouch & leather sheath for realism from 3rd-person view
-  const hipPouch = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.055, 4, 8), leatherMat);
-  hipPouch.scale.set(0.75, 0.95, 1.15);
-  hipPouch.position.set(0.22, 0.06, 0.05);
-  torsoGroup.add(hipPouch);
-
-  // Sculpted hair covering nape & back/sides of cranium snugly under the cap
-  const backHair = new THREE.Mesh(
-    new THREE.SphereGeometry(0.125, 14, 12, Math.PI * 0.18, Math.PI * 0.64, Math.PI * 0.22, Math.PI * 0.56),
-    hairMat,
+  // Single continuous sculpted hair skirt wrapping cleanly down back of skull & nape
+  const hairGeo = createSculptedLoft(
+    [
+      { y: 0.088, cz: -0.018, rx: 0.072, rz: 0.072, backScale: 1.08, wrinkleAmp: 0.026, wrinkleFreq: 11 },
+      { y: 0.125, cz: -0.016, rx: 0.095, rz: 0.096, backScale: 1.06, wrinkleAmp: 0.02, wrinkleFreq: 12, wrinklePhase: 0.7 },
+      { y: 0.172, cz: -0.012, rx: 0.104, rz: 0.11, backScale: 1.06, wrinkleAmp: 0.014, wrinkleFreq: 10 },
+      { y: 0.215, cz: -0.006, rx: 0.102, rz: 0.11, backScale: 1.02 },
+    ],
+    {
+      radialSegments: 22,
+      thetaStart: Math.PI * 0.94,
+      thetaLength: Math.PI * 1.12,
+      capBottom: false,
+      capTop: false,
+    },
   );
-  backHair.scale.set(0.9, 1.04, 0.98);
-  backHair.rotation.y = Math.PI;
-  backHair.position.set(0, 0.152, 0.004);
-  headGroup.add(backHair);
+  const hairMatDouble = hairMat.clone();
+  hairMatDouble.side = THREE.DoubleSide;
+  const hairSkirt = new THREE.Mesh(hairGeo, hairMatDouble);
+  headGroup.add(hairSkirt);
 
-  // Sculpted 3D nose bridge & ears
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.017, 0.042, 6), skinMat);
-  nose.rotation.x = Math.PI * 0.42;
-  nose.position.set(0, 0.145, 0.124);
+  // Sculpted natural human nose bridge & rounded tip
+  const nose = new THREE.Mesh(createSculptedNoseGeometry(), skinMat);
+  nose.position.set(0, 0.155, 0.112);
   headGroup.add(nose);
 
-  [-0.106, 0.106].forEach((ex) => {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.023, 8, 8), skinMat);
-    ear.scale.set(0.45, 1.15, 0.72);
-    ear.position.set(ex, 0.152, 0.0);
+  // Sculpted natural human ears (curved helix shells, positive scale for clean normals)
+  const earGeo = createSculptedEarGeometry();
+  [-1, 1].forEach((side) => {
+    const ear = new THREE.Mesh(earGeo, skinMat);
+    ear.position.set(side * 0.102, 0.156, 0.002);
+    ear.rotation.y = side === 1 ? -0.18 : Math.PI + 0.18;
     headGroup.add(ear);
   });
 
-  // Snug Contoured Baseball / Angler Cap with Curved Peak + stitched emblem patch
-  const capCrown = new THREE.Mesh(
-    new THREE.SphereGeometry(0.127, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
-    capMat,
-  );
-  capCrown.scale.set(0.92, 0.92, 1.02);
-  capCrown.position.set(0, 0.18, 0.005);
-  capCrown.rotation.x = -0.1;
+  // Structured 6-Panel Angler Cap (contoured crown + top button + arched visor + rear leather strap/clasp!)
+  const capCrownGeo = new THREE.SphereGeometry(0.129, 26, 18, 0, Math.PI * 2, 0, Math.PI * 0.56);
+  capCrownGeo.scale(0.91, 0.9, 1.03);
+  const capCrown = new THREE.Mesh(capCrownGeo, capMat);
+  capCrown.position.set(0, 0.188, 0.004);
+  capCrown.rotation.x = -0.09;
   headGroup.add(capCrown);
 
-  const capPatch = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.028, 0.008), vestMat);
-  capPatch.position.set(0, 0.228, 0.114);
-  capPatch.rotation.x = -0.35;
+  // Subtle stitched 6-panel crown seams + brass-rimmed top button
+  const capButton = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.008, 12), leatherMat);
+  capButton.position.set(0, 0.304, -0.008);
+  headGroup.add(capButton);
+
+  // Rear adjustable leather strap & brass clasp visible from behind!
+  const capStrapCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.048, 0.194, -0.112),
+    new THREE.Vector3(0, 0.192, -0.126),
+    new THREE.Vector3(0.048, 0.194, -0.112),
+  ]);
+  const capBackStrap = new THREE.Mesh(
+    createStrapGeometry(capStrapCurve, 0.016, 0.007, 10, new THREE.Vector3(0, 0, -1)),
+    leatherMat,
+  );
+  const capClasp = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.018, 0.012), brassMat);
+  capClasp.position.set(0, 0.192, -0.128);
+  headGroup.add(capBackStrap, capClasp);
+
+  // Curved arched baseball/angler visor brim
+  const visor = new THREE.Mesh(createCurvedCapVisor(), capMat);
+  visor.position.set(0, 0.214, -0.006);
+  visor.rotation.x = -0.02;
+  headGroup.add(visor);
+
+  // Leather stitched front emblem patch
+  const capPatch = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.028, 0.006), leatherMat);
+  capPatch.position.set(0, 0.244, 0.112);
+  capPatch.rotation.x = -0.34;
   headGroup.add(capPatch);
 
-  const brimGeo = new THREE.CylinderGeometry(0.114, 0.124, 0.012, 14, 1, false, -Math.PI * 0.44, Math.PI * 0.88);
-  brimGeo.scale(1.0, 1.0, 1.4);
-  const brim = new THREE.Mesh(brimGeo, capMat);
-  brim.position.set(0, 0.194, 0.068);
-  brim.rotation.x = 0.16;
-  headGroup.add(brim);
+  // 4. Seamless Shoulders, Sculpted Sleeves, Field Watch & Articulated 5-Finger Hands
+  const upperArmGeo = createSculptedLoft(
+    [
+      { y: -0.285, rx: 0.056, rz: 0.058, wrinkleAmp: 0.03, wrinkleFreq: 5, wrinklePhase: 0.6 },
+      { y: -0.205, rx: 0.064, rz: 0.066, wrinkleAmp: 0.022, wrinkleFreq: 4, wrinklePhase: 1.4 },
+      { y: -0.105, rx: 0.074, rz: 0.076, backScale: 1.05 }, // tricep/bicep volume
+      { y: -0.018, rx: 0.082, rz: 0.084, backScale: 1.06 }, // flush shoulder cap!
+      { y: 0.042, rx: 0.066, rz: 0.068 },
+    ],
+    { radialSegments: 20 },
+  );
 
-  // 4. Articulated Human Arms + Elbow Pivots + Sculpted Hands
+  const forearmGeo = createSculptedLoft(
+    [
+      { y: -0.258, rx: 0.042, rz: 0.044, wrinkleAmp: 0.036, wrinkleFreq: 6, wrinklePhase: 0.9 },
+      { y: -0.185, rx: 0.048, rz: 0.05, wrinkleAmp: 0.026, wrinkleFreq: 5, wrinklePhase: 0.2 },
+      { y: -0.085, rx: 0.056, rz: 0.058, frontScale: 1.06 }, // brachioradialis fullness
+      { y: 0.01, rx: 0.056, rz: 0.058 },
+    ],
+    { radialSegments: 20 },
+  );
+
   const buildArm = (
     side: -1 | 1,
   ): { root: THREE.Group; elbowPivot: THREE.Group } => {
     const armRoot = new THREE.Group();
-    armRoot.position.set(side * 0.26, 0.55, 0.01);
+    // Seated snugly inside the sculpted parka shoulder yoke (zero gap!)
+    armRoot.position.set(side * 0.228, 0.548, 0.004);
 
-    const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.048, 0.29, 10), jacketMat);
-    upperArm.position.set(0, -0.14, 0.0);
+    // Smooth blended deltoid cap wrapping torso-to-sleeve seam
+    const deltoidCap = new THREE.Mesh(new THREE.SphereGeometry(0.082, 16, 12), jacketMat);
+    deltoidCap.scale.set(0.95, 1.02, 1.02);
+    deltoidCap.position.set(side * -0.006, 0.005, 0);
+    armRoot.add(deltoidCap);
+
+    const upperArm = new THREE.Mesh(upperArmGeo, jacketMat);
     armRoot.add(upperArm);
 
     const elbowPivot = new THREE.Group();
     elbowPivot.position.set(0, -0.28, 0.0);
     armRoot.add(elbowPivot);
 
-    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), jacketMat);
-    elbowPivot.add(elbow);
+    const elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.056, 14, 12), jacketMat);
+    elbowJoint.scale.set(0.98, 0.95, 1.04);
+    elbowPivot.add(elbowJoint);
 
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.036, 0.27, 10), jacketMat);
-    forearm.position.set(side * -0.015, -0.135, 0.01);
-    forearm.rotation.z = side * -0.08;
+    const forearm = new THREE.Mesh(forearmGeo, jacketMat);
+    forearm.position.set(side * -0.008, 0, 0.005);
+    forearm.rotation.z = side * -0.036;
     elbowPivot.add(forearm);
 
-    // Sculpted human hand (palm + fingers curled gently)
-    const hand = new THREE.Group();
-    hand.position.set(side * -0.025, -0.285, 0.018);
-    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), skinMat);
-    palm.scale.set(0.85, 1.05, 0.92);
-    const fingers = new THREE.Mesh(new THREE.CapsuleGeometry(0.022, 0.045, 4, 8), skinMat);
-    fingers.rotation.z = Math.PI / 2;
-    fingers.position.set(0, -0.026, 0.018);
-    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.014, 0.03, 4, 6), skinMat);
-    thumb.position.set(side * -0.028, 0.01, 0.016);
-    thumb.rotation.z = side * 0.5;
-    hand.add(palm, fingers, thumb);
+    // Ribbed inner cuff + outdoor Velcro adjuster tab
+    const sleeveCuff = new THREE.Mesh(new THREE.TorusGeometry(0.041, 0.009, 8, 16), capMat);
+    sleeveCuff.rotation.x = Math.PI / 2;
+    sleeveCuff.position.set(side * -0.017, -0.256, 0.012);
+    const velcroTab = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.016, 0.038), leatherMat);
+    velcroTab.position.set(side * 0.025, -0.254, 0.014);
+    elbowPivot.add(sleeveCuff, velcroTab);
+
+    // Rugged field wristwatch with glowing dial face on left wrist
+    if (side === -1) {
+      const watchStrap = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.0055, 6, 14), leatherMat);
+      watchStrap.rotation.x = Math.PI / 2;
+      watchStrap.position.set(0.018, -0.274, 0.013);
+      const watchCase = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.009, 14), steelMat);
+      watchCase.rotation.z = Math.PI / 2;
+      watchCase.position.set(-0.019, -0.274, 0.013);
+      const watchDial = new THREE.Mesh(new THREE.CircleGeometry(0.014, 14), watchDialMat);
+      watchDial.rotation.y = -Math.PI / 2;
+      watchDial.position.set(-0.0242, -0.274, 0.013);
+      elbowPivot.add(watchStrap, watchCase, watchDial);
+    }
+
+    // Real anatomically sculpted 5-finger adult hand!
+    const hand = createSculptedHand(side, skinMat);
+    hand.position.set(side * -0.018, -0.276, 0.014);
     elbowPivot.add(hand);
 
     return { root: armRoot, elbowPivot };
@@ -521,9 +964,9 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   const leftElbow = leftArmBuild.elbowPivot;
   torsoGroup.add(rightArm, leftArm);
 
-  // 5. Flexible Multi-Segment 3D Fishing Rod + 1st-Person Sculpted Hands
+  // 5. Flexible Multi-Segment 3D Fishing Rod aligned cleanly to right-hand grip
   const rodAnchor = new THREE.Group();
-  rodAnchor.position.set(0.24, 1.22, 0.36);
+  rodAnchor.position.set(0.24, 1.11, 0.31);
   root.add(rodAnchor);
 
   const corkMat = new THREE.MeshStandardMaterial({
@@ -542,19 +985,16 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   const metalMat = new THREE.MeshStandardMaterial({ color: 0xd0d7dd, roughness: 0.2, metalness: 0.9 });
   const tipMat = new THREE.MeshStandardMaterial({ color: 0xf05c28, roughness: 0.32, metalness: 0.1 });
 
-  // 1st-person sleeve & hand gripping the cork handle (only visible in 1st-person mode!)
+  // 1st-person sleeve & real sculpted 5-finger hand gripping the cork handle
   const fpHandsGroup = new THREE.Group();
-  const fpRightSleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.056, 0.36, 10), jacketMat);
+  const fpRightSleeve = new THREE.Mesh(forearmGeo, jacketMat);
   fpRightSleeve.rotation.x = Math.PI * 0.46;
   fpRightSleeve.rotation.z = -0.18;
-  fpRightSleeve.position.set(0.06, -0.06, -0.16);
-  const fpRightHand = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), skinMat);
-  fpRightHand.scale.set(0.9, 0.85, 1.25);
-  fpRightHand.position.set(0.005, -0.005, 0.04);
-  const fpRightThumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.015, 0.036, 4, 6), skinMat);
-  fpRightThumb.rotation.x = Math.PI * 0.48;
-  fpRightThumb.position.set(-0.024, 0.028, 0.065);
-  fpHandsGroup.add(fpRightSleeve, fpRightHand, fpRightThumb);
+  fpRightSleeve.position.set(0.056, -0.055, -0.06);
+  const fpRightHand = createSculptedHand(1, skinMat);
+  fpRightHand.rotation.set(-Math.PI * 0.42, 0.18, -0.32);
+  fpRightHand.position.set(0.015, 0.004, 0.035);
+  fpHandsGroup.add(fpRightSleeve, fpRightHand);
   rodAnchor.add(fpHandsGroup);
 
   // Authentic split-grip cork handle + EVA butt cap + anodized gunmetal reel seat
@@ -678,7 +1118,37 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     }),
   );
   bobberAntenna.position.y = 0.21;
-  bobberMesh.add(bobberBody, bobberBellyBand, bobberAntenna);
+
+  // Chemical night firefly stick («светлячок») mounted on top of the bobber antenna
+  const fireflyMat = new THREE.MeshStandardMaterial({
+    color: 0x9eff5a,
+    emissive: 0x7cff38,
+    emissiveIntensity: 0.0,
+    roughness: 0.18,
+  });
+  const fireflyTip = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.015, 0.048, 4, 8),
+    fireflyMat,
+  );
+  fireflyTip.position.y = 0.34;
+  const fireflyHaloMat = new THREE.MeshBasicMaterial({
+    color: 0x8dff4f,
+    transparent: true,
+    opacity: 0.0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const fireflyHalo = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), fireflyHaloMat);
+  fireflyHalo.position.y = 0.34;
+  const fireflyLight = new THREE.PointLight(0x88ff45, 0.0, 5.2, 2.0);
+  fireflyLight.position.y = 0.36;
+  bobberMesh.userData.firefly = {
+    mat: fireflyMat,
+    haloMat: fireflyHaloMat,
+    halo: fireflyHalo,
+    light: fireflyLight,
+  };
+  bobberMesh.add(bobberBody, bobberBellyBand, bobberAntenna, fireflyTip, fireflyHalo, fireflyLight);
 
   // Detailed spinning lure mesh (wobbler minnow + polycarbonate lip + spinning blade)
   const lureMesh = new THREE.Group();
@@ -910,39 +1380,57 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     let targetTorsoRoll = gait.torsoLeanRollZ;
     let targetRightArmX = gait.rightShoulderX;
     let targetLeftArmX = gait.leftShoulderX;
+    let targetRightArmZ = gait.rightShoulderZ;
+    let targetLeftArmZ = gait.leftShoulderZ;
     let targetRightElbowX = gait.rightElbowX;
     let targetLeftElbowX = gait.leftElbowX;
+    let targetRightElbowZ = gait.rightElbowZ;
+    let targetLeftElbowZ = gait.leftElbowZ;
 
     if (phase === 'charging') {
       targetTorsoPitch = -0.14 - castPower * 0.22;
-      targetTorsoYaw = -0.18 - castPower * 0.26;
+      targetTorsoYaw = -0.22 - castPower * 0.3;
       targetTorsoRoll = -0.06 * castPower;
-      targetRightArmX = -0.78 - castPower * 0.65;
-      targetRightElbowX = -0.82;
-      targetLeftArmX = -0.32;
-      targetLeftElbowX = -0.65;
+      targetRightArmX = -0.78 - castPower * 0.72;
+      targetRightArmZ = 0.22;
+      targetRightElbowX = -0.72;
+      targetLeftArmX = -0.28;
+      targetLeftArmZ = -0.16;
+      targetLeftElbowX = -0.58;
     } else if (phase === 'casting') {
-      targetTorsoPitch = 0.22;
-      targetTorsoYaw = 0.2;
-      targetRightArmX = 0.36;
-      targetRightElbowX = -0.32;
-      targetLeftArmX = -0.14;
-      targetLeftElbowX = -0.45;
+      targetTorsoPitch = 0.18;
+      targetTorsoYaw = 0.24;
+      targetRightArmX = 0.34;
+      targetRightArmZ = 0.12;
+      targetRightElbowX = -0.28;
+      targetLeftArmX = -0.12;
+      targetLeftArmZ = -0.18;
+      targetLeftElbowX = -0.44;
     } else if (phase === 'fighting') {
-      targetTorsoPitch = -0.16 - fightTension * 0.22;
-      targetTorsoYaw = Math.sin(elapsed * 2.4) * 0.06 * fightTension;
-      targetRightArmX = -0.48 - fightTension * 0.22;
-      targetRightElbowX = -1.05;
-      targetLeftArmX = reeling ? -0.32 + Math.sin(elapsed * 14) * 0.14 : -0.26;
-      targetLeftElbowX = reeling ? -0.95 + Math.cos(elapsed * 14) * 0.18 : -0.88;
+      targetTorsoPitch = -0.18 - fightTension * 0.22;
+      targetTorsoYaw = Math.sin(elapsed * 2.4) * 0.07 * fightTension;
+      targetRightArmX = -0.42 - fightTension * 0.24;
+      targetRightArmZ = 0.14;
+      targetRightElbowX = -0.92;
+      targetRightElbowZ = -0.18;
+      targetLeftArmX = reeling ? -0.28 + Math.sin(elapsed * 14) * 0.14 : -0.24;
+      targetLeftArmZ = -0.12;
+      targetLeftElbowX = reeling ? -0.88 + Math.cos(elapsed * 14) * 0.18 : -0.82;
+      targetLeftElbowZ = 0.18;
     } else if (phase === 'waiting' && reeling) {
-      targetRightArmX = -0.24;
-      targetRightElbowX = -1.02;
-      targetLeftArmX = -0.26 + Math.sin(elapsed * 11) * 0.1;
-      targetLeftElbowX = -0.94 + Math.cos(elapsed * 11) * 0.16;
+      targetRightArmX = -0.18;
+      targetRightArmZ = 0.11;
+      targetRightElbowX = -0.82;
+      targetRightElbowZ = -0.16;
+      targetLeftArmX = -0.22 + Math.sin(elapsed * 11) * 0.1;
+      targetLeftArmZ = -0.1;
+      targetLeftElbowX = -0.84 + Math.cos(elapsed * 11) * 0.16;
+      targetLeftElbowZ = 0.16;
     } else if (phase === 'waiting' && rodEquipped) {
-      targetRightElbowX = -0.96;
-      targetLeftElbowX = -0.62;
+      targetRightElbowX = -0.8;
+      targetRightElbowZ = -0.16;
+      targetLeftElbowX = -0.34;
+      targetLeftElbowZ = 0.1;
     }
 
     // Animated 3D Landing Net scoop extension
@@ -953,6 +1441,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
       landingNetGroup.rotation.y = 0.28 - scoopArc * 0.32;
       landingNetGroup.position.set(-0.36 + scoopArc * 0.14, 1.06 - scoopArc * 0.28, 0.25 + scoopArc * 0.55);
       targetLeftArmX = -0.58 - scoopArc * 0.35;
+      targetLeftArmZ = -0.15;
       targetLeftElbowX = -0.42 - scoopArc * 0.25;
       targetTorsoPitch = 0.14 + scoopArc * 0.16;
     } else {
@@ -962,7 +1451,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     torsoGroup.position.x = THREE.MathUtils.damp(torsoGroup.position.x, gait.pelvisSwayX, 8.5, dt);
     torsoGroup.position.y = THREE.MathUtils.damp(
       torsoGroup.position.y,
-      0.88 + gait.pelvisBobY - (phase === 'fighting' ? 0.04 : 0),
+      0.884 + gait.pelvisBobY + gait.clavicleBreathY - (phase === 'fighting' ? 0.04 : 0),
       11,
       dt,
     );
@@ -970,19 +1459,36 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     torsoGroup.rotation.y = THREE.MathUtils.damp(torsoGroup.rotation.y, targetTorsoYaw, 8.2, dt);
     torsoGroup.rotation.z = THREE.MathUtils.damp(torsoGroup.rotation.z, targetTorsoRoll, 8, dt);
 
+    // Subtle secondary backpack inertia & ribcage breathing expansion
+    const breathExpand = 1 + Math.sin(elapsed * 1.65) * 0.011;
+    torsoMesh.scale.set(breathExpand, 1, 1 + Math.sin(elapsed * 1.65) * 0.016);
+    packGroup.position.y = THREE.MathUtils.damp(
+      packGroup.position.y,
+      -gait.pelvisBobY * 0.35 + (phase === 'fighting' ? -0.008 : 0),
+      8,
+      dt,
+    );
+    packGroup.rotation.z = THREE.MathUtils.damp(packGroup.rotation.z, -gait.pelvisRollZ * 0.42, 7.5, dt);
+
     rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, targetRightArmX, 9.5, dt);
     leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, targetLeftArmX, 9.5, dt);
+    rightArm.rotation.z = THREE.MathUtils.damp(rightArm.rotation.z, targetRightArmZ, 9.5, dt);
+    leftArm.rotation.z = THREE.MathUtils.damp(leftArm.rotation.z, targetLeftArmZ, 9.5, dt);
     rightElbow.rotation.x = THREE.MathUtils.damp(rightElbow.rotation.x, targetRightElbowX, 10.5, dt);
     leftElbow.rotation.x = THREE.MathUtils.damp(leftElbow.rotation.x, targetLeftElbowX, 10.5, dt);
+    rightElbow.rotation.z = THREE.MathUtils.damp(rightElbow.rotation.z, targetRightElbowZ, 10.5, dt);
+    leftElbow.rotation.z = THREE.MathUtils.damp(leftElbow.rotation.z, targetLeftElbowZ, 10.5, dt);
 
-    // Organic head anticipation: counter-stabilizes against torso yaw & looks into turns
+    // Organic head anticipation: counter-stabilizes against torso yaw & gently scans horizon
     const targetHeadYaw =
-      THREE.MathUtils.clamp(-turnRate * 0.18, -0.34, 0.34) -
-      targetTorsoYaw * 0.45 +
-      Math.sin(elapsed * 0.58) * 0.08;
-    const targetHeadPitch = phase === 'idle' ? 0.04 - gait.pelvisBobY * 0.8 + Math.sin(elapsed * 1.1) * 0.025 : 0.14;
+      THREE.MathUtils.clamp(-turnRate * 0.22, -0.38, 0.38) -
+      targetTorsoYaw * 0.55 +
+      gait.headIdleYawY;
+    const targetHeadPitch =
+      phase === 'idle' ? gait.headIdlePitchX - gait.pelvisBobY * 0.7 : 0.1;
     headGroup.rotation.y = THREE.MathUtils.damp(headGroup.rotation.y, targetHeadYaw, 7, dt);
     headGroup.rotation.x = THREE.MathUtils.damp(headGroup.rotation.x, targetHeadPitch, 7, dt);
+    headGroup.rotation.z = THREE.MathUtils.damp(headGroup.rotation.z, -targetTorsoRoll * 0.45, 7, dt);
   };
 
   setRigVisual('float');

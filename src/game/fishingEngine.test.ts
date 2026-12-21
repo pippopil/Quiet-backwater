@@ -33,9 +33,9 @@ import {
 import { createInitialSaveState } from './storage';
 import type { EquippedSetup, WeatherState } from './types';
 
-test('catalog has 10 unique water bodies, 20 regular fish, 10 exclusive rare fish, and 16 artifacts', () => {
+test('catalog has 10 unique water bodies, 20 regular fish, 10 primary + 5 rare river fish, and 16 artifacts', () => {
   assert.equal(WATER_BODIES.length, 10);
-  assert.equal(FISH_CATALOG.length, 30);
+  assert.equal(FISH_CATALOG.length, 35);
   assert.equal(ARTIFACT_CATALOG.length, 16);
   const rareIds = new Set<string>();
   for (const sp of FISH_CATALOG) {
@@ -57,6 +57,71 @@ test('catalog has 10 unique water bodies, 20 regular fish, 10 exclusive rare fis
     }
   }
   assert.equal(rareIds.size, 10, 'Every water body must have its own distinct rare fish');
+});
+
+test('5 new rare river inhabitants live in flowing rivers and exhibit unique fight behaviors', () => {
+  const newIds = [
+    'rare_river_lamprey',
+    'rare_volga_vyrezub',
+    'rare_lenok_ruby',
+    'rare_siberian_muksun',
+    'rare_caspian_shemaya',
+  ];
+  const seenBehaviors = new Set<string>();
+  const setup: EquippedSetup = {
+    rodId: 'rod_feeder_river',
+    reelId: 'reel_river3000',
+    lineId: 'line_braid_28',
+    baitId: 'worm',
+    keepnetId: 'keepnet_starter',
+    landingNetId: 'lnet_starter',
+  };
+
+  for (const id of newIds) {
+    const sp = FISH_BY_ID[id];
+    assert.ok(sp, `Missing species ${id}`);
+    assert.equal(sp.isRareSpecial, true);
+    assert.ok(sp.uniqueBehavior, `${id} must define uniqueBehavior`);
+    assert.ok(sp.behaviorDescription && sp.behaviorDescription.length > 10);
+    seenBehaviors.add(sp.uniqueBehavior);
+
+    const water = WATER_BY_ID[sp.exclusiveWaterId ?? ''];
+    assert.ok(water, `${id} missing valid exclusiveWaterId`);
+    assert.ok(water.currentStrength >= 0.3, `${water.id} should be a flowing river`);
+    assert.ok(water.speciesIds.includes(id), `${water.id} should contain ${id}`);
+
+    const fight = stepFightPhysics(
+      {
+        speciesId: id,
+        speciesName: sp.name,
+        dragSetting: 55,
+        weightKg: sp.avgWeightKg,
+        lengthCm: 48,
+        trophyRank: 'common',
+        distanceM: 12,
+        initialDistanceM: 12,
+        lineTension: 40,
+        fishStamina: sp.staminaBase,
+        maxStamina: sp.staminaBase,
+        fishRunning: true,
+        fishRunTimer: 0,
+        fishDirection: 0.4,
+        overTensionTimer: 0,
+        slackTimer: 0,
+        status: 'active',
+        isJumping: false,
+      },
+      setup,
+      true,
+      false,
+      0.04,
+      () => 0.1,
+      water.currentStrength,
+    );
+    assert.ok(fight.behaviorHint && fight.behaviorHint.length > 5, `${id} should emit a unique behaviorHint`);
+  }
+
+  assert.equal(seenBehaviors.size, 5);
 });
 
 test('weather, water temperature, current, and wariness affect fishing bite scores realistically', () => {

@@ -55,7 +55,7 @@ export const WATER_BODIES: WaterBody[] = [
     maxDepthM: 5.0,
     currentStrength: 0.65,
     shapeType: 'river_bend',
-    speciesIds: ['roach', 'dace', 'chub', 'perch', 'pike', 'rare_sterlet'],
+    speciesIds: ['roach', 'dace', 'chub', 'perch', 'pike', 'rare_sterlet', 'rare_river_lamprey'],
     rareSpeciesId: 'rare_sterlet',
     featureRigBonus: 'spinning',
     featurePredatorBoost: 0.2,
@@ -165,7 +165,7 @@ export const WATER_BODIES: WaterBody[] = [
     maxDepthM: 15.0,
     currentStrength: 0.45,
     shapeType: 'river_wide',
-    speciesIds: ['carp', 'catfish', 'asp', 'zander', 'bream', 'pike', 'rare_albino_catfish'],
+    speciesIds: ['carp', 'catfish', 'asp', 'zander', 'bream', 'pike', 'rare_albino_catfish', 'rare_volga_vyrezub'],
     rareSpeciesId: 'rare_albino_catfish',
     featureTrophyBoost: 0.22,
     palette: {
@@ -238,7 +238,7 @@ export const WATER_BODIES: WaterBody[] = [
     maxDepthM: 14.0,
     currentStrength: 0.3,
     shapeType: 'rocky_cove',
-    speciesIds: ['trout', 'grayling', 'perch', 'burbot', 'pike', 'rare_onega_salmon'],
+    speciesIds: ['trout', 'grayling', 'perch', 'burbot', 'pike', 'rare_onega_salmon', 'rare_lenok_ruby'],
     rareSpeciesId: 'rare_onega_salmon',
     featureRigBonus: 'spinning',
     iceFishing: {
@@ -277,7 +277,7 @@ export const WATER_BODIES: WaterBody[] = [
     maxDepthM: 16.0,
     currentStrength: 0.85,
     shapeType: 'taiga_rapids',
-    speciesIds: ['taimen', 'sturgeon', 'grayling', 'ide', 'burbot', 'rare_nelma'],
+    speciesIds: ['taimen', 'sturgeon', 'grayling', 'ide', 'burbot', 'rare_nelma', 'rare_siberian_muksun'],
     rareSpeciesId: 'rare_nelma',
     featurePredatorBoost: 0.3,
     iceFishing: {
@@ -316,7 +316,7 @@ export const WATER_BODIES: WaterBody[] = [
     maxDepthM: 17.0,
     currentStrength: 0.4,
     shapeType: 'delta_mouth',
-    speciesIds: ['catfish', 'sturgeon', 'carp', 'asp', 'zander', 'pike', 'rare_beluga'],
+    speciesIds: ['catfish', 'sturgeon', 'carp', 'asp', 'zander', 'pike', 'rare_beluga', 'rare_caspian_shemaya'],
     rareSpeciesId: 'rare_beluga',
     featureTrophyBoost: 0.35,
     palette: {

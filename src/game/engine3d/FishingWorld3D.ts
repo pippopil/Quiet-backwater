@@ -524,11 +524,32 @@ export class FishingWorld3D {
   // Dynamic Lighting & Atmospheric Sky
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
+  private headlampMode: 'off' | 'flood' | 'beam' = 'off';
+  private headlampPower = 0.85;
+  private headlampLight!: THREE.SpotLight;
+  private headlampTarget!: THREE.Object3D;
+  private headlampBeamMesh!: THREE.Mesh;
+  private headlampBeamMat!: THREE.MeshBasicMaterial;
   private skyMat: THREE.ShaderMaterial;
   private skyMesh: THREE.Mesh;
   private windTimeUniform = { value: 0 };
   private windStrengthUniform = { value: 1.0 };
   private lastFootstepCycle = -1;
+
+  // Secondary bottom/feeder rod with clip-on brass bell (dual-rod fishing)
+  private secondaryFeederGroup!: THREE.Group;
+  private secondaryRodPivot!: THREE.Group;
+  private secondaryBellPivot!: THREE.Group;
+  private secondaryBellLedMat!: THREE.MeshStandardMaterial;
+  private secondaryLine!: THREE.Line;
+  private secondaryLinePositions!: Float32Array;
+  private secondaryTipWorld = new THREE.Vector3();
+  private secondaryRodState: {
+    deployed: boolean;
+    phase: 'idle' | 'waiting' | 'biting';
+    castX: number;
+    castZ: number;
+  } = { deployed: false, phase: 'idle', castX: 5, castZ: -18 };
 
   // World Groups
   private homeGroup: THREE.Group;
@@ -721,7 +742,7 @@ export class FishingWorld3D {
       typeof navigator !== 'undefined' &&
       (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
         (typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches ?? false)));
-    this.graphicsQuality = this.isMobile ? 'eco' : 'high';
+    this.graphicsQuality = this.isMobile ? 'balanced' : 'high';
     const initialProfile = getGraphicsQualityProfile(this.graphicsQuality, this.isSoftwareGl);
     this.usePostProcessing = initialProfile.usePostProcessing;
     this.minFrameMs = this.isSoftwareGl ? 0 : initialProfile.minFrameMs;
@@ -732,10 +753,10 @@ export class FishingWorld3D {
 
     // Renderer with AgX Tone Mapping, disabled unused alpha/stencil buffers & optimized soft shadows
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && this.graphicsQuality !== 'eco',
+      antialias: !this.isSoftwareGl,
       alpha: false,
       stencil: false,
-      powerPreference: this.graphicsQuality === 'eco' ? 'low-power' : 'high-performance',
+      powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.AgXToneMapping;
@@ -894,6 +915,95 @@ export class FishingWorld3D {
     this.fishingGroup.add(this.lakePropsGroup);
     this.crayfishTrapsGroup = new THREE.Group();
     this.fishingGroup.add(this.crayfishTrapsGroup);
+
+    // Adjustable Night Headlamp (real SpotLight + subtle volumetric cone)
+    this.headlampLight = new THREE.SpotLight(0xffe6b3, 0, 38, Math.PI / 4.2, 0.72, 1.4);
+    this.headlampLight.castShadow = false;
+    this.headlampTarget = new THREE.Object3D();
+    this.scene.add(this.headlampLight, this.headlampTarget);
+    this.headlampLight.target = this.headlampTarget;
+    const beamConeGeo = new THREE.ConeGeometry(4.2, 16, 18, 1, true);
+    beamConeGeo.translate(0, -8, 0);
+    beamConeGeo.rotateX(Math.PI / 2);
+    this.headlampBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xfff0c8,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.headlampBeamMesh = new THREE.Mesh(beamConeGeo, this.headlampBeamMat);
+    this.headlampBeamMesh.visible = false;
+    this.scene.add(this.headlampBeamMesh);
+
+    // Secondary Feeder Rod on Forked Stand with Clip-On Brass Bell (Dual-Rod Fishing)
+    this.secondaryFeederGroup = new THREE.Group();
+    this.secondaryFeederGroup.position.set(2.35, 0.92, -0.55);
+    this.secondaryFeederGroup.visible = false;
+
+    const standMat = new THREE.MeshStandardMaterial({ color: 0x4b3b2c, roughness: 0.82 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xd9a841, roughness: 0.25, metalness: 0.88 });
+    const graphiteMat = new THREE.MeshStandardMaterial({ color: 0x22292d, roughness: 0.36, metalness: 0.45 });
+
+    const frontStand = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.032, 0.98, 6), standMat);
+    frontStand.position.set(0, 0.42, -0.78);
+    const forkL = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.18, 5), standMat);
+    forkL.position.set(-0.055, 0.94, -0.78);
+    forkL.rotation.z = 0.45;
+    const forkR = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.18, 5), standMat);
+    forkR.position.set(0.055, 0.94, -0.78);
+    forkR.rotation.z = -0.45;
+    const rearButtRest = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.035, 0.56, 6), standMat);
+    rearButtRest.position.set(0, 0.22, 0.48);
+
+    this.secondaryRodPivot = new THREE.Group();
+    this.secondaryRodPivot.position.set(0, 0.52, 0.48);
+    this.secondaryRodPivot.rotation.x = 0.34;
+    const rodButt = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.58, 8), new THREE.MeshStandardMaterial({ color: 0x8e6b43, roughness: 0.85 }));
+    rodButt.rotation.x = Math.PI / 2;
+    rodButt.position.z = -0.18;
+    const rodShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.022, 3.15, 8), graphiteMat);
+    rodShaft.rotation.x = Math.PI / 2;
+    rodShaft.position.z = -1.95;
+    const rodReel = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.08, 12), brassMat);
+    rodReel.rotation.z = Math.PI / 2;
+    rodReel.position.set(0, -0.075, -0.58);
+
+    this.secondaryBellPivot = new THREE.Group();
+    this.secondaryBellPivot.position.set(0, 0.0, -3.4);
+    const bellCupL = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), brassMat);
+    bellCupL.position.set(-0.045, -0.075, 0);
+    const bellCupR = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), brassMat);
+    bellCupR.position.set(0.045, -0.075, 0);
+    const bellSpring = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.08, 6), brassMat);
+    bellSpring.position.set(0, -0.035, 0);
+    this.secondaryBellLedMat = new THREE.MeshStandardMaterial({
+      color: 0x7eff4b,
+      emissive: 0x52ff1f,
+      emissiveIntensity: 0.2,
+      roughness: 0.2,
+    });
+    const bellLed = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), this.secondaryBellLedMat);
+    bellLed.position.set(0, 0.032, 0);
+    this.secondaryBellPivot.add(bellSpring, bellCupL, bellCupR, bellLed);
+
+    this.secondaryRodPivot.add(rodButt, rodShaft, rodReel, this.secondaryBellPivot);
+    this.secondaryFeederGroup.add(frontStand, forkL, forkR, rearButtRest, this.secondaryRodPivot);
+    this.fishingGroup.add(this.secondaryFeederGroup);
+
+    this.secondaryLinePositions = new Float32Array(8 * 3);
+    const secLineGeo = new THREE.BufferGeometry();
+    const secLineAttr = new THREE.BufferAttribute(this.secondaryLinePositions, 3);
+    secLineAttr.setUsage(THREE.DynamicDrawUsage);
+    secLineGeo.setAttribute('position', secLineAttr);
+    this.secondaryLine = new THREE.Line(
+      secLineGeo,
+      new THREE.LineBasicMaterial({ color: 0xe6f2dc, transparent: true, opacity: 0.65 }),
+    );
+    this.secondaryLine.frustumCulled = false;
+    this.secondaryLine.visible = false;
+    this.fishingGroup.add(this.secondaryLine);
 
     // Realistic GLSL Gerstner-Wave + Normal-Mapped Fresnel Water covering the entire 360° lake
     const waterSegs = this.isSoftwareGl ? 64 : 104;
@@ -2739,6 +2849,41 @@ export class FishingWorld3D {
     this.container.dataset.tipUpCount = String(tipUps.length);
   }
 
+  public setHeadlampState(mode: 'off' | 'flood' | 'beam', power = 0.85): void {
+    this.headlampMode = mode;
+    this.headlampPower = Math.max(0.3, Math.min(1.5, power));
+    if (mode === 'off') {
+      this.headlampLight.intensity = 0;
+      this.headlampBeamMesh.visible = false;
+    } else if (mode === 'flood') {
+      this.headlampLight.color.setHex(0xffe6b3);
+      this.headlampLight.angle = Math.PI / 4.0;
+      this.headlampLight.penumbra = 0.72;
+      this.headlampLight.distance = 34;
+      this.headlampBeamMat.color.setHex(0xffeac2);
+      this.headlampBeamMesh.scale.set(1.28, 0.85, 0.78);
+    } else {
+      this.headlampLight.color.setHex(0xebf4ff);
+      this.headlampLight.angle = Math.PI / 9.2;
+      this.headlampLight.penumbra = 0.42;
+      this.headlampLight.distance = 62;
+      this.headlampBeamMat.color.setHex(0xd9ecff);
+      this.headlampBeamMesh.scale.set(0.48, 0.48, 1.38);
+    }
+  }
+
+  public syncSecondaryFeederRod(state: {
+    deployed: boolean;
+    phase: 'idle' | 'waiting' | 'biting';
+    castX: number;
+    castZ: number;
+  }): void {
+    this.secondaryRodState = { ...state };
+    const show = state.deployed && !this.iceModeActive && this.sceneMode === 'fishing';
+    this.secondaryFeederGroup.visible = show;
+    this.secondaryLine.visible = show;
+  }
+
   public syncCrayfishTraps(
     traps: Array<{ id: string; x: number; z: number; status: 'soaking' | 'ready' }>,
   ): void {
@@ -3204,7 +3349,7 @@ export class FishingWorld3D {
 
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
+    tex.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy() || 4);
     this.openWorldSignTextures.push(tex);
     return tex;
   }
@@ -4114,7 +4259,7 @@ export class FishingWorld3D {
     this.lakePropsGroup.add(bushes);
 
     // 2. Lush Swaying Shoreline & Meadow Grass Tufts around all 360° of the lake bank
-    const grassCount = this.graphicsQuality === 'eco' || this.isMobile ? 300 : 540;
+    const grassCount = this.graphicsQuality === 'eco' ? 300 : this.graphicsQuality === 'balanced' ? 540 : 760;
     const grassColorHex =
       this.currentWeather.season === 'winter'
         ? 0xcbd5d9
@@ -4696,6 +4841,10 @@ export class FishingWorld3D {
       this.angler.fishMesh.visible = false;
       this.fishingLine.visible = false;
       this.rippleRing.visible = false;
+      this.secondaryFeederGroup.visible = false;
+      this.secondaryLine.visible = false;
+      this.headlampLight.intensity = 0;
+      this.headlampBeamMesh.visible = false;
       this.waterMat.uniforms.uRippleStrength.value = 0;
       return;
     }
@@ -5126,6 +5275,39 @@ export class FishingWorld3D {
           14,
           dt,
         );
+        // Night firefly stick («светлячок») pulsing glow on bobber antenna
+        const firefly = this.angler.bobberMesh.userData.firefly as
+          | {
+              mat: THREE.MeshStandardMaterial;
+              haloMat: THREE.MeshBasicMaterial;
+              halo: THREE.Mesh;
+              light: THREE.PointLight;
+            }
+          | undefined;
+        if (firefly) {
+          const hr = ((this.timeHours % 24) + 24) % 24;
+          const nightFactor =
+            hr >= 19.8 || hr <= 5.4
+              ? 1.0
+              : hr >= 18.2
+                ? (hr - 18.2) / 1.6
+                : hr <= 6.8
+                  ? (6.8 - hr) / 1.4
+                  : 0.08;
+          const isBiting = sync.phase === 'biting';
+          const flicker = isBiting
+            ? 0.65 + 0.35 * Math.abs(Math.sin(this.elapsed * 16))
+            : 0.72 + 0.18 * Math.sin(this.elapsed * 4.1) + 0.1 * Math.sin(this.elapsed * 9.7);
+          const glow = nightFactor * flicker * (isBiting ? 1.85 : 1.0);
+          firefly.mat.emissive.setHex(isBiting ? 0xffae2b : 0x7cff38);
+          firefly.mat.emissiveIntensity = glow * 2.1;
+          firefly.haloMat.color.setHex(isBiting ? 0xffae2b : 0x8dff4f);
+          firefly.haloMat.opacity = Math.min(0.85, glow * 0.42);
+          const hs = 0.85 + glow * 0.45;
+          firefly.halo.scale.set(hs, hs, hs);
+          firefly.light.color.setHex(isBiting ? 0xffae2b : 0x88ff45);
+          firefly.light.intensity = glow * 1.15;
+        }
       }
 
       if (sync.phase === 'fighting' && sync.fight && !sync.fight.artifactId) {
@@ -5950,7 +6132,74 @@ export class FishingWorld3D {
       }
     }
 
-    this.skyMesh.position.copy(this.camera.position);
+      this.skyMesh.position.copy(this.camera.position);
+
+    // Track adjustable headlamp beam & volumetric cone along player gaze
+    if (
+      this.headlampMode !== 'off' &&
+      this.shellState === 'playing' &&
+      (this.sceneMode === 'fishing' || this.sceneMode === 'home')
+    ) {
+      this.camera.getWorldDirection(_v1);
+      const hr = ((this.timeHours % 24) + 24) % 24;
+      const darkness = hr >= 19.6 || hr <= 5.6 ? 1.0 : hr >= 18.0 ? (hr - 18.0) / 1.6 : hr <= 7.0 ? (7.0 - hr) / 1.4 : 0.28;
+      this.headlampLight.position.copy(this.camera.position).addScaledVector(_v1, 0.25);
+      this.headlampLight.position.y += 0.14;
+      this.headlampTarget.position.copy(this.camera.position).addScaledVector(_v1, 18);
+      this.headlampTarget.updateMatrixWorld();
+      const baseIntensity = this.headlampMode === 'beam' ? 14.0 : 8.5;
+      this.headlampLight.intensity = baseIntensity * this.headlampPower * (0.45 + darkness * 0.75);
+      this.headlampBeamMesh.visible = darkness > 0.3;
+      this.headlampBeamMesh.position.copy(this.headlampLight.position);
+      this.headlampBeamMesh.lookAt(this.headlampTarget.position);
+      this.headlampBeamMat.opacity = Math.min(0.085, 0.032 * this.headlampPower * darkness);
+    } else {
+      this.headlampLight.intensity = 0;
+      this.headlampBeamMesh.visible = false;
+    }
+
+    // Animate secondary bottom/feeder rod, swinging brass bell & taut line
+    const showSecRod =
+      this.secondaryRodState.deployed &&
+      !this.iceModeActive &&
+      this.sceneMode === 'fishing' &&
+      this.shellState === 'playing';
+    this.secondaryFeederGroup.visible = showSecRod;
+    this.secondaryLine.visible = showSecRod;
+    if (showSecRod) {
+      const biting = this.secondaryRodState.phase === 'biting';
+      const tipNod = biting
+        ? Math.sin(this.elapsed * 22) * 0.11 - 0.08
+        : Math.sin(this.elapsed * 1.6) * 0.008;
+      this.secondaryRodPivot.rotation.x = 0.34 + tipNod;
+      this.secondaryBellPivot.rotation.z = biting
+        ? Math.sin(this.elapsed * 26) * 0.65
+        : Math.sin(this.elapsed * 2.1) * 0.04;
+      const hr = ((this.timeHours % 24) + 24) % 24;
+      const isDark = hr >= 19.2 || hr <= 6.2;
+      this.secondaryBellLedMat.color.setHex(biting ? 0xff9f1c : 0x7eff4b);
+      this.secondaryBellLedMat.emissive.setHex(biting ? 0xff7b00 : 0x52ff1f);
+      this.secondaryBellLedMat.emissiveIntensity = biting
+        ? 1.5 + 0.9 * Math.abs(Math.sin(this.elapsed * 14))
+        : isDark
+          ? 0.95
+          : 0.2;
+
+      this.secondaryBellPivot.getWorldPosition(this.secondaryTipWorld);
+      const sx = this.secondaryTipWorld.x;
+      const sy = this.secondaryTipWorld.y;
+      const sz = this.secondaryTipWorld.z;
+      const ex = this.secondaryRodState.castX;
+      const ez = this.secondaryRodState.castZ;
+      for (let i = 0; i < 8; i++) {
+        const t = i / 7;
+        const sag = Math.sin(t * Math.PI) * (biting ? 0.12 : 0.42);
+        this.secondaryLinePositions[i * 3] = sx + (ex - sx) * t;
+        this.secondaryLinePositions[i * 3 + 1] = sy + (0.04 - sy) * t - sag;
+        this.secondaryLinePositions[i * 3 + 2] = sz + (ez - sz) * t;
+      }
+      this.secondaryLine.geometry.attributes.position.needsUpdate = true;
+    }
     if (this.composer && !this.isSoftwareGl && this.usePostProcessing) {
       this.composer.render();
     } else {
@@ -6001,6 +6250,10 @@ export class FishingWorld3D {
     }
     this.splashPoints.geometry.dispose();
     (this.splashPoints.material as THREE.Material).dispose();
+    this.headlampBeamMesh.geometry.dispose();
+    this.headlampBeamMat.dispose();
+    this.secondaryLine.geometry.dispose();
+    (this.secondaryLine.material as THREE.Material).dispose();
     this.envMapTex?.dispose();
     this.composer?.dispose();
     this.textures.dispose();

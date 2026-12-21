@@ -1,7 +1,9 @@
 import { BAITS, ICE_GEAR_BY_ID } from './data/catalog';
 import { FISH_BY_ID } from './data/fishCatalog';
 import type {
+  ActiveNodderRod,
   ActiveTipUp,
+  AugerDiameterMm,
   BaitItem,
   FishSpecies,
   IceGearItem,
@@ -9,6 +11,49 @@ import type {
   Season,
   WaterBody,
 } from './types';
+
+export interface AugerDiameterSpec {
+  diameterMm: AugerDiameterMm;
+  label: string;
+  speedMult: number; // smaller diameter drills faster
+  maxFishWeightKg: number;
+  hint: string;
+}
+
+export const AUGER_DIAMETER_SPECS: AugerDiameterSpec[] = [
+  {
+    diameterMm: 100,
+    label: '100 мм',
+    speedMult: 1.28,
+    maxFishWeightKg: 2.2,
+    hint: 'Окунь, плотва, елец',
+  },
+  {
+    diameterMm: 130,
+    label: '130 мм',
+    speedMult: 1.0,
+    maxFishWeightKg: 5.5,
+    hint: 'Универсал · лещ, щука',
+  },
+  {
+    diameterMm: 150,
+    label: '150 мм',
+    speedMult: 0.82,
+    maxFishWeightKg: 10.5,
+    hint: 'Крупный судак и щука',
+  },
+  {
+    diameterMm: 180,
+    label: '180 мм',
+    speedMult: 0.66,
+    maxFishWeightKg: 22.0,
+    hint: 'Трофейный налим и лещ',
+  },
+];
+
+export function getAugerDiameterSpec(diameterMm: AugerDiameterMm = 130): AugerDiameterSpec {
+  return AUGER_DIAMETER_SPECS.find((s) => s.diameterMm === diameterMm) ?? AUGER_DIAMETER_SPECS[1];
+}
 
 export interface IceGearBonuses {
   auger: IceGearItem | null;
@@ -171,6 +216,7 @@ export function stepManualDrilling(
   season: Season,
   isHolding: boolean,
   crankRadiansDelta = 0,
+  augerDiameterMm: AugerDiameterMm = 130,
 ): ManualDrillStepResult {
   const thicknessCm = Math.max(1, getIceThicknessCm(water, season));
   const clampedCur = Math.max(0, Math.min(1, currentProgress));
@@ -179,7 +225,8 @@ export function stepManualDrilling(
   }
 
   const bonuses = getIceGearBonuses(save);
-  const speedMult = Math.max(0.8, bonuses.drillSpeedMult);
+  const diaSpec = getAugerDiameterSpec(augerDiameterMm);
+  const speedMult = Math.max(0.55, bonuses.drillSpeedMult * diaSpec.speedMult);
   const holdTimeSec = Math.max(1.4, (2.6 + (thicknessCm / 32) * 2.2) / speedMult);
 
   let delta = 0;
@@ -342,4 +389,132 @@ export function getIceJigHint(baitId: string): string {
     return 'Живца лучше ставить на жерлицы — ждите срабатывания красного флажка!';
   }
   return 'Пошевеливайте приманку в лунке, чтобы привлечь рыбу.';
+}
+
+export function createNodderRod(
+  holeId: string,
+  rng: () => number = Math.random,
+): ActiveNodderRod {
+  return {
+    id: `nodder_${Date.now()}_${Math.floor(rng() * 1000)}`,
+    holeId,
+    status: 'watching',
+    deflection: 0,
+    biteTimerSec: 6.5 + rng() * 8.5,
+    hookWindowSec: 0,
+  };
+}
+
+export function pickIceFishForNodder(
+  water: WaterBody,
+  maxWeightKg = 5.5,
+  rng: () => number = Math.random,
+): TipUpHookedCatch {
+  const candidates = water.speciesIds
+    .map((id) => FISH_BY_ID[id])
+    .filter((f): f is FishSpecies => Boolean(f && f.preferredRigs.includes('ice')));
+  const pool = candidates.length > 0 ? candidates : [FISH_BY_ID.perch ?? FISH_BY_ID.roach];
+  const species = pool[Math.floor(rng() * pool.length) % pool.length];
+  const ceiling = Math.max(species.minWeightKg, Math.min(species.maxWeightKg * 0.85, maxWeightKg));
+  const rawWeight = species.minWeightKg + Math.pow(rng(), 0.9) * (ceiling - species.minWeightKg);
+  const weightKg = Math.max(species.minWeightKg, Math.round(rawWeight * 100) / 100);
+  const lengthCm = Math.round(species.lengthCoeff * Math.pow(weightKg, species.lengthExp));
+  const trophyRank: TipUpHookedCatch['trophyRank'] =
+    weightKg >= species.maxWeightKg * 0.84
+      ? 'legendary'
+      : weightKg >= species.trophyWeightKg
+        ? 'trophy'
+        : weightKg >= species.avgWeightKg * 1.45
+          ? 'large'
+          : 'common';
+  return { species, weightKg, lengthCm, trophyRank };
+}
+
+/**
+ * Steps a deployed winter nodding rod («зимняя удочка с кивком»).
+ * Produces realistic subtle nibbles followed by a sharp upward lift (лещ/плотва) or deep dip (окунь/судак).
+ */
+export function stepNodderRod(
+  rod: ActiveNodderRod,
+  dt: number,
+  water: WaterBody,
+  augerDiameterMm: AugerDiameterMm = 130,
+  elapsedSec = 0,
+  rng: () => number = Math.random,
+): { next: ActiveNodderRod; justBit: boolean; justMissed: boolean } {
+  const clampedDt = Math.min(0.25, Math.max(0, dt));
+  const maxW = getAugerDiameterSpec(augerDiameterMm).maxFishWeightKg;
+
+  if (rod.status === 'bite_lift' || rod.status === 'bite_dip') {
+    const nextWindow = rod.hookWindowSec - clampedDt;
+    if (nextWindow <= 0) {
+      return {
+        next: {
+          ...rod,
+          status: 'watching',
+          deflection: 0,
+          biteTimerSec: 6.5 + rng() * 8.5,
+          hookWindowSec: 0,
+          hookedSpeciesId: undefined,
+          hookedWeightKg: undefined,
+          hookedLengthCm: undefined,
+          hookedTrophyRank: undefined,
+        },
+        justBit: false,
+        justMissed: true,
+      };
+    }
+    const targetDefl = rod.status === 'bite_lift' ? 0.88 + Math.sin(elapsedSec * 14) * 0.12 : -0.88 + Math.sin(elapsedSec * 16) * 0.12;
+    return {
+      next: { ...rod, deflection: targetDefl, hookWindowSec: nextWindow },
+      justBit: false,
+      justMissed: false,
+    };
+  }
+
+  const nextTimer = rod.biteTimerSec - clampedDt;
+  if (nextTimer <= 0) {
+    const caught = pickIceFishForNodder(water, maxW, rng);
+    const isLift = caught.species.id === 'bream' || caught.species.id === 'roach' || rng() < 0.45;
+    return {
+      next: {
+        ...rod,
+        status: isLift ? 'bite_lift' : 'bite_dip',
+        deflection: isLift ? 0.92 : -0.92,
+        biteTimerSec: 0,
+        hookWindowSec: 6.0,
+        hookedSpeciesId: caught.species.id,
+        hookedWeightKg: caught.weightKg,
+        hookedLengthCm: caught.lengthCm,
+        hookedTrophyRank: caught.trophyRank,
+      },
+      justBit: true,
+      justMissed: false,
+    };
+  }
+
+  // Subtle teaser nibble 2 seconds before the strike
+  if (nextTimer < 2.2) {
+    return {
+      next: {
+        ...rod,
+        status: 'nibble',
+        deflection: Math.sin(elapsedSec * 11) * 0.34,
+        biteTimerSec: nextTimer,
+      },
+      justBit: false,
+      justMissed: false,
+    };
+  }
+
+  return {
+    next: {
+      ...rod,
+      status: 'watching',
+      deflection: Math.sin(elapsedSec * 2.4) * 0.05,
+      biteTimerSec: nextTimer,
+    },
+    justBit: false,
+    justMissed: false,
+  };
 }

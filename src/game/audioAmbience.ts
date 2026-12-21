@@ -1,53 +1,381 @@
 import type { Season, TimeOfDay, WeatherCondition } from './types';
 
 export type FootstepSurface = 'grass' | 'snow' | 'wood' | 'gravel' | 'ice';
-export type AnglerCueKind = 'idle' | 'cough' | 'exert' | 'missed' | 'snap' | 'trophy' | 'catch';
+export type FishSplashSize = 'small' | 'medium' | 'heavy';
+
+export interface AmbienceAcousticProfile {
+  whisperFreqHz: number;
+  whisperGain: number;
+  forestEventIntervalMs: number;
+  fishSplashIntervalMs: number;
+  nightForestActive: boolean;
+}
+
+export function computeAmbienceProfile(
+  season: Season,
+  timeOfDay: TimeOfDay,
+  condition: WeatherCondition,
+  windSpeedMs: number,
+  isOutdoorFishing: boolean,
+): AmbienceAcousticProfile {
+  const windNorm = Math.max(0.08, Math.min(1.0, windSpeedMs / 10));
+  const isNight = timeOfDay === 'night';
+  const isTwilight = timeOfDay === 'dawn' || timeOfDay === 'dusk';
+  const nightForestActive = season !== 'winter' && (isNight || isTwilight);
+
+  const whisperFreqHz =
+    season === 'winter'
+      ? 1480 + windNorm * 460
+      : season === 'autumn'
+        ? 1120 + windNorm * 380
+        : 920 + windNorm * 320;
+  const whisperGain =
+    (isOutdoorFishing ? 0.022 : 0.01) *
+    (0.32 + windNorm * 0.92) *
+    (isNight ? 1.18 : 1.0) *
+    (condition === 'storm' ? 1.35 : condition === 'rain' ? 1.1 : 1.0);
+
+  const forestEventIntervalMs =
+    season === 'winter'
+      ? 9200
+      : isNight
+        ? 6400
+        : isTwilight
+          ? 7600
+          : 10500;
+
+  const fishSplashIntervalMs =
+    season === 'winter'
+      ? Number.POSITIVE_INFINITY
+      : condition === 'storm'
+        ? 14000
+        : isTwilight || isNight
+          ? 5800
+          : 8800;
+
+  return {
+    whisperFreqHz,
+    whisperGain,
+    forestEventIntervalMs,
+    fishSplashIntervalMs,
+    nightForestActive,
+  };
+}
+
+export type AnglerCueKind =
+  | 'idle'
+  | 'cough'
+  | 'bite'
+  | 'exert'
+  | 'missed'
+  | 'escaped'
+  | 'snap'
+  | 'trophy'
+  | 'catch'
+  | 'crayfish';
+
+export interface AnglerCueContext {
+  speciesName?: string;
+  weightKg?: number;
+  count?: number;
+  isNewRecord?: boolean;
+  isSpecial?: boolean;
+}
 
 export const ANGLER_PHRASES: Record<AnglerCueKind, string[]> = {
   idle: [
-    'Эх, красота-то какая…',
-    'Ну что, рыбка, клюнешь сегодня?',
-    'Тихо-то как… душа отдыхает.',
-    'Надо бы чайку попить потом.',
-    'Хорошо у воды, никуда спешить не надо.',
+    'Эх, тишина… хоть душу отведёшь от суеты.',
+    'Ну что, хвостатые, когда кормиться надумаете?',
+    'Хорошо сидеть у воды. Ни шума, ни гама.',
+    'Надо б термос достать, горло промочить.',
+    'Гляди-ка, вода сегодня свинцовая… к перемене.',
+    'Старики говорили: пока туман не сойдёт — клёв хитрый.',
+    'Пусть весь мир подождёт. Тут главное — не суетиться.',
+    'Эх, вот бы сейчас крепкого чайку да с дымком.',
+    'Чтой-то затихла речка… видать, хищник где-то рядом кружит.',
+    'Люблю это дело. Никакого начальства, только поплавок да ветер.',
+    'Ладно, посидим, потерпим. Рыбака терпение кормит.',
+    'Вон, малёк в стороны шарахнулся… чует беду.',
+    'Снасти вроде в порядке, прикормка добрая — дело за водой.',
+    'Дышится тут легко. На все лёгкие.',
   ],
   cough: [
-    'Кхм… сыро сегодня у берега.',
-    'Эх, прохладно тянет с воды.',
-    'Кхм-кхм… аж в горле першит.',
+    'Кхм… эх, сырость пробирает до самых костей.',
+    'Хррм… прохладой с реки тянет, пора воротник поднять.',
+    'Кхм-кхм… аж в горле запершило от тумана.',
+    'Кхм… старый стал, кости на погоду ноют.',
+    'Кхм-хм… вот ведь ветер колючий.',
+    'Эх, кхм… крепкий воздух с утра.',
+    'Хм-кхм… надо бы шарф не забывать.',
+    'Кхм… промозгло сегодня, но ничего, перетерпим.',
+    'Кхрм… тише, не распугай рыбу-то.',
+    'Кхм… сырой берег — не курорт, зато клёвый.',
+  ],
+  bite: [
+    'Ага! Повело!',
+    'Опа! Есть движение!',
+    'Тихо… клюёт, зараза!',
+    'Вот оно! Пошло дело!',
+    'Дёрнуло! Держи ухо востро!',
+    'Ха! Зашевелилось!',
+    'Ну-ка, ну-ка… тянет!',
+    'Есть тычок! Сейчас возьмёт!',
+    'Оп-па, притопило!',
+    'Во! Пошла родная!',
+    'Не спим, парни… поклёвка!',
+    'А ну, иди сюда, хитрая!',
+    'Колокольчик? Не, в руку ударило!',
   ],
   exert: [
-    'Ух, тяжёлый пошёл!',
-    'Ого, давит ко дну! Держись!',
-    'Ну-ка, иди сюда, милый!',
-    'Эх, спина не железная, но вытащим!',
+    'Ух, тяжёлый чертяка пошёл!',
+    'Ого, ко дну давит! Не отпущу!',
+    'Ну-ка, иди сюда, бугай!',
+    'Эх, гнёт-то как… крепкий попался!',
+    'Погоди-ка, не дёргайся, щас утихнешь!',
+    'Хррх… вот это дурь в рыбине!',
+    'Фрикцион поёт — значит, стоящая штука!',
+    'Стой, куда в коряги пошёл! Назад!',
+    'Уф… руки аж ноют, но я тебя дожму!',
+    'Держи натяг, не давай слабину!',
+    'Ай, упирается! Ничего, вымотаем!',
+    'Вот это тяжесть… как мешок с камнями!',
   ],
   missed: [
-    'Эх, чёрт возьми, сорвалась!',
-    'Ёлки-палки, рано подсёк!',
-    'Ну блин, прямо из-под носа ушла!',
-    'Тьфу ты, опять мимо!',
+    'Тьфу ты, чёрт! Рано дёрнул!',
+    'Эх, промазал… торопыга старый.',
+    'Вот зараза, выплюнула!',
+    'Ай, мимо! Только губу ей погладил.',
+    'Чёрт побери, зевнул момент!',
+    'Хм… перехитрила меня, чешуйчатая.',
+    'Тьфу! Не успел, шустрая больно.',
+    'Эх, сбил приманку, наглая морда.',
+    'Да чтоб её… прямо в молоко!',
+    'Ну вот, опередила. Ничего, ещё попадётся.',
+    'Руки крюки! Зачем так спешил?',
+    'Глаз да глаз за ней нужен. Мимо.',
+  ],
+  escaped: [
+    'Тьфу! Сошла с крючка, зараза!',
+    'Чёрт подери, прямо под берегом ушла!',
+    'Эх, слабину дал — вот и результат!',
+    'Да ну тебя! Вывернулась-таки!',
+    'Обидно до скрипа зубов… ушёл экземпляр.',
+    'Ах ты ж хитрая тварь, свалила!',
+    'Проворонил! Подержал на крючке и хватит.',
+    'Вот ведь… мордой мотнула и привет.',
+    'Хррм… зато адреналина хапнул.',
+    'Пустой крючок… на этот раз твоя взяла.',
+    'Не дожал! Самого себя винить надо.',
+    'Эх, гуляй, пока везёт. В другой раз встретимся.',
   ],
   snap: [
-    'Да твою ж дивизию! Леска лопнула!',
-    'Эх, проклятье! Такой экземпляр ушёл!',
-    'Чёрт, надо снасть покрепче ставить!',
+    'Да твою ж мать! Леска лопнула!',
+    'Чёрт, проклятье! Снасть не выдержала!',
+    'Тьфу ты! Как нитку срезало!',
+    'Ну вот, приплыли… обрыв!',
+    'Твою дивизию! Такой зверь ушёл вместе с крючком!',
+    'Хррм… жадничать не надо было, потолще б ставил.',
+    'Эх, перетёрло! Вот это силища была!',
+    'Блин, весь монтаж на дне оставил…',
+    'Всё, приехали. Вязать заново придётся.',
+    'Здоровый, видать, крокодил был… не удержал.',
+    'Тьфу, поводок в хлам! Урок на будущее.',
   ],
   trophy: [
-    'Ай да красавец! Вот это трофей!',
-    'Ого-го! Мужики не поверят!',
-    'Вот это да! За таким и ехали!',
+    'Вот это махина! Таких ещё поискать!',
+    'Ого-го! Вот это трофей на всю жизнь!',
+    'Ай да зверь! У мужиков челюсти отпадут!',
+    'Эх, ради такого и мёрзнешь на рассвете!',
+    'Красавец! Тяжёлый, зараза, аж руки трясутся!',
+    'Ну, дал ты мне жару, приятель! Уважаю!',
+    'Вот это рыбина! Чистый шедевр природы!',
+    'Ха! Не зря я сюда приехал!',
+    'Блин, еле в подсак затолкал! Знатный трофей!',
+    'Ух, старый волк воды попался!',
+    'Такого не стыдно и сфоткать, и на стену!',
+    'Вот это да! Самое время перевести дух.',
   ],
   catch: [
-    'Есть! Хороший экземпляр!',
-    'Ага, попалась родимая!',
+    'Есть! Добротный экземпляр!',
+    'Ага, попался, голубчик!',
     'Неплохо, в садок пойдёт!',
+    'Во! Вот это уже дело!',
+    'Ладно, забираем. Хороша рыбка.',
+    'Есть контакт, есть результат!',
+    'Хорош! Не зря наживку тратил.',
+    'Ха, попалась, хитрая!',
+    'Вот за это я рыбалку и люблю!',
+    'Оп, и дома. Нормальный вес.',
+    'Тёплая ещё… упругая! Годно.',
+    'Ну, начало положено. Так держать.',
+    'Приличный кусок. На жарёху самое то.',
+  ],
+  crayfish: [
+    'Опа, клешнятые полезли! Добро!',
+    'Отлично, раколовка своё дело знает!',
+    'Вот это добыча к пенному!',
+    'Хорошо зашли, аж шебуршат!',
+    'А ну, не щипайся! В ведро полезай!',
+    'Жирные, крепкие! Знатный улов.',
+    'Ха! Приманка сработала на ура!',
+    'Эх, будет сегодня знатный ужин!',
+    'Неплохо набилось. Ставим ещё разок.',
+    'Ого, какие панцири! Не мелочь!',
   ],
 };
+
+export interface AnglerVoiceSettings {
+  pitch: number;
+  rate: number;
+  volume: number;
+}
+
+export function getAnglerVoiceSettings(kind: AnglerCueKind): AnglerVoiceSettings {
+  switch (kind) {
+    case 'trophy':
+      return { pitch: 0.66, rate: 0.92, volume: 0.96 };
+    case 'bite':
+      return { pitch: 0.62, rate: 0.98, volume: 0.95 };
+    case 'snap':
+      return { pitch: 0.58, rate: 0.98, volume: 0.98 };
+    case 'catch':
+    case 'crayfish':
+      return { pitch: 0.6, rate: 0.9, volume: 0.94 };
+    case 'exert':
+      return { pitch: 0.54, rate: 0.85, volume: 0.95 };
+    case 'escaped':
+    case 'missed':
+      return { pitch: 0.56, rate: 0.86, volume: 0.94 };
+    case 'cough':
+      return { pitch: 0.52, rate: 0.84, volume: 0.9 };
+    case 'idle':
+    default:
+      return { pitch: 0.55, rate: 0.84, volume: 0.88 };
+  }
+}
+
+function formatRuWeight(weightKg?: number): string {
+  if (typeof weightKg !== 'number' || !Number.isFinite(weightKg) || weightKg <= 0) return '';
+  if (weightKg < 1) return `${Math.round(weightKg * 1000)} г`;
+  return `${weightKg.toFixed(1).replace('.', ',')} кг`;
+}
 
 export function pickAnglerPhrase(kind: AnglerCueKind, rng: () => number = Math.random): string {
   const list = ANGLER_PHRASES[kind];
   return list[Math.floor(rng() * list.length) % list.length];
+}
+
+export function buildAnglerPhrase(
+  kind: AnglerCueKind,
+  context?: AnglerCueContext,
+  rng: () => number = Math.random,
+): string {
+  const name = context?.speciesName?.trim();
+  const weightTxt = formatRuWeight(context?.weightKg);
+
+  if (kind === 'trophy' && name) {
+    if (context?.isNewRecord) {
+      const recordTemplates = weightTxt
+        ? [
+            `Новый рекорд! ${name} на ${weightTxt}! Вот это махина!`,
+            `Эх, перебил свой рекорд! ${name}, ${weightTxt}!`,
+            `Есть личный рекорд! ${name} — ${weightTxt} чистого веса!`,
+            `Вот это да! Новый рекорд — ${name}, ${weightTxt}!`,
+          ]
+        : [
+            `Новый рекорд! Вот это ${name}!`,
+            `Перебил рекорд! Знатный ${name}!`,
+          ];
+      return recordTemplates[Math.floor(rng() * recordTemplates.length) % recordTemplates.length];
+    }
+    const templates = weightTxt
+      ? [
+          `Ай да зверь! ${name} на ${weightTxt}!`,
+          `Ого-го! ${name}, ${weightTxt}! Мужики не поверят!`,
+          `Вот это трофей! ${name} на ${weightTxt}!`,
+          `Знатный ${name}! Целых ${weightTxt}! Руки аж гудят.`,
+          `Ну, дал жару ${name}! ${weightTxt} — не шутка!`,
+          `Вот это экземпляр! ${name} на ${weightTxt}!`,
+        ]
+      : [
+          `Ай да зверь! ${name}! Вот это трофей!`,
+          `Ого-го! Взял-таки ${name}!`,
+          `Знатный ${name} попался! Уважаю!`,
+        ];
+    return templates[Math.floor(rng() * templates.length) % templates.length];
+  }
+
+  if (kind === 'catch' && name) {
+    const templates = weightTxt
+      ? [
+          `Есть! ${name} на ${weightTxt}!`,
+          `Ага, ${name} попался, ${weightTxt}! В садок!`,
+          `Хорош ${name}! ${weightTxt} чистого веса!`,
+          `Ладно, ${name}, ${weightTxt} — забираем.`,
+          `Во! ${name} на ${weightTxt}! Добротная штука.`,
+          `Неплохой ${name}. Почти ${weightTxt}, годно!`,
+          `Попался, голубчик! ${name}, ${weightTxt}!`,
+        ]
+      : [
+          `Есть! Попался ${name}!`,
+          `Неплохо! ${name} в садок пойдёт!`,
+          `Ага, ${name} дома! Хорошо пошло.`,
+          `Добро, ${name} взят!`,
+        ];
+    return templates[Math.floor(rng() * templates.length) % templates.length];
+  }
+
+  if (kind === 'exert' && name) {
+    const templates = weightTxt
+      ? [
+          `Ух, тяжело идёт! Похоже, ${name} на ${weightTxt}!`,
+          `Ого, гнёт! Никак ${name}, под ${weightTxt}!`,
+          `Хррх… давит ко дну! Видать, ${name}, ${weightTxt}!`,
+        ]
+      : [
+          `Ух, давит ко дну! Похоже, ${name}!`,
+          `Эх, упирается! Крепкий ${name} сел!`,
+        ];
+    return templates[Math.floor(rng() * templates.length) % templates.length];
+  }
+
+  if (kind === 'escaped' && name) {
+    const templates = [
+      `Эх, сошёл ${name}! Прямо с крючка!`,
+      `Чёрт, ${name} ушёл! Обидно до скрипа зубов!`,
+      `Ну как же так, ${name} сорвался!`,
+      `Тьфу ты, ${name} вывернулся! В другой раз поймаю!`,
+      `Вот зараза… ${name} прямо у берега свалил!`,
+      `Эх, гуляй, ${name}. Повезло тебе сегодня.`,
+    ];
+    return templates[Math.floor(rng() * templates.length) % templates.length];
+  }
+
+  if (kind === 'snap' && name) {
+    const templates = [
+      `Да твою ж дивизию! ${name} леску оборвал!`,
+      `Чёрт! ${name} как нитку снасть срезал!`,
+      `Хррм… не сдюжила леска! ${name} ушёл!`,
+      `Тьфу! Такой ${name} оборвал и привет!`,
+    ];
+    return templates[Math.floor(rng() * templates.length) % templates.length];
+  }
+
+  if (kind === 'crayfish' && context?.count) {
+    const templates = weightTxt
+      ? [
+          `Опа! Поймал раков: ${context.count} шт., на ${weightTxt}!`,
+          `Отлично! В раколовке ${context.count} шт., тянут на ${weightTxt}!`,
+          `Жирные клешнятые! ${context.count} шт., ${weightTxt}!`,
+        ]
+      : [
+          `Опа! В раколовке ${context.count} шт.! Добро!`,
+          `Отлично, налезли: ${context.count} шт.!`,
+        ];
+    return templates[Math.floor(rng() * templates.length) % templates.length];
+  }
+
+  return pickAnglerPhrase(kind, rng);
 }
 
 export class NatureAmbienceController {
@@ -55,18 +383,130 @@ export class NatureAmbienceController {
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
 
+  private whisperNode: AudioBufferSourceNode | null = null;
+  private whisperFilter: BiquadFilterNode | null = null;
+  private whisperGain: GainNode | null = null;
+  private whisperPanner: StereoPannerNode | null = null;
+
   private rainNode: AudioBufferSourceNode | null = null;
   private rainFilter: BiquadFilterNode | null = null;
   private rainGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
   private lastEventMs = 0;
+  private lastForestMs = 0;
+  private lastWhisperSwellMs = 0;
+  private lastSplashMs = 0;
   private lastCricketMs = 0;
   private lastWaveMs = 0;
   private lastThunderMs = 0;
   private lastVoiceMs = 0;
+  private lastAmbientVoiceMs = 0;
+  private lastCueByKind: Partial<Record<AnglerCueKind, number>> = {};
   private lastIdlePhraseMs = 0;
+  private lastPhraseByKind: Partial<Record<AnglerCueKind, string>> = {};
+  private speechUnlocked = false;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private onPhraseCallback: ((phrase: string, kind: AnglerCueKind) => void) | null = null;
+  private cachedRuVoice: SpeechSynthesisVoice | null = null;
+  private voicesListenerBound = false;
   private active = false;
+
+  public setOnPhrase(cb: ((phrase: string, kind: AnglerCueKind) => void) | null): void {
+    this.onPhraseCallback = cb;
+  }
+
+  private resolveRuVoice(): SpeechSynthesisVoice | null {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+    try {
+      const voices = window.speechSynthesis.getVoices();
+      if (!voices || voices.length === 0) return this.cachedRuVoice;
+      const ruVoices = voices.filter((v) => v.lang.toLowerCase().replace('_', '-').startsWith('ru'));
+      if (ruVoices.length === 0) return null;
+      const deepMaleHints = [
+        'yuri',
+        'boris',
+        'dmitry',
+        'pavel',
+        'aleksandr',
+        'alexander',
+        'ivan',
+        'maxim',
+        'igor',
+        'sergey',
+        'ru-ru-x-rud',
+        'ru-ru-x-rue',
+        'male',
+        'дмитр',
+        'павел',
+        'алекс',
+        'иван',
+        'макс',
+        'юрий',
+        'борис',
+        'серг',
+      ];
+      const femaleHints = [
+        'milena',
+        'irina',
+        'svetlana',
+        'anna',
+        'elena',
+        'katya',
+        'tatyana',
+        'maria',
+        'daria',
+        'ru-ru-x-ruc',
+        'ru-ru-x-ruf',
+        'female',
+        'милен',
+        'ирин',
+        'светлан',
+        'анна',
+        'елен',
+        'кат',
+        'татьян',
+        'мария',
+        'дарья',
+      ];
+      const deepMale = ruVoices.find((v) => {
+        const lower = v.name.toLowerCase();
+        return deepMaleHints.some((h) => lower.includes(h));
+      });
+      const nonFemale = ruVoices.find((v) => {
+        const lower = v.name.toLowerCase();
+        return !femaleHints.some((h) => lower.includes(h));
+      });
+      this.cachedRuVoice = deepMale ?? nonFemale ?? ruVoices[0];
+      return this.cachedRuVoice;
+    } catch {
+      return null;
+    }
+  }
+
+  public unlockSpeech(): void {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    try {
+      const synth = window.speechSynthesis;
+      if (!this.voicesListenerBound && typeof synth.addEventListener === 'function') {
+        this.voicesListenerBound = true;
+        synth.addEventListener('voiceschanged', () => {
+          this.resolveRuVoice();
+        });
+      }
+      this.resolveRuVoice();
+      if (synth.paused) synth.resume();
+      if (!this.speechUnlocked) {
+        this.speechUnlocked = true;
+        // Silent short utterance warms up Android WebView / iOS Safari TTS engine inside user gesture
+        const warm = new SpeechSynthesisUtterance('');
+        warm.volume = 0;
+        synth.speak(warm);
+      }
+    } catch {
+      // ignore unsupported TTS environments
+    }
+  }
 
   private ensureNoiseBuffer(ctx: AudioContext): AudioBuffer {
     if (this.noiseBuffer && this.noiseBuffer.sampleRate === ctx.sampleRate) {
@@ -113,6 +553,38 @@ export class NatureAmbienceController {
       this.windNode = src;
       this.windFilter = flt;
       this.windGain = gain;
+    }
+
+    if (!this.whisperNode || !this.whisperFilter || !this.whisperGain) {
+      const buf = this.ensureNoiseBuffer(ctx);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const flt = ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.value = 1040;
+      flt.Q.value = 2.4;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0.0001;
+
+      src.connect(flt);
+      flt.connect(gain);
+      if (typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = 0;
+        gain.connect(panner);
+        panner.connect(ctx.destination);
+        this.whisperPanner = panner;
+      } else {
+        gain.connect(ctx.destination);
+      }
+      src.start();
+
+      this.whisperNode = src;
+      this.whisperFilter = flt;
+      this.whisperGain = gain;
     }
 
     if (!this.rainNode || !this.rainFilter || !this.rainGain) {
@@ -163,6 +635,18 @@ export class NatureAmbienceController {
       this.windFilter = null;
       this.windGain = null;
     }
+    if (this.whisperNode) {
+      try {
+        this.whisperNode.stop();
+        this.whisperNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.whisperNode = null;
+      this.whisperFilter = null;
+      this.whisperGain = null;
+      this.whisperPanner = null;
+    }
     if (this.rainNode) {
       try {
         this.rainNode.stop();
@@ -212,6 +696,19 @@ export class NatureAmbienceController {
       this.windGain.gain.setTargetAtTime(windVol, now, 0.25);
     }
 
+    const profile = computeAmbienceProfile(season, timeOfDay, condition, windSpeedMs, isOutdoorFishing);
+
+    // Whispering wind bed gently drifting through reeds and forest canopy
+    if (this.whisperFilter && this.whisperGain) {
+      const breath = 0.52 + 0.38 * Math.sin(now * 0.27 + 1.1) + 0.22 * Math.sin(now * 0.67);
+      const driftFreq = profile.whisperFreqHz * (0.86 + 0.24 * Math.sin(now * 0.19));
+      this.whisperFilter.frequency.setTargetAtTime(driftFreq, now, 0.45);
+      this.whisperGain.gain.setTargetAtTime(Math.max(0.0002, profile.whisperGain * breath), now, 0.38);
+      if (this.whisperPanner) {
+        this.whisperPanner.pan.setTargetAtTime(Math.sin(now * 0.14) * 0.58, now, 0.6);
+      }
+    }
+
     // Rain / storm bed
     if (this.rainGain && this.rainFilter) {
       const isRain = condition === 'rain';
@@ -232,6 +729,30 @@ export class NatureAmbienceController {
       this.playWaveLap(ctx, 0.016 + windNorm * 0.014, (Math.random() - 0.5) * 1.4);
     }
 
+    // Soft stereo wind-whisper gusts brushing past reeds and pines
+    if (perfNow - this.lastWhisperSwellMs > 6200 + Math.random() * 5200) {
+      this.lastWhisperSwellMs = perfNow;
+      const pan = (Math.random() - 0.5) * 1.5;
+      this.playWindWhisper(ctx, pan, profile.whisperFreqHz, 0.014 + windNorm * 0.02);
+    }
+
+    // Ambient fish splashes in open water (surface dimples, tail slaps, predator boils)
+    if (
+      season !== 'winter' &&
+      perfNow - this.lastSplashMs > profile.fishSplashIntervalMs + Math.random() * 5600
+    ) {
+      this.lastSplashMs = perfNow;
+      const pan = (Math.random() - 0.5) * 1.7;
+      const roll = Math.random();
+      const size: FishSplashSize =
+        roll < 0.18 && (isNight || isTwilight)
+          ? 'heavy'
+          : roll < 0.62
+            ? 'medium'
+            : 'small';
+      this.playFishSplash(ctx, size, pan);
+    }
+
     // Distant rolling thunder during storms
     if (condition === 'storm' && perfNow - this.lastThunderMs > 9500 + Math.random() * 9000) {
       this.lastThunderMs = perfNow;
@@ -246,7 +767,28 @@ export class NatureAmbienceController {
       perfNow - this.lastCricketMs > 950 + Math.random() * 650
     ) {
       this.lastCricketMs = perfNow;
-      this.playCricketChirp(ctx, isNight ? 0.018 : 0.009, (Math.random() - 0.5) * 1.6);
+      this.playCricketChirp(ctx, isNight ? 0.02 : 0.01, (Math.random() - 0.5) * 1.6);
+    }
+
+    // Layered night forest atmosphere: leaf rustles, nightjar tremolo, distant twig snaps
+    if (perfNow - this.lastForestMs > profile.forestEventIntervalMs + Math.random() * 4800) {
+      this.lastForestMs = perfNow;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const pan = side * (0.45 + Math.random() * 0.45);
+      const r = Math.random();
+      if (profile.nightForestActive && condition !== 'storm') {
+        if (r < 0.42) {
+          this.playForestRustle(ctx, pan, isNight ? 0.022 : 0.015);
+        } else if (r < 0.72 && (season === 'spring' || season === 'summer') && isNight) {
+          this.playNightjarCall(ctx, pan);
+        } else if (r < 0.88) {
+          this.playTwigSnap(ctx, pan);
+        } else {
+          this.playOwlHoot(ctx, pan);
+        }
+      } else if (season !== 'winter' && r < 0.55) {
+        this.playForestRustle(ctx, pan, 0.014);
+      }
     }
 
     // Seasonal & time-of-day wildlife sound events
@@ -300,6 +842,173 @@ export class NatureAmbienceController {
     this.connectPanned(ctx, gain, pan);
     src.start(now);
     src.stop(now + 2.1);
+  }
+
+  private playWindWhisper(ctx: AudioContext, pan: number, baseFreq: number, vol: number): void {
+    const now = ctx.currentTime;
+    const dur = 2.6 + Math.random() * 2.1;
+    const src = ctx.createBufferSource();
+    src.buffer = this.ensureNoiseBuffer(ctx);
+    const flt = ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.Q.value = 2.8 + Math.random() * 1.2;
+    flt.frequency.setValueAtTime(baseFreq * 0.72, now);
+    flt.frequency.linearRampToValueAtTime(baseFreq * 1.38, now + dur * 0.45);
+    flt.frequency.exponentialRampToValueAtTime(baseFreq * 0.66, now + dur);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0004, now);
+    gain.gain.linearRampToValueAtTime(vol, now + dur * 0.36);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + dur);
+
+    src.connect(flt);
+    flt.connect(gain);
+    this.connectPanned(ctx, gain, pan);
+    src.start(now);
+    src.stop(now + dur + 0.08);
+  }
+
+  private playForestRustle(ctx: AudioContext, pan: number, vol: number): void {
+    const now = ctx.currentTime;
+    const puffs = 2 + Math.floor(Math.random() * 2);
+    for (let i = 0; i < puffs; i++) {
+      const t = now + i * (0.28 + Math.random() * 0.18);
+      const dur = 0.55 + Math.random() * 0.45;
+      const src = ctx.createBufferSource();
+      src.buffer = this.ensureNoiseBuffer(ctx);
+      const flt = ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.setValueAtTime(1650 + Math.random() * 900, t);
+      flt.frequency.exponentialRampToValueAtTime(980 + Math.random() * 400, t + dur);
+      flt.Q.value = 1.1;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0003, t);
+      gain.gain.linearRampToValueAtTime(vol * (0.75 + Math.random() * 0.4), t + dur * 0.32);
+      gain.gain.exponentialRampToValueAtTime(0.0003, t + dur);
+      src.connect(flt);
+      flt.connect(gain);
+      this.connectPanned(ctx, gain, pan + (Math.random() - 0.5) * 0.18);
+      src.start(t);
+      src.stop(t + dur + 0.05);
+    }
+  }
+
+  private playNightjarCall(ctx: AudioContext, pan: number): void {
+    // Distant nocturnal nightjar (козодой) soft pulsing forest trill
+    const now = ctx.currentTime;
+    const pulses = 10 + Math.floor(Math.random() * 6);
+    const baseHz = 960 + Math.random() * 140;
+    for (let i = 0; i < pulses; i++) {
+      const t = now + i * 0.072;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const pitchShift = 1 + (i % 2 === 0 ? 0.025 : -0.025);
+      osc.frequency.setValueAtTime(baseHz * pitchShift, t);
+      osc.frequency.exponentialRampToValueAtTime(baseHz * 0.94, t + 0.055);
+      const env = Math.sin((i / pulses) * Math.PI);
+      gain.gain.setValueAtTime(0.0002, t);
+      gain.gain.linearRampToValueAtTime(0.011 * (0.35 + env * 0.65), t + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0002, t + 0.06);
+      osc.connect(gain);
+      this.connectPanned(ctx, gain, pan);
+      osc.start(t);
+      osc.stop(t + 0.065);
+    }
+  }
+
+  private playTwigSnap(ctx: AudioContext, pan: number): void {
+    const now = ctx.currentTime;
+    const len = Math.floor(ctx.sampleRate * 0.045);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      const env = Math.pow(1 - i / len, 3.2);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const flt = ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.frequency.setValueAtTime(1450 + Math.random() * 800, now);
+    flt.Q.value = 2.6;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.024, now);
+    gain.gain.exponentialRampToValueAtTime(0.0004, now + 0.042);
+    src.connect(flt);
+    flt.connect(gain);
+    this.connectPanned(ctx, gain, pan);
+    src.start(now);
+  }
+
+  public playFishSplash(ctx: AudioContext, size: FishSplashSize = 'medium', pan = 0): void {
+    const now = ctx.currentTime;
+    const scale = size === 'heavy' ? 1.0 : size === 'medium' ? 0.68 : 0.42;
+
+    // 1. Water cavity plop / deep body impact
+    const plop = ctx.createOscillator();
+    const pGain = ctx.createGain();
+    plop.type = 'sine';
+    if (size === 'heavy') {
+      plop.frequency.setValueAtTime(175, now);
+      plop.frequency.exponentialRampToValueAtTime(52, now + 0.24);
+      pGain.gain.setValueAtTime(0.075, now);
+      pGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.28);
+    } else if (size === 'medium') {
+      plop.frequency.setValueAtTime(290, now);
+      plop.frequency.exponentialRampToValueAtTime(110, now + 0.14);
+      pGain.gain.setValueAtTime(0.048, now);
+      pGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.16);
+    } else {
+      plop.frequency.setValueAtTime(420, now);
+      plop.frequency.exponentialRampToValueAtTime(760, now + 0.045);
+      plop.frequency.exponentialRampToValueAtTime(240, now + 0.1);
+      pGain.gain.setValueAtTime(0.032, now);
+      pGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.12);
+    }
+    plop.connect(pGain);
+    this.connectPanned(ctx, pGain, pan);
+    plop.start(now);
+    plop.stop(now + 0.3);
+
+    // 2. Surface spray & tail slap noise burst
+    const sprayDur = size === 'heavy' ? 0.58 : size === 'medium' ? 0.34 : 0.18;
+    const src = ctx.createBufferSource();
+    src.buffer = this.ensureNoiseBuffer(ctx);
+    const flt = ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.frequency.setValueAtTime(size === 'heavy' ? 980 : size === 'medium' ? 1450 : 2100, now);
+    flt.frequency.exponentialRampToValueAtTime(size === 'heavy' ? 420 : 680, now + sprayDur);
+    flt.Q.value = size === 'heavy' ? 0.85 : 1.25;
+    const sGain = ctx.createGain();
+    sGain.gain.setValueAtTime(0.0004, now);
+    sGain.gain.linearRampToValueAtTime(0.056 * scale, now + 0.035);
+    sGain.gain.exponentialRampToValueAtTime(0.0004, now + sprayDur);
+    src.connect(flt);
+    flt.connect(sGain);
+    this.connectPanned(ctx, sGain, pan);
+    src.start(now);
+    src.stop(now + sprayDur + 0.04);
+
+    // 3. Secondary settling droplet ring for medium/heavy splashes
+    if (size !== 'small') {
+      const droplets = size === 'heavy' ? 3 : 2;
+      for (let i = 0; i < droplets; i++) {
+        const dt = now + 0.16 + i * 0.095 + Math.random() * 0.05;
+        const drop = ctx.createOscillator();
+        const dGain = ctx.createGain();
+        drop.type = 'sine';
+        const f0 = 320 + Math.random() * 260;
+        drop.frequency.setValueAtTime(f0, dt);
+        drop.frequency.exponentialRampToValueAtTime(f0 * 1.48, dt + 0.055);
+        dGain.gain.setValueAtTime(0.016 * scale, dt);
+        dGain.gain.exponentialRampToValueAtTime(0.0003, dt + 0.068);
+        drop.connect(dGain);
+        this.connectPanned(ctx, dGain, pan + (Math.random() - 0.5) * 0.16);
+        drop.start(dt);
+        drop.stop(dt + 0.075);
+      }
+    }
   }
 
   private playBirdChirp(ctx: AudioContext, pan: number, rate: number): void {
@@ -525,67 +1234,176 @@ export class NatureAmbienceController {
     noise.start(now);
   }
 
-  public playAnglerCue(ctx: AudioContext, kind: AnglerCueKind, voiceEnabled: boolean): string | null {
+  public playAnglerCue(
+    ctx: AudioContext | null,
+    kind: AnglerCueKind,
+    voiceEnabled: boolean,
+    context?: AnglerCueContext,
+  ): string | null {
     if (!voiceEnabled) return null;
     const perfNow = performance.now();
-    const minCooldown = kind === 'snap' || kind === 'trophy' ? 3500 : kind === 'missed' ? 4800 : 12000;
-    if (perfNow - this.lastVoiceMs < minCooldown) return null;
-    this.lastVoiceMs = perfNow;
+    const isAmbient = kind === 'idle' || kind === 'cough';
+    const isPriority =
+      kind === 'catch' ||
+      kind === 'trophy' ||
+      kind === 'escaped' ||
+      kind === 'missed' ||
+      kind === 'snap' ||
+      kind === 'crayfish';
 
-    const now = ctx.currentTime;
-    // Procedural warm chest grunt / cough / chuckle so audio works even without browser TTS voices
-    if (kind === 'cough') {
-      [0, 0.14].forEach((off) => {
-        const t = now + off;
-        const src = ctx.createBufferSource();
-        src.buffer = this.ensureNoiseBuffer(ctx);
-        const flt = ctx.createBiquadFilter();
-        flt.type = 'bandpass';
-        flt.frequency.setValueAtTime(420, t);
-        flt.Q.value = 2.8;
-        const gain = ctx.createGain();
-        gain.gain.setValueAtTime(0.0005, t);
-        gain.gain.linearRampToValueAtTime(0.045, t + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0005, t + 0.11);
-        src.connect(flt);
-        flt.connect(gain);
-        gain.connect(ctx.destination);
-        src.start(t);
-        src.stop(t + 0.12);
-      });
-    } else if (kind === 'exert' || kind === 'missed' || kind === 'snap') {
-      const osc = ctx.createOscillator();
-      const flt = ctx.createBiquadFilter();
-      const gain = ctx.createGain();
-      osc.type = 'sawtooth';
-      const startHz = kind === 'snap' ? 148 : 112;
-      osc.frequency.setValueAtTime(startHz, now);
-      osc.frequency.exponentialRampToValueAtTime(76, now + 0.22);
-      flt.type = 'bandpass';
-      flt.frequency.value = kind === 'exert' ? 380 : 490;
-      flt.Q.value = 2.2;
-      gain.gain.setValueAtTime(0.0005, now);
-      gain.gain.linearRampToValueAtTime(0.04, now + 0.035);
-      gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.25);
-      osc.connect(flt);
-      flt.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.27);
+    if (isAmbient) {
+      if (
+        (this.lastAmbientVoiceMs > 0 && perfNow - this.lastAmbientVoiceMs < 14000) ||
+        (this.lastVoiceMs > 0 && perfNow - this.lastVoiceMs < 6000)
+      ) {
+        return null;
+      }
+      this.lastAmbientVoiceMs = perfNow;
+    } else if (isPriority) {
+      const sameLast = this.lastCueByKind[kind] ?? 0;
+      if (sameLast > 0 && perfNow - sameLast < 900) return null;
+    } else {
+      const minCooldown = kind === 'bite' ? 1800 : 4500;
+      const sameLast = this.lastCueByKind[kind] ?? 0;
+      if (sameLast > 0 && perfNow - sameLast < minCooldown) return null;
     }
 
-    const phrase = pickAnglerPhrase(kind);
+    this.lastCueByKind[kind] = perfNow;
+    this.lastVoiceMs = perfNow;
+
+    // Procedural deep raspy chest grunt / cough / sigh / cheer so audio feels gruff even without TTS voices
+    if (ctx) {
+      const now = ctx.currentTime;
+      if (kind === 'cough') {
+        [0, 0.16].forEach((off) => {
+          const t = now + off;
+          const src = ctx.createBufferSource();
+          src.buffer = this.ensureNoiseBuffer(ctx);
+          const flt = ctx.createBiquadFilter();
+          flt.type = 'bandpass';
+          flt.frequency.setValueAtTime(280, t);
+          flt.Q.value = 2.4;
+          const gain = ctx.createGain();
+          gain.gain.setValueAtTime(0.0005, t);
+          gain.gain.linearRampToValueAtTime(0.072, t + 0.022);
+          gain.gain.exponentialRampToValueAtTime(0.0005, t + 0.13);
+          src.connect(flt);
+          flt.connect(gain);
+          gain.connect(ctx.destination);
+          src.start(t);
+          src.stop(t + 0.14);
+        });
+      } else if (kind === 'exert' || kind === 'missed' || kind === 'escaped' || kind === 'snap') {
+        const osc = ctx.createOscillator();
+        const flt = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        const startHz = kind === 'snap' ? 112 : kind === 'escaped' ? 96 : 84;
+        const endHz = kind === 'escaped' ? 52 : 58;
+        const dur = kind === 'escaped' ? 0.36 : 0.28;
+        osc.frequency.setValueAtTime(startHz, now);
+        osc.frequency.exponentialRampToValueAtTime(endHz, now + dur);
+        flt.type = 'bandpass';
+        flt.frequency.value = kind === 'exert' ? 270 : kind === 'escaped' ? 350 : 320;
+        flt.Q.value = 2.2;
+        gain.gain.setValueAtTime(0.0005, now);
+        gain.gain.linearRampToValueAtTime(kind === 'snap' ? 0.082 : 0.062, now + 0.035);
+        gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+        osc.connect(flt);
+        flt.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + dur + 0.02);
+
+        // Throat rasp noise layer for gravelly texture
+        const rasp = ctx.createBufferSource();
+        rasp.buffer = this.ensureNoiseBuffer(ctx);
+        const rFlt = ctx.createBiquadFilter();
+        rFlt.type = 'bandpass';
+        rFlt.frequency.setValueAtTime(kind === 'snap' ? 680 : 520, now);
+        rFlt.Q.value = 3.2;
+        const rGain = ctx.createGain();
+        rGain.gain.setValueAtTime(0.0004, now);
+        rGain.gain.linearRampToValueAtTime(0.024, now + 0.03);
+        rGain.gain.exponentialRampToValueAtTime(0.0004, now + dur * 0.9);
+        rasp.connect(rFlt);
+        rFlt.connect(rGain);
+        rGain.connect(ctx.destination);
+        rasp.start(now);
+        rasp.stop(now + dur);
+      } else if (kind === 'bite' || kind === 'catch' || kind === 'trophy' || kind === 'crayfish') {
+        const osc = ctx.createOscillator();
+        const flt = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        const startHz = kind === 'bite' ? 92 : kind === 'trophy' ? 98 : 88;
+        const endHz = kind === 'bite' ? 128 : kind === 'trophy' ? 152 : 122;
+        const dur = kind === 'trophy' ? 0.34 : 0.22;
+        osc.frequency.setValueAtTime(startHz, now);
+        osc.frequency.exponentialRampToValueAtTime(endHz, now + dur);
+        flt.type = 'bandpass';
+        flt.frequency.setValueAtTime(kind === 'trophy' ? 430 : 360, now);
+        flt.Q.value = 2.5;
+        gain.gain.setValueAtTime(0.0005, now);
+        gain.gain.linearRampToValueAtTime(kind === 'trophy' ? 0.072 : 0.055, now + 0.025);
+        gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+        osc.connect(flt);
+        flt.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + dur + 0.02);
+
+        const rasp = ctx.createBufferSource();
+        rasp.buffer = this.ensureNoiseBuffer(ctx);
+        const rFlt = ctx.createBiquadFilter();
+        rFlt.type = 'bandpass';
+        rFlt.frequency.setValueAtTime(480, now);
+        rFlt.Q.value = 3.0;
+        const rGain = ctx.createGain();
+        rGain.gain.setValueAtTime(0.0004, now);
+        rGain.gain.linearRampToValueAtTime(0.018, now + 0.022);
+        rGain.gain.exponentialRampToValueAtTime(0.0004, now + dur * 0.85);
+        rasp.connect(rFlt);
+        rFlt.connect(rGain);
+        rGain.connect(ctx.destination);
+        rasp.start(now);
+        rasp.stop(now + dur);
+      }
+    }
+
+    // Avoid immediate back-to-back duplicate phrases in the same category
+    const prevPhrase = this.lastPhraseByKind[kind];
+    let phrase = buildAnglerPhrase(kind, context);
+    for (let attempt = 0; attempt < 4 && phrase === prevPhrase; attempt++) {
+      phrase = buildAnglerPhrase(kind, context);
+    }
+    this.lastPhraseByKind[kind] = phrase;
+    this.onPhraseCallback?.(phrase, kind);
+
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         const synth = window.speechSynthesis;
-        if (!synth.speaking) {
+        if (synth.paused) synth.resume();
+        if (isPriority || kind === 'bite') {
+          synth.cancel();
+        }
+        if (isPriority || kind === 'bite' || (!synth.speaking && !synth.pending)) {
           const utter = new SpeechSynthesisUtterance(phrase);
           utter.lang = 'ru-RU';
-          utter.rate = kind === 'snap' || kind === 'exert' ? 1.08 : 0.96;
-          utter.pitch = 0.84;
-          utter.volume = 0.42;
-          const ruVoice = synth.getVoices().find((v) => v.lang.toLowerCase().startsWith('ru'));
+          const voiceCfg = getAnglerVoiceSettings(kind);
+          utter.rate = voiceCfg.rate;
+          utter.pitch = voiceCfg.pitch;
+          utter.volume = voiceCfg.volume;
+          const ruVoice = this.resolveRuVoice();
           if (ruVoice) utter.voice = ruVoice;
+          // Retain ref until finished so Chromium/Android WebView won't GC mid-utterance
+          this.activeUtterance = utter;
+          utter.onend = () => {
+            if (this.activeUtterance === utter) this.activeUtterance = null;
+          };
+          utter.onerror = () => {
+            if (this.activeUtterance === utter) this.activeUtterance = null;
+          };
           synth.speak(utter);
         }
       } catch {

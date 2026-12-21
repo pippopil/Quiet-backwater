@@ -114,3 +114,33 @@ test('winter and spearfishing shop catalogs and fish species are populated', () 
   assert.ok(BAITS.filter((b) => b.rigTypes.includes('ice')).length >= 6);
   assert.ok(FISH_CATALOG.filter((f) => f.preferredRigs.includes('ice')).length >= 12);
 });
+
+test('auger diameters adjust drilling speed and nodding rod detects bites cleanly', async () => {
+  const { AUGER_DIAMETER_SPECS, createNodderRod, stepManualDrilling, stepNodderRod } = await import('./iceFishing');
+  assert.equal(AUGER_DIAMETER_SPECS.length, 4);
+
+  const save = createInitialSaveState();
+  save.ownedIceGearIds = ['auger_hand_130'];
+  save.equippedIceGear = { augerId: 'auger_hand_130' };
+  const pond = WATER_BY_ID['zarechye_pond'];
+
+  const fast100 = stepManualDrilling(0, 0.2, save, pond, 'winter', true, 0, 100);
+  const slow180 = stepManualDrilling(0, 0.2, save, pond, 'winter', true, 0, 180);
+  assert.ok(fast100.delta > slow180.delta, '100 mm auger should drill faster than 180 mm auger');
+
+  let rod = createNodderRod('hole_test', () => 0.1);
+  assert.equal(rod.status, 'watching');
+  let sawBite = false;
+  for (let i = 0; i < 60; i++) {
+    const step = stepNodderRod(rod, 0.25, pond, 130, i * 0.25, () => 0.2);
+    rod = step.next;
+    if (step.justBit) {
+      sawBite = true;
+      break;
+    }
+  }
+  assert.equal(sawBite, true, 'Nodding winter rod should transition to bite_lift or bite_dip');
+  assert.ok(rod.status === 'bite_lift' || rod.status === 'bite_dip');
+  assert.ok(rod.hookedSpeciesId);
+  assert.ok(Math.abs(rod.deflection) > 0.7);
+});

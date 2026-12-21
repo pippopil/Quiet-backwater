@@ -1584,7 +1584,7 @@ export const SPEARFISHING_GEAR: SpearfishingGearItem[] = [
 export const ECHO_SOUNDERS: EchoSounderItem[] = [
   {
     id: 'sonar_pocket',
-    name: 'Глубиномер «Капелька»',
+    name: 'Звуковой эхолот «Капелька»',
     tier: 1,
     maxDepthM: 14,
     scanRangeM: 18,
@@ -1595,7 +1595,8 @@ export const ECHO_SOUNDERS: EchoSounderItem[] = [
     showDeepPits: false,
     showThermocline: false,
     showSpeciesHint: false,
-    description: 'Компактный поплавковый глубиномер: точно показывает глубину и примерный рельеф дна в точке заброса.',
+    acousticPing: true,
+    description: 'Простой звуковой глубиномер с акустическим сигналом: отбивает глубину, плотность и примерный рельеф дна.',
   },
   {
     id: 'sonar_river',
@@ -1610,7 +1611,8 @@ export const ECHO_SOUNDERS: EchoSounderItem[] = [
     showDeepPits: false,
     showThermocline: false,
     showSpeciesHint: false,
-    description: 'Чёрно-зелёный сонар для берега и лодки: строит профиль дна и отображает проплывающую рыбу точками.',
+    acousticPing: true,
+    description: 'Компактный монохромный сонар для берега и лодки: строит профиль дна и показывает рыбу точками.',
   },
   {
     id: 'sonar_dual',
@@ -1625,7 +1627,8 @@ export const ECHO_SOUNDERS: EchoSounderItem[] = [
     showDeepPits: false,
     showThermocline: true,
     showSpeciesHint: false,
-    description: 'Два луча рисуют дуги рыб, показывают размер цели и границу термоклина, где любит стоять хищник.',
+    acousticPing: true,
+    description: 'Цветной двухлучевой сонар: рисует дуги и силуэты рыб, размер цели и границу термоклина.',
   },
   {
     id: 'sonar_pitfinder',
@@ -1640,7 +1643,8 @@ export const ECHO_SOUNDERS: EchoSounderItem[] = [
     showDeepPits: true,
     showThermocline: true,
     showSpeciesHint: false,
-    description: 'Выделяет цветом глубокие ямы, свалы и русловые канавы — незаменим для охоты на сома и судака с донкой.',
+    acousticPing: true,
+    description: 'Цветной HD-картплоттер: выделяет глубокие ямы, свалы и русловые канавы для ловли сома и судака.',
   },
   {
     id: 'sonar_sidescan',
@@ -1655,7 +1659,9 @@ export const ECHO_SOUNDERS: EchoSounderItem[] = [
     showDeepPits: true,
     showThermocline: true,
     showSpeciesHint: true,
-    description: 'Топовый сонар бокового обзора: подсвечивает сомовьи ямы, отмечает донных гигантов и даёт подсказки по виду рыбы.',
+    showSideScan: true,
+    acousticPing: true,
+    description: 'Цветной сонар с боковым сканированием дна (SideScan): подсвечивает ямы, коряги, силуэты рыб и подсказывает вид.',
   },
 ];
 

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { RotateCw, Snowflake, X } from 'lucide-react';
+import { AUGER_DIAMETER_SPECS, getAugerDiameterSpec } from '../game/iceFishing';
+import type { AugerDiameterMm } from '../game/types';
 
 interface IceDrillModalProps {
   visible: boolean;
@@ -8,6 +10,8 @@ interface IceDrillModalProps {
   depthCm: number;
   thicknessCm: number;
   isHolding: boolean;
+  selectedDiameterMm?: AugerDiameterMm;
+  onSelectDiameter?: (diameterMm: AugerDiameterMm) => void;
   onHoldChange: (holding: boolean) => void;
   onCrankDelta: (absRadians: number) => void;
   onClose: () => void;
@@ -20,6 +24,8 @@ export function IceDrillModal({
   depthCm,
   thicknessCm,
   isHolding,
+  selectedDiameterMm = 130,
+  onSelectDiameter,
   onHoldChange,
   onCrankDelta,
   onClose,
@@ -73,6 +79,7 @@ export function IceDrillModal({
   if (!visible) return null;
 
   const pct = Math.min(100, Math.round(progress * 100));
+  const diaSpec = getAugerDiameterSpec(selectedDiameterMm);
 
   const getPointerAngle = (clientX: number, clientY: number): number | null => {
     const el = wheelRef.current;
@@ -111,7 +118,7 @@ export function IceDrillModal({
   return (
     <div
       data-testid="ice-drill-modal"
-      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[min(94vw,420px)] hud-panel-warm rounded-2xl p-3.5 sm:p-4 text-[#edf3ee] shadow-2xl border border-[#8fd1f0]/45"
+      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[min(94vw,430px)] hud-panel-warm rounded-2xl p-3.5 sm:p-4 text-[#edf3ee] shadow-2xl border border-[#8fd1f0]/45"
     >
       <div className="flex items-start justify-between gap-2 mb-2.5">
         <div>
@@ -132,10 +139,43 @@ export function IceDrillModal({
         </button>
       </div>
 
-      {/* Live ice depth bar */}
+      {/* Auger diameter selector */}
+      {onSelectDiameter && (
+        <div className="mb-2.5">
+          <div className="flex items-center justify-between text-[10.5px] mb-1">
+            <span className="text-[#bad4e3]">Диаметр шнека</span>
+            <span className="text-[#9be0ff] font-mono-num">
+              До {diaSpec.maxFishWeightKg.toFixed(1)} кг · {diaSpec.hint}
+            </span>
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {AUGER_DIAMETER_SPECS.map((spec) => {
+              const active = spec.diameterMm === selectedDiameterMm;
+              return (
+                <button
+                  key={spec.diameterMm}
+                  type="button"
+                  disabled={progress > 0.02}
+                  data-testid={`auger-diameter-${spec.diameterMm}`}
+                  onClick={() => onSelectDiameter(spec.diameterMm)}
+                  className={`py-1 px-1 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                    active
+                      ? 'bg-[#2277a0] border-[#9be0ff]/75 text-white'
+                      : 'bg-[#0b1f29] border-white/10 text-[#a5c6d6] hover:bg-[#133140]'
+                  }`}
+                >
+                  {spec.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Visual ice layer cross-section + depth readout */}
       <div className="mb-3">
         <div className="flex items-center justify-between text-xs mb-1">
-          <span className="text-[#bad4e3]">Глубина льда</span>
+          <span className="text-[#bad4e3]">Толщина льда</span>
           <span
             data-testid="ice-drill-depth-readout"
             className="font-mono-num font-bold text-[#9be0ff]"
@@ -143,9 +183,23 @@ export function IceDrillModal({
             {depthCm} / {thicknessCm} см · {pct}%
           </span>
         </div>
-        <div className="h-3 rounded-full bg-[#091820] border border-white/10 overflow-hidden">
+        <div className="relative h-8 rounded-lg border border-white/15 overflow-hidden bg-gradient-to-b from-[#e4f5fc] via-[#67b8dc] via-70% to-[#0b2a3b]">
+          {/* Snow crust top sheen */}
+          <div className="absolute inset-x-0 top-0 h-1.5 bg-white/75" />
+          {/* Dark water underneath indicator */}
+          <div className="absolute inset-x-0 bottom-0 h-2 bg-[#072030]/85 flex items-center justify-end pr-1.5">
+            <span className="text-[7.5px] font-mono-num text-[#74bce0]/85 uppercase">вода</span>
+          </div>
+          {/* Drilled channel cutout */}
           <div
-            className="h-full bg-gradient-to-r from-[#2c8cb8] via-[#5bbce6] to-[#c4f0ff] transition-[width] duration-75"
+            className="absolute top-0 left-1/2 -translate-x-1/2 bg-[#091820]/90 border-x border-[#9be0ff]/55 transition-[height] duration-75"
+            style={{
+              width: `${Math.max(16, Math.round((selectedDiameterMm / 180) * 34))}px`,
+              height: `${pct}%`,
+            }}
+          />
+          <div
+            className="absolute bottom-0 left-0 h-1 bg-gradient-to-r from-[#2c8cb8] via-[#7cd4f5] to-[#d9f5ff] transition-[width] duration-75"
             style={{ width: `${pct}%` }}
           />
         </div>

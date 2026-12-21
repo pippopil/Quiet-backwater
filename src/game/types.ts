@@ -54,6 +54,13 @@ export type FishBehaviorStyle =
   | 'cautious_nibbler' // карась, лещ, линь, плотва — осторожные подъёмы и уход в камыш
   | 'jerky_striker';   // окунь, судак, голавль, язь, хариус — резкие короткие толчки и тряска головой
 
+export type UniqueFishBehavior =
+  | 'suction_anchor'   // речная минога — присасывается к камням на струе
+  | 'phantom_sprinter' // вырезуб — сверхбыстрые броски по течению со сменой курса
+  | 'boulder_acrobat'  // рубиновый ленок — серии свечек над водой подряд
+  | 'current_glider'   // муксун — подставляет бок течению, экономя силы
+  | 'surface_skitter'; // царская шемая — глиссирование у поверхности с частой тряской
+
 export interface FishSpecies {
   id: string;
   name: string;
@@ -94,6 +101,8 @@ export interface FishSpecies {
   isRareSpecial?: boolean; // Exclusive ultra-rare high-value fish for a specific water body
   rarityWeight?: number; // Selection weight multiplier (e.g. 0.045..0.075)
   exclusiveWaterId?: string;
+  uniqueBehavior?: UniqueFishBehavior;
+  behaviorDescription?: string;
   // Visual anatomy for realistic SVG & 3D mesh
   bodyShape: FishBodyShape;
   backColor: string;
@@ -286,6 +295,8 @@ export interface EchoSounderItem {
   showDeepPits: boolean;
   showThermocline: boolean;
   showSpeciesHint: boolean;
+  showSideScan?: boolean;
+  acousticPing?: boolean;
   description: string;
 }
 
@@ -371,6 +382,21 @@ export interface ActiveTipUp {
   hookedTrophyRank?: 'common' | 'large' | 'trophy' | 'legendary';
 }
 
+export type AugerDiameterMm = 100 | 130 | 150 | 180;
+
+export interface ActiveNodderRod {
+  id: string;
+  holeId: string;
+  status: 'watching' | 'nibble' | 'bite_lift' | 'bite_dip';
+  deflection: number; // -1 (deep dip) .. +1 (sharp lift)
+  biteTimerSec: number;
+  hookWindowSec: number;
+  hookedSpeciesId?: string;
+  hookedWeightKg?: number;
+  hookedLengthCm?: number;
+  hookedTrophyRank?: 'common' | 'large' | 'trophy' | 'legendary';
+}
+
 export interface VehicleSpec {
   id: VehicleClass;
   name: string;
@@ -407,6 +433,8 @@ export interface GroundbaitBatch {
   portions: number;
 }
 
+export type WindDirection = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
+
 export interface WeatherState {
   season: Season;
   condition: WeatherCondition;
@@ -416,7 +444,9 @@ export interface WeatherState {
   waterTempC: number;
   pressureMmHg: number;
   pressureTrend: 'rising' | 'steady' | 'falling';
+  pressureDeltaMmHg?: number; // barometric jump vs previous weather shift
   windSpeedMs: number;
+  windDirection?: WindDirection;
   dayNumber: number;
 }
 
@@ -428,11 +458,26 @@ export interface CaughtFish {
   lengthCm: number;
   waterId: string;
   waterName: string;
+  spotLabel?: string;
+  depthM?: number;
   caughtAt: string;
+  caughtDateIso?: string;
   trophyRank: 'common' | 'large' | 'trophy' | 'legendary';
   marketPrice: number;
   xpEarned: number;
   isNewRecord: boolean;
+}
+
+export interface DiaryCatchEntry {
+  uid: string;
+  weightKg: number;
+  lengthCm: number;
+  waterName: string;
+  spotLabel?: string;
+  depthM?: number;
+  caughtAt: string;
+  caughtDateIso?: string;
+  trophyRank: 'common' | 'large' | 'trophy' | 'legendary';
 }
 
 export interface DiaryRecord {
@@ -441,8 +486,12 @@ export interface DiaryRecord {
   maxWeightKg: number;
   maxLengthCm: number;
   bestWaterName: string;
+  bestSpotLabel?: string;
+  bestDepthM?: number;
   bestCaughtAt: string;
+  bestDateIso?: string;
   bestTrophyRank: 'common' | 'large' | 'trophy' | 'legendary';
+  topCatches?: DiaryCatchEntry[];
 }
 
 export interface JobSpec {
@@ -723,5 +772,21 @@ export interface PlayerSaveState {
   ownedEchoSounderIds?: string[];
   equippedEchoSounderId?: string;
   anglerVoiceEnabled?: boolean;
+  claimedAchievementIds?: string[];
+  totalCrayfishCaught?: number;
+  tournamentState?: TournamentSaveState;
   updateSchemaVersion?: number;
+}
+
+export interface TournamentSaveState {
+  weekKey: string;
+  totalWeightKg: number;
+  bestWeightKg: number;
+  predatorWeightKg: number;
+  rareScore: number;
+  fishCount: number;
+  caughtSpeciesIds: string[];
+  claimedMoneyRubles: number;
+  claimedXp: number;
+  claimedBestRank?: number;
 }

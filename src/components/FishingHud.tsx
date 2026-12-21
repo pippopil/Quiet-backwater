@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Anchor,
+  Bell,
   BookOpen,
   Camera,
   Check,
@@ -12,6 +13,7 @@ import {
   Fish,
   Flag,
   Flame,
+  Flashlight,
   Gauge,
   Home,
   LayoutGrid,
@@ -53,9 +55,18 @@ import {
   formatTimeHours,
   getLureDepthProfile,
 } from '../game/fishingEngine';
+import {
+  WIND_DIRECTION_ARROWS,
+  WIND_DIRECTION_LABELS,
+  computeHourlyBiteCurve,
+  describePressureJump,
+  formatPressureDelta,
+  getWindDirectionEffectLabel,
+} from '../game/weatherDynamics';
 import type { SpotActivityEvaluation, WaterZoneEvaluation } from '../game/fishMigration';
 import type {
   ActiveFightState,
+  ActiveNodderRod,
   CameraMode,
   FishingPhase,
   PlayerSaveState,
@@ -389,6 +400,18 @@ interface FishingHudProps {
   crayfishBaits?: Array<{ id: string; name: string; count: number }>;
   currentZoneLabel?: string;
   currentSpeed?: number;
+  headlampMode?: 'off' | 'flood' | 'beam';
+  headlampPower?: number;
+  onSetHeadlamp?: (mode: 'off' | 'flood' | 'beam', power: number) => void;
+  secondaryRod?: {
+    deployed: boolean;
+    phase: 'idle' | 'waiting' | 'biting';
+    distanceM: number;
+    hookedLabel?: string;
+  };
+  onDeploySecondaryRod?: () => void;
+  onRetrieveSecondaryRod?: () => void;
+  onHookSecondaryRod?: () => void;
   onToggleCamera: () => void;
   onToggleRodEquipped: () => void;
   onOpenPhotoMode: () => void;
@@ -399,7 +422,7 @@ interface FishingHudProps {
   equippedEchoSounder?: EchoSounderItem | null;
   sonarProfile?: SonarProfile | null;
   onGoHome: () => void;
-  onOpenHub: (tab?: 'waters' | 'quests' | 'shop' | 'market' | 'craft' | 'work') => void;
+  onOpenHub: (tab?: 'waters' | 'quests' | 'achievements' | 'tournaments' | 'shop' | 'market' | 'craft' | 'work') => void;
   onOpenDiary: () => void;
   onRentOrBoardBoat: () => void;
   onToggleBoatAnchor: () => void;
@@ -409,6 +432,9 @@ interface FishingHudProps {
   onToggleIceTent: () => void;
   onIceJig: () => void;
   onPlaceTipUp?: (liveBaitId: string) => void;
+  nodderRod?: ActiveNodderRod | null;
+  onToggleNodderRod?: () => void;
+  onHookNodderRod?: () => void;
   onCheckFlaggedTipUp?: () => void;
   onPlaceCrayfishTrap?: (baitId: string) => void;
   onCheckReadyCrayfishTrap?: () => void;
@@ -463,6 +489,16 @@ export function FishingHud({
   crayfishBaits = [],
   currentZoneLabel = '',
   currentSpeed = 0,
+  headlampMode = 'off',
+  headlampPower = 0.85,
+  onSetHeadlamp,
+  secondaryRod,
+  onDeploySecondaryRod,
+  onRetrieveSecondaryRod,
+  onHookSecondaryRod,
+  nodderRod,
+  onToggleNodderRod,
+  onHookNodderRod,
   onToggleCamera,
   onToggleRodEquipped,
   onOpenPhotoMode,
@@ -717,15 +753,75 @@ export function FishingHud({
               <div className="flex items-center justify-between gap-2 text-[#b8ccbc] font-mono-num">
                 <span>{WEATHER_LABELS[save.weather.condition]}</span>
                 <span className="inline-flex items-center gap-1">
-                  <Wind className="w-3 h-3" /> {save.weather.windSpeedMs} м/с
+                  <Wind className="w-3 h-3" />
+                  {save.weather.windSpeedMs} м/с
+                  {save.weather.windDirection && (
+                    <span className="text-[#8ad8ec] font-semibold ml-0.5">
+                      {WIND_DIRECTION_LABELS[save.weather.windDirection]} {WIND_DIRECTION_ARROWS[save.weather.windDirection]}
+                    </span>
+                  )}
                 </span>
               </div>
+              {save.weather.windDirection && (
+                <div className="text-[10px] text-[#9eb9c4] flex items-center justify-between gap-2">
+                  <span>Ветер: {getWindDirectionEffectLabel(save.weather.windDirection)}</span>
+                </div>
+              )}
               <div className="flex items-center justify-between gap-2 text-[#b8ccbc] font-mono-num">
                 <span className="inline-flex items-center gap-1">
                   <Gauge className="w-3 h-3" /> {save.weather.pressureMmHg} мм {pressureArrow}
                 </span>
                 <span className="text-[#8be0ad] font-semibold">Клёв: {forecast.percent}%</span>
               </div>
+              {(() => {
+                const jump = describePressureJump(save.weather.pressureDeltaMmHg);
+                const jumpColor =
+                  jump.tone === 'warn'
+                    ? 'text-[#ff9c7a]'
+                    : jump.tone === 'good'
+                      ? 'text-[#8be0ad]'
+                      : 'text-[#e8c673]';
+                const curve = computeHourlyBiteCurve(save.weather, water);
+                return (
+                  <div className="pt-1 border-t border-white/10 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono-num">
+                      <span className="text-[#a8bfb0]">Скачок: {formatPressureDelta(save.weather.pressureDeltaMmHg)}</span>
+                      <span className={`font-semibold ${jumpColor}`}>{jump.label}</span>
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between text-[9.5px] text-[#95b0a2] mb-0.5">
+                        <span>Активность клёва по часам</span>
+                        <span className="font-mono-num text-[#d8e8dc]">00 · 12 · 23</span>
+                      </div>
+                      <div
+                        data-testid="hud-hourly-bite-chart"
+                        className="flex items-end gap-[2px] h-8 px-1 pt-1 rounded-md bg-black/30 border border-white/10"
+                      >
+                        {curve.map((pt) => {
+                          const barColor = pt.isCurrent
+                            ? '#ffd466'
+                            : pt.activity >= 70
+                              ? '#65d696'
+                              : pt.activity >= 48
+                                ? '#6fb6c9'
+                                : '#5e6f78';
+                          return (
+                            <div
+                              key={pt.hour}
+                              title={`${pt.label}: ${pt.activity}%`}
+                              className="flex-1 rounded-t-[1px]"
+                              style={{
+                                height: `${Math.max(16, pt.activity)}%`,
+                                backgroundColor: barColor,
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
               {waterZone && (
                 <div className="pt-1.5 border-t border-white/10 text-[10px] leading-snug">
                   <span data-testid="hud-water-zone" className="font-semibold text-[#8ed8e6]">
@@ -1095,6 +1191,61 @@ export function FishingHud({
             </button>
           )}
 
+          {secondaryRod?.deployed && secondaryRod.phase === 'biting' && onHookSecondaryRod && phase !== 'fighting' && (
+            <button
+              type="button"
+              data-testid="secondary-rod-bite-btn"
+              onClick={onHookSecondaryRod}
+              className="rounded-xl px-3 py-1.5 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] border border-[#fff0b8] shadow-lg animate-pulse"
+            >
+              <Bell className="w-3.5 h-3.5 shrink-0" />
+              <span>ДОНКА #2! Подсечь</span>
+            </button>
+          )}
+
+          {nodderRod && iceAvailable && onHookNodderRod && phase !== 'fighting' && (() => {
+            const isBite = nodderRod.status === 'bite_lift' || nodderRod.status === 'bite_dip';
+            const isNibble = nodderRod.status === 'nibble';
+            const tipY = 14 - nodderRod.deflection * 10;
+            return (
+              <button
+                type="button"
+                data-testid="nodder-rod-widget"
+                onClick={isBite ? onHookNodderRod : onToggleNodderRod}
+                className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold flex items-center gap-2 cursor-pointer border shadow-lg transition-colors ${
+                  isBite
+                    ? 'bg-[#2a86b3] hover:bg-[#359ed1] text-white border-[#c8f0ff] animate-pulse'
+                    : isNibble
+                      ? 'bg-[#173342]/95 text-[#ffe1a6] border-[#f0b958]/70'
+                      : 'bg-[#0e202b]/90 text-[#b4d9eb] border-[#7fd2f5]/35 hover:border-[#7fd2f5]/65'
+                }`}
+                title={isBite ? 'Подсечь на кивок!' : 'Убрать зимнюю удочку с кивком'}
+              >
+                <svg width="34" height="28" viewBox="0 0 34 28" aria-hidden="true" className="shrink-0">
+                  <line x1="2" y1="14" x2="14" y2="14" stroke="#8fb8cc" strokeWidth="2.5" strokeLinecap="round" />
+                  <path
+                    d={`M 14 14 Q 23 ${14 - nodderRod.deflection * 4} 31 ${tipY}`}
+                    fill="none"
+                    stroke={isBite ? '#ff7043' : isNibble ? '#ffd466' : '#a8e6ff'}
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                  />
+                  <circle cx="31" cy={tipY} r="2.6" fill={isBite ? '#ff5722' : '#ffd466'} />
+                  <line x1="31" y1={tipY} x2="31" y2="27" stroke="rgba(220,245,255,0.55)" strokeWidth="1" />
+                </svg>
+                <span>
+                  {isBite
+                    ? nodderRod.status === 'bite_lift'
+                      ? 'КИВОК ВВЕРХ! Подсечь'
+                      : 'КИВОК ВНИЗ! Подсечь'
+                    : isNibble
+                      ? 'Шевелит кивок...'
+                      : 'Кивок в лунке'}
+                </span>
+              </button>
+            );
+          })()}
+
           {phase === 'idle' && (
             <div className="relative z-40 flex items-center gap-1.5">
               <button
@@ -1164,6 +1315,23 @@ export function FishingHud({
                         >
                           <Tent className="w-3.5 h-3.5 shrink-0" />
                           <span>{insideTent ? 'Убрать палатку' : 'Поставить палатку'}</span>
+                        </button>
+                      )}
+
+                      {iceHoleDrilled && onToggleNodderRod && (
+                        <button
+                          type="button"
+                          data-testid="ice-nodder-btn"
+                          onClick={() => {
+                            setActionsOpen(false);
+                            onToggleNodderRod();
+                          }}
+                          className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
+                            nodderRod ? 'text-[#ffd466]' : 'text-[#a8e5ff]'
+                          }`}
+                        >
+                          <Snowflake className="w-3.5 h-3.5 shrink-0" />
+                          <span>{nodderRod ? 'Убрать удочку с кивком' : 'Удочка с кивком'}</span>
                         </button>
                       )}
 
@@ -1376,6 +1544,80 @@ export function FishingHud({
                         </span>
                       </button>
                     </>
+                  )}
+
+                  {onSetHeadlamp && (
+                    <div className="rounded-lg bg-white/5 px-2.5 py-2 space-y-1.5 border border-white/8">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#f3dfb0]">
+                        <span className="flex items-center gap-1.5">
+                          <Flashlight className="w-3.5 h-3.5 text-[#f0c766] shrink-0" />
+                          Фонарик
+                        </span>
+                        <span className="text-[10px] font-mono-num text-[#9eb4a5]">
+                          {headlampMode === 'off' ? 'Выкл' : `${Math.round(headlampPower * 100)}%`}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {([
+                          { id: 'off', label: 'Выкл' },
+                          { id: 'flood', label: 'Широкий' },
+                          { id: 'beam', label: 'Дальний' },
+                        ] as const).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            data-testid={`headlamp-${m.id}`}
+                            onClick={() => onSetHeadlamp(m.id, headlampPower)}
+                            className={`px-1.5 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                              headlampMode === m.id
+                                ? 'bg-[#d49a38] text-[#111914]'
+                                : 'bg-white/8 text-[#c9d9cd] hover:bg-white/14'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                      {headlampMode !== 'off' && (
+                        <input
+                          type="range"
+                          min={0.35}
+                          max={1.4}
+                          step={0.05}
+                          value={headlampPower}
+                          aria-label="Яркость фонарика"
+                          onChange={(e) => onSetHeadlamp(headlampMode, Number(e.target.value))}
+                          className="w-full accent-[#e8bc5c] cursor-pointer"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {!iceAvailable && onDeploySecondaryRod && onRetrieveSecondaryRod && (
+                    <button
+                      type="button"
+                      data-testid="secondary-rod-toggle-btn"
+                      onClick={() => {
+                        if (secondaryRod?.deployed) {
+                          onRetrieveSecondaryRod();
+                        } else {
+                          onDeploySecondaryRod();
+                        }
+                        setActionsOpen(false);
+                      }}
+                      className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center justify-between gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
+                        secondaryRod?.deployed ? 'text-[#8ef0b2]' : 'text-[#e8d9b4]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Bell className="w-3.5 h-3.5 shrink-0 text-[#e8bc5c]" />
+                        <span>
+                          {secondaryRod?.deployed
+                            ? `Вынуть донку #2 (${secondaryRod.distanceM} м)`
+                            : 'Поставить 2-ю донку'}
+                        </span>
+                      </span>
+                    </button>
                   )}
 
                   {onTalkToNpc && (

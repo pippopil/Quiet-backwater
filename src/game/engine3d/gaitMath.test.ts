@@ -32,3 +32,11 @@ test('carrying rod steadies right arm while left arm continues natural counter-s
   assert.ok(Math.abs(a.leftShoulderX - b.leftShoulderX) > 0.25);
   assert.ok(Math.abs(a.rightShoulderX - b.rightShoulderX) < 0.16);
 });
+
+test('relaxed upright stance eliminates zombie forward hunch and abducts arms naturally', () => {
+  const idle = computeHumanGaitPose(0, 0.0, 1.2, 0, 0, false);
+  assert.ok(idle.torsoPitchX < 0.04, `Idle torso pitch should be upright, got ${idle.torsoPitchX}`);
+  assert.ok(idle.rightShoulderZ > 0.05 && idle.leftShoulderZ < -0.05);
+  assert.ok(Math.abs(idle.rightElbowZ) > 0.02 && Math.abs(idle.leftElbowZ) > 0.02);
+  assert.ok(Number.isFinite(idle.headIdleYawY) && Number.isFinite(idle.clavicleBreathY));
+});

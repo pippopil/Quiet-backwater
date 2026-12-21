@@ -1,9 +1,13 @@
 import type { Season, TerrainType, TimeOfDay, VehicleClass, WeatherCondition } from './types';
 import {
   NatureAmbienceController,
+  type AnglerCueContext,
   type AnglerCueKind,
+  type FishSplashSize,
   type FootstepSurface,
 } from './audioAmbience';
+
+export type { AnglerCueContext, AnglerCueKind, FishSplashSize };
 
 export interface EngineAudioTelemetry {
   terrain?: TerrainType;
@@ -55,6 +59,25 @@ class ProceduralSoundEngine {
 
   public setVoiceEnabled(enabled: boolean): void {
     this.voiceEnabled = enabled;
+    if (enabled) {
+      this.ambience.unlockSpeech();
+    } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public unlockVoice(): void {
+    if (!this.muted && this.voiceEnabled) {
+      this.ambience.unlockSpeech();
+    }
+  }
+
+  public setOnAnglerPhrase(cb: ((phrase: string, kind: AnglerCueKind) => void) | null): void {
+    this.ambience.setOnPhrase(cb);
   }
 
   public isVoiceEnabled(): boolean {
@@ -93,10 +116,16 @@ class ProceduralSoundEngine {
     this.ambience.playFootstep(ctx, surface, speedNorm);
   }
 
-  public playAnglerCue(kind: AnglerCueKind): string | null {
+  public playFishSplash(size: FishSplashSize = 'medium', pan = 0): void {
     const ctx = this.ensureContext();
-    if (!ctx || !this.voiceEnabled) return null;
-    return this.ambience.playAnglerCue(ctx, kind, true);
+    if (!ctx) return;
+    this.ambience.playFishSplash(ctx, size, pan);
+  }
+
+  public playAnglerCue(kind: AnglerCueKind, context?: AnglerCueContext): string | null {
+    if (this.muted || !this.voiceEnabled) return null;
+    const ctx = this.ensureContext();
+    return this.ambience.playAnglerCue(ctx, kind, true, context);
   }
 
   public toggleMute(): boolean {
@@ -179,6 +208,34 @@ class ProceduralSoundEngine {
       this.connectToOutput(ctx, gain, pan);
       osc.start(now + idx * 0.09);
       osc.stop(now + idx * 0.09 + 0.25);
+    });
+  }
+
+  public playFeederBell(pan = 0.55): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Authentic clip-on twin brass feeder bell («колокольчик») jingle
+    const strikes = [0, 0.075, 0.16, 0.245, 0.34];
+    strikes.forEach((offset, idx) => {
+      const t = now + offset;
+      const amp = idx === 0 || idx === 3 ? 0.14 : 0.095;
+      [2520, 3260, 4420].forEach((freq, partial) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = partial === 0 ? 'sine' : 'triangle';
+        const detune = (Math.random() - 0.5) * 40;
+        osc.frequency.setValueAtTime(freq + detune, t);
+        const pAmp = amp * (partial === 0 ? 1 : partial === 1 ? 0.5 : 0.25);
+        const decay = partial === 0 ? 0.32 : 0.2;
+        gain.gain.setValueAtTime(0.0004, t);
+        gain.gain.linearRampToValueAtTime(pAmp, t + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.0004, t + decay);
+        osc.connect(gain);
+        this.connectToOutput(ctx, gain, pan);
+        osc.start(t);
+        osc.stop(t + decay + 0.02);
+      });
     });
   }
 
@@ -580,6 +637,44 @@ class ProceduralSoundEngine {
     this.engineFilter = null;
     this.roadNoiseGain = null;
     this.roadNoiseFilter = null;
+  }
+
+  public playSonarPing(depthM: number, hasFish = false): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    const clampedDepth = Math.max(1, Math.min(40, depthM));
+    const baseFreq = hasFish ? 1480 : 1220 - Math.min(340, clampedDepth * 14);
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.94, now + 0.14);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(hasFish ? 0.095 : 0.065, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + (hasFish ? 0.22 : 0.16));
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.24);
+
+    if (hasFish) {
+      // Soft secondary echo confirming fish return
+      const echo = ctx.createOscillator();
+      const eg = ctx.createGain();
+      const echoDelay = Math.min(0.24, 0.07 + clampedDepth * 0.005);
+      echo.type = 'sine';
+      echo.frequency.setValueAtTime(baseFreq * 1.18, now + echoDelay);
+      eg.gain.setValueAtTime(0.0001, now + echoDelay);
+      eg.gain.linearRampToValueAtTime(0.055, now + echoDelay + 0.01);
+      eg.gain.exponentialRampToValueAtTime(0.0001, now + echoDelay + 0.12);
+      echo.connect(eg);
+      eg.connect(ctx.destination);
+      echo.start(now + echoDelay);
+      echo.stop(now + echoDelay + 0.14);
+    }
   }
 }
 

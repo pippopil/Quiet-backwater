@@ -15,10 +15,12 @@ test('echo sounder catalog has 5 ascending tiers with progressive capabilities',
     assert.ok(ECHO_SOUNDERS[i].maxDepthM > ECHO_SOUNDERS[i - 1].maxDepthM);
   }
   assert.equal(ECHO_SOUNDER_BY_ID['sonar_pocket'].showFishDots, false);
+  assert.equal(ECHO_SOUNDER_BY_ID['sonar_pocket'].acousticPing, true);
   assert.equal(ECHO_SOUNDER_BY_ID['sonar_river'].showFishDots, true);
   assert.equal(ECHO_SOUNDER_BY_ID['sonar_dual'].showFishArcs, true);
   assert.equal(ECHO_SOUNDER_BY_ID['sonar_pitfinder'].showDeepPits, true);
   assert.equal(ECHO_SOUNDER_BY_ID['sonar_sidescan'].showSpeciesHint, true);
+  assert.equal(ECHO_SOUNDER_BY_ID['sonar_sidescan'].showSideScan, true);
 });
 
 test('deep catfish pits deepen water, flag sonar catfish signals, and boost bottom feeder bite score', () => {
@@ -36,6 +38,9 @@ test('deep catfish pits deepen water, flag sonar catfish signals, and boost bott
   assert.equal(profile.inPit, true);
   assert.equal(profile.hasCatfishSignal, true);
   assert.equal(profile.bottomSamples.length, 32);
+  assert.equal(profile.sideScanLeft?.length, 24);
+  assert.equal(profile.sideScanRight?.length, 24);
+  assert.equal(profile.sideScanPitSide, 'center');
 
   assert.ok(BAIT_BY_ID['chicken_liver']);
   assert.ok(BAIT_BY_ID['catfish_pellet']);

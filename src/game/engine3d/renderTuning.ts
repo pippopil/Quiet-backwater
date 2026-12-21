@@ -264,21 +264,21 @@ export function getGraphicsQualityProfile(
   if (quality === 'balanced') {
     return {
       quality: 'balanced',
-      label: 'Средняя',
-      maxDpr: 1.5,
+      label: 'Высокая (моб.)',
+      maxDpr: 1.75,
       usePostProcessing: !isSoftwareGl,
-      shadowMapSize: 1024,
-      targetFps: 45,
-      minFrameMs: 1000 / 48,
-      enableBloom: false,
+      shadowMapSize: isSoftwareGl ? 1024 : 2048,
+      targetFps: 60,
+      minFrameMs: 0,
+      enableBloom: !isSoftwareGl,
     };
   }
   return {
     quality: 'high',
-    label: 'Высокая',
+    label: 'Ультра',
     maxDpr: 2.0,
     usePostProcessing: !isSoftwareGl,
-    shadowMapSize: isSoftwareGl ? 1024 : 2048,
+    shadowMapSize: isSoftwareGl ? 1024 : 4096,
     targetFps: 60,
     minFrameMs: 0,
     enableBloom: !isSoftwareGl,

@@ -198,6 +198,9 @@ export interface SonarProfile {
   waterTempC: number;
   hasCatfishSignal: boolean;
   castTargetLabel: string;
+  sideScanLeft?: number[]; // length 24 bottom reflectivity 0..1
+  sideScanRight?: number[]; // length 24 bottom reflectivity 0..1
+  sideScanPitSide?: 'left' | 'right' | 'center' | null;
 }
 
 export function buildSonarProfile(
@@ -221,6 +224,8 @@ export function buildSonarProfile(
   const len = Math.hypot(dx, dz) || 1;
   const dirX = dx / len;
   const dirZ = dz / len;
+  const rightX = -dirZ;
+  const rightZ = dirX;
   const scanHalf = Math.min(sonar.scanRangeM * 0.5, 22);
 
   let maxSampleDepth = baseDepthM + 1.5;
@@ -275,6 +280,41 @@ export function buildSonarProfile(
     }
   }
 
+  // Lateral SideScan reflectivity (left/right channels perpendicular to cast line)
+  let sideScanLeft: number[] | undefined;
+  let sideScanRight: number[] | undefined;
+  let sideScanPitSide: SonarProfile['sideScanPitSide'] = null;
+
+  if (sonar.showSideScan) {
+    const sideCount = 24;
+    sideScanLeft = [];
+    sideScanRight = [];
+    let leftPitHits = 0;
+    let rightPitHits = 0;
+    const lateralRange = Math.min(28, sonar.scanRangeM * 0.52);
+
+    for (let i = 0; i < sideCount; i++) {
+      const frac = (i + 1) / sideCount;
+      const dLat = frac * lateralRange;
+      const evL = evaluateDepthAtPoint(water, worldX - rightX * dLat, worldZ - rightZ * dLat, baseDepthM);
+      const evR = evaluateDepthAtPoint(water, worldX + rightX * dLat, worldZ + rightZ * dLat, baseDepthM);
+
+      const ridgeL = Math.max(0, Math.sin(frac * 18 + worldX * 0.25 + elapsedSec * 0.2)) * 0.22;
+      const ridgeR = Math.max(0, Math.cos(frac * 16 + worldZ * 0.22 + elapsedSec * 0.2)) * 0.22;
+      const lVal = Math.min(1, 0.22 + evL.pitProximity * 0.55 + (evL.inPit ? 0.28 : 0) + ridgeL);
+      const rVal = Math.min(1, 0.22 + evR.pitProximity * 0.55 + (evR.inPit ? 0.28 : 0) + ridgeR);
+
+      if (evL.inPit) leftPitHits++;
+      if (evR.inPit) rightPitHits++;
+      sideScanLeft.push(Math.round(lVal * 100) / 100);
+      sideScanRight.push(Math.round(rVal * 100) / 100);
+    }
+
+    if (centerEval.inPit) sideScanPitSide = 'center';
+    else if (leftPitHits > rightPitHits && leftPitHits > 0) sideScanPitSide = 'left';
+    else if (rightPitHits > 0) sideScanPitSide = 'right';
+  }
+
   const thermoclineFrac =
     sonar.showThermocline && centerEval.depthM >= 4.2
       ? Math.max(0.32, Math.min(0.68, 0.48 + (waterTempC - 14) * 0.008))
@@ -300,5 +340,8 @@ export function buildSonarProfile(
         : centerEval.depthM >= 5.5
           ? 'Свал / глубина'
           : 'Бровка / плато',
+    sideScanLeft,
+    sideScanRight,
+    sideScanPitSide,
   };
 }
