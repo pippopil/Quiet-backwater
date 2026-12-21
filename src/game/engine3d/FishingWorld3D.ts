@@ -49,6 +49,7 @@ import {
   applyWindSway,
   createAtmosphericSkyMaterial,
   createRealisticWaterMaterial,
+  sampleWaterWaveHeight,
 } from './shaders';
 import { createTextureBundle, type TextureBundle } from './textures';
 import {
@@ -1139,7 +1140,8 @@ export class FishingWorld3D {
 
     // Lifelike moored wooden clinker rowboat («лодка-плоскодонка») floating in left cove off the pier head
     this.mooredBoat = createMooredRowboat(this.textures.woodMap, this.textures.woodNormal);
-    this.mooredBoat.position.set(-5.2, 0.04, -13.4);
+    this.mooredBoat.rotation.order = 'YXZ';
+    this.mooredBoat.position.set(-5.2, 0.1, -13.4);
     this.mooredBoat.rotation.y = -2.45;
     this.fishingGroup.add(this.mooredBoat);
 
@@ -4756,11 +4758,39 @@ export class FishingWorld3D {
   private updateFishingScene(dt: number): void {
     const sync = this.fishingSync;
 
-    // Gentle wave-driven buoyancy & pitch/roll on the moored wooden rowboat
-    const waveEnergy = 0.75 + this.waterMat.uniforms.uWaveAmp.value * 2.4;
-    this.mooredBoat.position.y = 0.04 + Math.sin(this.elapsed * 1.45) * 0.032 * waveEnergy;
-    this.mooredBoat.rotation.z = Math.sin(this.elapsed * 1.15 + 0.6) * 0.034 * waveEnergy;
-    this.mooredBoat.rotation.x = Math.cos(this.elapsed * 0.95) * 0.018 * waveEnergy;
+    // Wave-synced 4-point Gerstner buoyancy on the wooden rowboat so hull rides atop crests
+    const bx = this.mooredBoat.position.x;
+    const bz = this.mooredBoat.position.z;
+    const bYaw = this.mooredBoat.rotation.y;
+    const cb = Math.cos(bYaw);
+    const sb = Math.sin(bYaw);
+    const uAmp = this.waterMat.uniforms.uWaveAmp.value;
+    const uWind = this.waterMat.uniforms.uWindSpeed.value;
+    const sampleYAtLocal = (lx: number, lz: number) => {
+      const wx = bx + lx * cb + lz * sb;
+      const wz = bz - lx * sb + lz * cb;
+      const shoreDist = Math.max(0, -lakeSignedLandDist(wx, wz));
+      const shoreDamp = THREE.MathUtils.smoothstep(shoreDist, 0.35, 9.5);
+      return sampleWaterWaveHeight(wx, wz, this.elapsed, uAmp, uWind, shoreDamp);
+    };
+    const centerY = sampleYAtLocal(0, 0);
+    const bowY = sampleYAtLocal(0, 1.55);
+    const sternY = sampleYAtLocal(0, -1.55);
+    const plusXY = sampleYAtLocal(0.62, 0);
+    const minusXY = sampleYAtLocal(-0.62, 0);
+    const avgWaterY = (centerY * 2 + bowY + sternY + plusXY + minusXY) / 6;
+    const targetBoatY = avgWaterY + 0.1;
+    const targetPitch = THREE.MathUtils.clamp(-Math.atan2(bowY - sternY, 3.1) * 0.85, -0.14, 0.14);
+    const targetRoll = THREE.MathUtils.clamp(Math.atan2(plusXY - minusXY, 1.24) * 0.82, -0.16, 0.16);
+
+    this.mooredBoat.position.y = THREE.MathUtils.damp(this.mooredBoat.position.y, targetBoatY, 6.5, dt);
+    this.mooredBoat.rotation.x = THREE.MathUtils.damp(this.mooredBoat.rotation.x, targetPitch, 5.5, dt);
+    this.mooredBoat.rotation.z = THREE.MathUtils.damp(this.mooredBoat.rotation.z, targetRoll, 5.5, dt);
+
+    // Sync exact boat footprint mask so water shader never bleeds into the wooden bilge interior
+    this.waterMat.uniforms.uBoatPos.value.set(bx, bz);
+    this.waterMat.uniforms.uBoatYaw.value = bYaw;
+    this.waterMat.uniforms.uBoatActive.value = this.mooredBoat.visible ? 1.0 : 0.0;
 
     for (let i = 0; i < this.npcAnglers.length; i++) {
       if (this.talkingNpcSlot === i) {
@@ -4956,7 +4986,13 @@ export class FishingWorld3D {
           this.boatSpeed *= 0.2;
         }
         this.mooredBoat.rotation.y = this.boatHeading + Math.PI;
-        this.anglerPos.set(this.mooredBoat.position.x, 0.36, this.mooredBoat.position.z);
+        this.waterMat.uniforms.uBoatPos.value.set(this.mooredBoat.position.x, this.mooredBoat.position.z);
+        this.waterMat.uniforms.uBoatYaw.value = this.mooredBoat.rotation.y;
+        this.anglerPos.set(
+          this.mooredBoat.position.x,
+          this.mooredBoat.position.y + 0.3,
+          this.mooredBoat.position.z,
+        );
         this.anglerYaw = this.boatHeading;
         walkSpeed = 0;
         strafeSpeed = 0;
@@ -4972,7 +5008,11 @@ export class FishingWorld3D {
         }
       } else if (this.inBoat && this.boatAnchored) {
         // Seated & anchored in boat, free to aim 360° and cast directly from the boat!
-        this.anglerPos.set(this.mooredBoat.position.x, 0.36, this.mooredBoat.position.z);
+        this.anglerPos.set(
+          this.mooredBoat.position.x,
+          this.mooredBoat.position.y + 0.3,
+          this.mooredBoat.position.z,
+        );
         this.anglerVelX = 0;
         this.anglerVelZ = 0;
         walkSpeed = 0;
@@ -6167,9 +6207,9 @@ export class FishingWorld3D {
         this.skyMat.uniforms.uTime.value = this.elapsed;
         this.waterMat.uniforms.uTime.value = this.elapsed;
 
-        // Smooth continuous real-time Day-Night progression (~1 in-game hour per 45s while playing)
+        // Smooth unhurried real-time Day-Night progression (~1 in-game hour per 3 real minutes while playing)
         if (this.shellState === 'playing' && !this.photoMode) {
-          this.timeHours = (this.timeHours + fixedDt / 45.0) % 24.0;
+          this.timeHours = (this.timeHours + fixedDt / 180.0) % 24.0;
           if (this.elapsed - this.lastTimeEmitSec >= 1.2) {
             this.lastTimeEmitSec = this.elapsed;
             this.callbacks.onTimeUpdate?.(this.timeHours, hourToTimeOfDay(this.timeHours));

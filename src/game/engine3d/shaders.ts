@@ -164,6 +164,47 @@ export function createAtmosphericSkyMaterial(): THREE.ShaderMaterial {
  * water shader with TRUE sky/cloud/treeline reflections, shallow sunlit caustics,
  * physically-based Schlick Fresnel, sparkling HDR sun path, and zero shoreline clipping.
  */
+/**
+ * CPU-side match for the exact 4 Gerstner waves in createRealisticWaterMaterial.
+ * Used for realistic wave-synced boat buoyancy so the hull rides cleanly atop crests.
+ */
+export function sampleWaterWaveHeight(
+  wx: number,
+  wz: number,
+  time: number,
+  waveAmp: number,
+  windSpeed: number,
+  shoreDamp: number,
+): number {
+  const ampScale = waveAmp * Math.max(0, Math.min(1, shoreDamp));
+  if (ampScale <= 0.0001) return 0;
+  const speedScale = 0.52 + windSpeed * 0.075;
+
+  const waveY = (
+    dx: number,
+    dz: number,
+    steepness: number,
+    wavelength: number,
+    speed: number,
+  ): number => {
+    const len = Math.hypot(dx, dz) || 1;
+    const ndx = dx / len;
+    const ndz = dz / len;
+    const k = (Math.PI * 2) / wavelength;
+    const c = Math.sqrt(9.8 / k) * speed;
+    const f = k * (ndx * wx + ndz * wz - c * time);
+    const a = steepness / k;
+    return a * Math.sin(f);
+  };
+
+  return (
+    waveY(0.82, 0.57, 0.068 * ampScale * 2.1, 21.0, speedScale) +
+    waveY(-0.48, 0.87, 0.058 * ampScale * 1.9, 13.3, speedScale * 1.12) +
+    waveY(0.31, -0.95, 0.044 * ampScale * 1.8, 7.1, speedScale * 1.24) +
+    waveY(-0.92, -0.38, 0.032 * ampScale * 1.6, 4.3, speedScale * 1.38)
+  );
+}
+
 export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -193,6 +234,9 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
       uBasinC: { value: new THREE.Vector4(3.1, -0.6, 2.8, 1.4) },
       uBasinD: { value: new THREE.Vector4(0.0, 2.0, 0.0, 0.0) },
       uCurrentVec: { value: new THREE.Vector3(1.0, 0.0, 0.0) },
+      uBoatPos: { value: new THREE.Vector2(-5.2, -13.4) },
+      uBoatYaw: { value: -2.45 },
+      uBoatActive: { value: 1.0 },
     },
     vertexShader: `
       uniform float uTime;
@@ -311,6 +355,9 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
       uniform vec4 uBasinC;
       uniform vec4 uBasinD;
       uniform vec3 uCurrentVec;
+      uniform vec2 uBoatPos;
+      uniform float uBoatYaw;
+      uniform float uBoatActive;
 
       varying vec3 vWorldPos;
       varying vec3 vWaveNormal;
@@ -373,6 +420,32 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
         vec2 wp = vWorldPos.xz;
         float shoreDist = lakeWaterDist(wp);
         if (shoreDist < -0.45) discard;
+
+        // Keep boat interior 100% dry: discard water strictly inside the tapered wooden hull footprint
+        if (uBoatActive > 0.5) {
+          vec2 dBoat = wp - uBoatPos;
+          float cb = cos(uBoatYaw);
+          float sb = sin(uBoatYaw);
+          float blx = dBoat.x * cb - dBoat.y * sb;
+          float blz = dBoat.x * sb + dBoat.y * cb;
+          const float halfLen = 1.925;
+          if (blz > -halfLen + 0.06 && blz < halfLen - 0.16) {
+            float t = (blz + halfLen) / (halfLen * 2.0);
+            float hw;
+            if (t < 0.15) {
+              hw = 0.56 + (t / 0.15) * 0.14;
+            } else if (t < 0.62) {
+              hw = 0.70 + sin(((t - 0.15) / 0.47) * 1.5707963) * 0.08;
+            } else {
+              float bowT = (t - 0.62) / 0.38;
+              hw = 0.78 * pow(max(0.0, 1.0 - bowT), 1.35) + 0.02;
+            }
+            // Inset inside the outer plank wall so water stays flush against outer hull with zero gaps
+            if (abs(blx) < hw * 0.82) {
+              discard;
+            }
+          }
+        }
 
         float drift = 0.026 + uWindSpeed * 0.008;
 
