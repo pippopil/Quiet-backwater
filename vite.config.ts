@@ -6,11 +6,69 @@ import {defineConfig} from 'vite';
 
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+function readAppVersion(): string {
+  try {
+    const appUpdatePath = path.resolve(__dirname, 'src/game/appUpdate.ts');
+    const src = fs.readFileSync(appUpdatePath, 'utf-8');
+    const match = src.match(/export\s+const\s+APP_VERSION\s*=\s*['"]([^'"]+)['"]/);
+    if (match?.[1]) return match[1];
+  } catch {
+    // Fallback below
+  }
+  return '2.5.0';
+}
+
+export default defineConfig(({ command }) => {
+  const appVersion = readAppVersion();
+  const builtAt = new Date().toISOString();
+  const stamp = Date.now().toString(36);
+  const buildId = command === 'build' ? `${appVersion}-${stamp}` : `dev-${appVersion}-${stamp}`;
+  const versionManifestJson = JSON.stringify(
+    {
+      version: appVersion,
+      buildId,
+      builtAt,
+    },
+    null,
+    2,
+  );
+
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+      __APP_BUILT_AT__: JSON.stringify(builtAt),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'app-version-manifest',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const reqPath = (req.url ?? '').split('?')[0];
+            if (reqPath === '/version.json') {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+              res.setHeader('Pragma', 'no-cache');
+              res.setHeader('Expires', '0');
+              res.end(versionManifestJson);
+              return;
+            }
+            next();
+          });
+        },
+        apply: () => true,
+        closeBundle(error?: Error): void {
+          if (error || command !== 'build') {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(path.resolve(distDir, 'version.json'), versionManifestJson, 'utf-8');
+          }
+        },
+      },
       VitePWA({
         registerType: 'prompt',
         injectRegister: null,
@@ -50,8 +108,24 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webp}'],
+          globIgnores: ['**/version.json'],
+          navigateFallback: null,
           cleanupOutdatedCaches: true,
           runtimeCaching: [
+            {
+              urlPattern: /\/version\.json(\?.*)?$/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'app-shell-html',
+                networkTimeoutSeconds: 4,
+                expiration: { maxEntries: 5, maxAgeSeconds: 60 * 60 * 24 * 7 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -73,7 +147,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

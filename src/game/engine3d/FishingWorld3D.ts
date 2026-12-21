@@ -3039,7 +3039,41 @@ export class FishingWorld3D {
       this.lookYawOffset = 0;
       this.angler.root.position.copy(this.anglerPos);
       this.angler.root.rotation.y = this.anglerYaw;
+      this.snapFishingCamera();
     }
+  }
+
+  public snapFishingCamera(): void {
+    const viewYaw = this.anglerYaw + this.lookYawOffset;
+    if (this.cameraMode === 'first_person') {
+      const lookDir = computeLookForward(viewYaw, this.anglerPitch);
+      this.camPosCurrent.set(this.anglerPos.x, this.anglerPos.y + 1.66, this.anglerPos.z);
+      this.camLookCurrent.set(
+        this.camPosCurrent.x + lookDir.x * 16,
+        this.camPosCurrent.y + lookDir.y * 16,
+        this.camPosCurrent.z + lookDir.z * 16,
+      );
+    } else {
+      const viewFwdX = Math.sin(viewYaw);
+      const viewFwdZ = Math.cos(viewYaw);
+      const camDist = 4.05;
+      const horizDist = camDist * Math.cos(this.anglerPitch * 0.72);
+      const vertOffset = 2.15 - Math.sin(this.anglerPitch * 0.88) * 1.85;
+      const camX = this.anglerPos.x - viewFwdX * horizDist + viewFwdZ * 0.92;
+      const camZ = this.anglerPos.z - viewFwdZ * horizDist - viewFwdX * 0.92;
+      const camMinY = Math.max(0.95, anglerGroundY(camX, camZ) + 0.78);
+      this.camPosCurrent.set(camX, Math.max(camMinY, this.anglerPos.y + vertOffset), camZ);
+      const lookDir = computeLookForward(viewYaw, this.anglerPitch * 0.85);
+      this.camLookCurrent.set(
+        this.anglerPos.x + lookDir.x * 10,
+        this.anglerPos.y + 1.35 + lookDir.y * 6.5,
+        this.anglerPos.z + lookDir.z * 10,
+      );
+    }
+    this.camera.position.copy(this.camPosCurrent);
+    this.camera.lookAt(this.camLookCurrent);
+    this.angler.bodyGroup.visible = this.cameraMode !== 'first_person';
+    this.angler.fpHandsGroup.visible = this.cameraMode === 'first_person' && this.rodEquipped;
   }
 
   public startDrivingRoute(
@@ -4834,7 +4868,22 @@ export class FishingWorld3D {
       this.camera.lookAt(0.4, 1.45, -16);
       this.angler.bodyGroup.visible = true;
       this.angler.fpHandsGroup.visible = false;
-      this.angler.updateHumanPose(dt, this.elapsed, 0, 'idle', 0, false, 0);
+      this.angler.updateHumanPose(
+        dt,
+        this.elapsed,
+        0,
+        'idle',
+        0,
+        false,
+        0,
+        0,
+        0,
+        0,
+        this.rodEquipped,
+      );
+      if (this.rodEquipped) {
+        this.angler.syncRodToHand(true, 0.04);
+      }
       this.angler.bobberMesh.visible = false;
       this.angler.lureMesh.visible = false;
       this.angler.feederMesh.visible = false;
@@ -5114,12 +5163,29 @@ export class FishingWorld3D {
     rodBend += this.strikeKick * 0.48 + this.falseStrikeKick * 0.22;
     sidePull += this.strikeKick * Math.sin(this.elapsed * 42) * 0.28;
 
-    this.angler.rodAnchor.rotation.x = THREE.MathUtils.damp(
-      this.angler.rodAnchor.rotation.x,
-      rodPitch,
-      12,
-      dt,
-    );
+    const biteWristImpulse =
+      sync.phase === 'biting'
+        ? sync.rigType === 'feeder'
+          ? Math.sin(this.elapsed * 26) * 0.075
+          : sync.rigType === 'spinning'
+            ? Math.sin(this.elapsed * 30) * 0.095
+            : Math.sin(this.elapsed * 20) * 0.045
+        : 0;
+    const extraWristPitch =
+      biteWristImpulse + this.strikeKick * 0.24 - this.falseStrikeKick * 0.42;
+
+    const useThirdPersonRodLock = this.angler.bodyGroup.visible;
+    if (useThirdPersonRodLock) {
+      this.angler.syncRodToHand(true, extraWristPitch, rodPitch);
+    } else {
+      const nextFpPitch = THREE.MathUtils.damp(
+        this.angler.rodAnchor.rotation.x,
+        rodPitch,
+        12,
+        dt,
+      );
+      this.angler.syncRodToHand(false, 0, nextFpPitch);
+    }
     this.angler.setRodBend(rodBend, sidePull);
 
     this.angler.root.updateMatrixWorld(true);
@@ -5446,7 +5512,7 @@ export class FishingWorld3D {
       this.camera.lookAt(-1.5, 1.8, -1.5);
       this.angler.bodyGroup.visible = true;
       this.angler.fpHandsGroup.visible = false;
-      this.angler.updateHumanPose(dt, this.elapsed, 0, 'idle', 0, false, 0);
+      this.angler.updateHumanPose(dt, this.elapsed, 0, 'idle', 0, false, 0, 0, 0, 0, false);
       return;
     }
 
@@ -5537,7 +5603,7 @@ export class FishingWorld3D {
 
     this.angler.root.position.copy(this.anglerPos);
     this.angler.root.rotation.y = this.anglerYaw;
-    this.angler.updateHumanPose(dt, this.elapsed, walkSpeed, 'idle', 0, false, 0, turnRate, strafeSpeed, 0);
+    this.angler.updateHumanPose(dt, this.elapsed, walkSpeed, 'idle', 0, false, 0, turnRate, strafeSpeed, 0, false);
 
     // Emit car & workbench proximity so Home HUD highlights contextual actions
     const nearCar = Math.hypot(this.anglerPos.x - 6.8, this.anglerPos.z - -4.2) < 5.8;

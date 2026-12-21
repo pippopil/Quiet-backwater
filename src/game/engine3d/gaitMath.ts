@@ -188,22 +188,31 @@ export function computeHumanGaitPose(
     leftElbowX = -0.2 - lElbowLag * 0.42 * b - (0.09 + leftUnload * 0.04) * idleWeight;
     leftElbowZ = 0.085;
   } else {
-    // Free-handed natural relaxed stride with genuine opposite arm swing, curved arc & elbow whip lag
-    const rSwing = asymmetricSwing(pL - 0.14);
-    const lSwing = asymmetricSwing(pR - 0.14);
-    const rElbowLag = Math.max(0, -Math.sin(pL - 0.48));
-    const lElbowLag = Math.max(0, -Math.sin(pR - 0.48));
+    // Free-handed natural relaxed stride: arms hang loose at sides in idle and swing freely on walk
+    // (gentle elbow bend on forward swing, straighter on backswing — never locked like holding a rod!)
+    const rSwing = asymmetricSwing(pL - 0.12);
+    const lSwing = asymmetricSwing(pR - 0.12);
+    const rForwardBend = Math.max(0, Math.sin(pL - 0.35));
+    const lForwardBend = Math.max(0, Math.sin(pR - 0.35));
 
-    rightShoulderX = 0.025 + rSwing * 0.48 * b + breath * 0.45 + organicDrift(elapsed, 0.37, 0.81, 0.19, 0.2) * 0.02 * idleWeight;
-    leftShoulderX = 0.025 + lSwing * 0.48 * b - breath * 0.45 + organicDrift(elapsed, 0.43, 0.77, 0.22, 1.9) * 0.02 * idleWeight;
-    rightShoulderY = -rSwing * 0.15 * b + 0.04 * idleWeight;
-    leftShoulderY = lSwing * 0.15 * b - 0.04 * idleWeight;
-    rightShoulderZ = 0.1 + Math.max(0, -rSwing) * 0.04 * b + breath * 0.35 + rightUnload * 0.015;
-    leftShoulderZ = -0.1 - Math.max(0, -lSwing) * 0.04 * b - breath * 0.35 - leftUnload * 0.015;
-    rightElbowX = -0.16 - rElbowLag * 0.56 * b - 0.06 * b;
-    leftElbowX = -0.16 - lElbowLag * 0.56 * b - 0.06 * b;
-    rightElbowZ = -0.055;
-    leftElbowZ = 0.055;
+    rightShoulderX =
+      0.01 +
+      rSwing * 0.44 * b +
+      breath * 0.32 +
+      organicDrift(elapsed, 0.37, 0.81, 0.19, 0.2) * 0.018 * idleWeight;
+    leftShoulderX =
+      0.01 +
+      lSwing * 0.44 * b -
+      breath * 0.32 +
+      organicDrift(elapsed, 0.43, 0.77, 0.22, 1.9) * 0.018 * idleWeight;
+    rightShoulderY = rSwing * 0.11 * b + 0.025 * idleWeight;
+    leftShoulderY = -lSwing * 0.11 * b - 0.025 * idleWeight;
+    rightShoulderZ = 0.115 + Math.max(0, -rSwing) * 0.032 * b + breath * 0.25 + rightUnload * 0.018;
+    leftShoulderZ = -0.115 - Math.max(0, -lSwing) * 0.032 * b - breath * 0.25 - leftUnload * 0.018;
+    rightElbowX = -0.09 - rForwardBend * 0.26 * b - 0.04 * b;
+    leftElbowX = -0.09 - lForwardBend * 0.26 * b - 0.04 * b;
+    rightElbowZ = -0.045;
+    leftElbowZ = 0.045;
   }
 
   // Organic lingering head glances across water & occasional downward glance at bobber/rod

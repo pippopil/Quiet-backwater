@@ -13,6 +13,7 @@ import { PauseModal } from './components/PauseModal';
 import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 import { SpearfishingHud } from './components/SpearfishingHud';
 import { TitleScreen } from './components/TitleScreen';
+import { WaterTransitionOverlay } from './components/WaterTransitionOverlay';
 import { WorldHubModal, type HubTab } from './components/WorldHubModal';
 import { getNpcsForWater } from './game/npcDialogue';
 import {
@@ -229,6 +230,24 @@ export default function App() {
   // In-app update manager (preserves all user data & history across updates)
   const appUpdater = useAppUpdater(save);
   const [dismissedUpdateBanner, setDismissedUpdateBanner] = useState(false);
+
+  // Smooth minimal water-body loading curtain state (prevents visible 3D pop-in)
+  const [waterTransition, setWaterTransition] = useState<{
+    visible: boolean;
+    fadingOut: boolean;
+    title: string;
+    subtitle: string;
+    progress: number;
+  }>({
+    visible: false,
+    fadingOut: false,
+    title: '',
+    subtitle: '',
+    progress: 0,
+  });
+  const transitionTimersRef = useRef<number[]>([]);
+  const transitionRafRef = useRef<number | null>(null);
+  const transitionActiveRef = useRef(false);
 
   // Live fishing state
   const [phase, setPhase] = useState<FishingPhase>('idle');
@@ -604,29 +623,110 @@ export default function App() {
     });
   }, [showToast]);
 
+  useEffect(() => {
+    return () => {
+      transitionTimersRef.current.forEach((id) => window.clearTimeout(id));
+      transitionTimersRef.current = [];
+      if (transitionRafRef.current !== null) {
+        window.cancelAnimationFrame(transitionRafRef.current);
+        transitionRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const runWaterTransition = useCallback(
+    (water: { id: string; name: string; region: string }, applySwap: () => void, afterRevealMsg?: string) => {
+      transitionTimersRef.current.forEach((id) => window.clearTimeout(id));
+      transitionTimersRef.current = [];
+      if (transitionRafRef.current !== null) {
+        window.cancelAnimationFrame(transitionRafRef.current);
+        transitionRafRef.current = null;
+      }
+
+      transitionActiveRef.current = true;
+      setWaterTransition({
+        visible: true,
+        fadingOut: false,
+        title: water.name,
+        subtitle: water.region,
+        progress: 18,
+      });
+
+      const schedule = (fn: () => void, ms: number) => {
+        const id = window.setTimeout(fn, ms);
+        transitionTimersRef.current.push(id);
+      };
+
+      // Step 1: Wait until curtain fully covers viewport before rebuilding 3D lake & forest
+      schedule(() => {
+        setWaterTransition((prev) => ({ ...prev, progress: 52 }));
+        const targetWater = WATER_BY_ID[water.id];
+        if (targetWater) {
+          worldRef.current?.setWaterBody(targetWater);
+        }
+        applySwap();
+        worldRef.current?.setSceneMode('fishing');
+        worldRef.current?.snapFishingCamera();
+
+        // Step 2: Let Three.js draw 2 complete warm-up frames behind the curtain
+        transitionRafRef.current = window.requestAnimationFrame(() => {
+          setWaterTransition((prev) => ({ ...prev, progress: 84 }));
+          transitionRafRef.current = window.requestAnimationFrame(() => {
+            transitionRafRef.current = null;
+            schedule(() => {
+              setWaterTransition((prev) => ({ ...prev, progress: 100 }));
+              schedule(() => {
+                setWaterTransition((prev) => ({ ...prev, fadingOut: true }));
+                if (afterRevealMsg) {
+                  showToast(afterRevealMsg);
+                }
+                schedule(() => {
+                  transitionActiveRef.current = false;
+                  setWaterTransition((prev) => ({ ...prev, visible: false, fadingOut: false }));
+                }, 440);
+              }, 140);
+            }, 180);
+          });
+        });
+      }, 210);
+    },
+    [showToast],
+  );
+
   const handleArrival = useCallback(
     (dest: DrivingDestination, reachedWaterId?: string) => {
       soundEngine.stopEngine();
       worldRef.current?.setDeliveryJob(false);
       setDeliveryJob(null);
-      setSceneMode('fishing');
-      worldRef.current?.setSceneMode('fishing');
       setDrivingDest(null);
 
       if (dest.type === 'water') {
         const arrivedWater = (reachedWaterId && WATER_BY_ID[reachedWaterId]) || WATER_BY_ID[dest.id];
         const arrivedId = arrivedWater ? arrivedWater.id : dest.id;
         const arrivedTitle = arrivedWater ? arrivedWater.name : dest.title;
-        setSave((prev) => ({
-          ...prev,
-          currentWaterId: arrivedId,
-          unlockedWaterIds: prev.unlockedWaterIds.includes(arrivedId)
-            ? prev.unlockedWaterIds
-            : [...prev.unlockedWaterIds, arrivedId],
-          selectedVehicleId: dest.requiredVehicle,
-        }));
-        showToast(`Вы прибыли на водоём «${arrivedTitle}». Ни хвоста, ни чешуи!`);
-      } else if (dest.type === 'work' && dest.jobId) {
+        const arrivedRegion = arrivedWater ? arrivedWater.region : dest.subtitle;
+        runWaterTransition(
+          { id: arrivedId, name: arrivedTitle, region: arrivedRegion },
+          () => {
+            setSceneMode('fishing');
+            setSave((prev) => ({
+              ...prev,
+              currentWaterId: arrivedId,
+              unlockedWaterIds: prev.unlockedWaterIds.includes(arrivedId)
+                ? prev.unlockedWaterIds
+                : [...prev.unlockedWaterIds, arrivedId],
+              selectedVehicleId: dest.requiredVehicle,
+            }));
+          },
+          `Вы прибыли на водоём «${arrivedTitle}». Ни хвоста, ни чешуи!`,
+        );
+        return;
+      }
+
+      setSceneMode('fishing');
+      worldRef.current?.setSceneMode('fishing');
+
+      if (dest.type === 'work' && dest.jobId) {
         const job = WORK_JOBS.find((j) => j.id === dest.jobId);
         if (job) {
           soundEngine.playCoin();
@@ -3166,9 +3266,13 @@ export default function App() {
   };
 
   const handleExitSpearfishing = () => {
-    setSceneMode('fishing');
-    worldRef.current?.setSceneMode('fishing');
-    showToast('Вы всплыли на берег.', 1800);
+    runWaterTransition(
+      { id: currentWater.id, name: currentWater.name, region: 'Выход на берег' },
+      () => {
+        setSceneMode('fishing');
+      },
+      'Вы всплыли на берег.',
+    );
   };
 
   const handleShootSpeargun = () => {
@@ -3542,9 +3646,14 @@ export default function App() {
           save={save}
           updateStatus={appUpdater.status}
           updateNeedRefresh={appUpdater.needRefresh}
+          updateIsApplying={appUpdater.isApplying}
+          updateIsNativeApp={appUpdater.isNativeApp}
+          updateRemoteVersion={appUpdater.remoteVersion}
+          updateErrorMessage={appUpdater.errorMessage}
           updateLastCheckLabel={appUpdater.lastCheckLabel}
           onCheckUpdates={appUpdater.checkForUpdates}
-          onApplyUpdate={appUpdater.applyUpdatePreservingData}
+          onApplyUpdate={() => appUpdater.applyUpdatePreservingData()}
+          onForceRefresh={appUpdater.forceRefreshCache}
           onRestoreSave={handleRestoreSave}
         />
       )}
@@ -3569,8 +3678,19 @@ export default function App() {
       {/* Floating In-App Update Ready Banner */}
       <AppUpdateBanner
         visible={appUpdater.needRefresh && !dismissedUpdateBanner}
+        remoteVersion={appUpdater.remoteVersion}
+        isApplying={appUpdater.isApplying}
         onApply={() => void appUpdater.applyUpdatePreservingData()}
         onDismiss={() => setDismissedUpdateBanner(true)}
+      />
+
+      {/* Minimal Water-Body Transition & Loading Curtain */}
+      <WaterTransitionOverlay
+        visible={waterTransition.visible}
+        fadingOut={waterTransition.fadingOut}
+        title={waterTransition.title}
+        subtitle={waterTransition.subtitle}
+        progress={waterTransition.progress}
       />
     </div>
   );

@@ -1,10 +1,98 @@
 import type { PlayerSaveState } from './types';
 
-export const APP_VERSION = '2.4.0';
+declare const __APP_BUILD_ID__: string | undefined;
+declare const __APP_BUILT_AT__: string | undefined;
+
+export const APP_VERSION = '2.5.0';
+export const APP_BUILD_ID =
+  typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : APP_VERSION;
+export const APP_BUILT_AT =
+  typeof __APP_BUILT_AT__ !== 'undefined' ? __APP_BUILT_AT__ : '';
+export const UPDATE_RELOAD_PARAM = '__app_updated';
 export const SAVE_SCHEMA_VERSION = 2;
 export const SAVE_KEY = 'tikhaya_zavod_3d_save_v1';
 export const SAVE_BACKUP_KEY = 'tikhaya_zavod_3d_save_backup_v1';
 export const UPDATE_HISTORY_KEY = 'tikhaya_zavod_3d_update_history_v1';
+
+export interface AppVersionManifest {
+  version: string;
+  buildId: string;
+  builtAt: string;
+}
+
+export function compareSemver(a: string, b: string): number {
+  const parseParts = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, '')
+      .split('.')
+      .map((seg) => {
+        const n = Number.parseInt(seg.replace(/[^\d].*$/, ''), 10);
+        return Number.isFinite(n) && n >= 0 ? n : 0;
+      });
+  const pa = parseParts(a);
+  const pb = parseParts(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+export function parseVersionManifest(raw: unknown): AppVersionManifest | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const version = typeof obj.version === 'string' ? obj.version.trim() : '';
+  const buildId = typeof obj.buildId === 'string' ? obj.buildId.trim() : '';
+  const builtAt = typeof obj.builtAt === 'string' ? obj.builtAt.trim() : '';
+  if (!version) return null;
+  return {
+    version,
+    buildId,
+    builtAt,
+  };
+}
+
+export function isRemoteUpdateAvailable(
+  remote: AppVersionManifest,
+  currentVersion: string = APP_VERSION,
+  currentBuildId: string = APP_BUILD_ID,
+): boolean {
+  const cmp = compareSemver(remote.version, currentVersion);
+  if (cmp > 0) return true;
+  if (cmp < 0) return false;
+  if (remote.buildId && currentBuildId && remote.buildId !== currentBuildId) {
+    return true;
+  }
+  return false;
+}
+
+export function buildCacheBustedReloadUrl(currentHref: string, stamp: number = Date.now()): string {
+  try {
+    const url = new URL(currentHref);
+    url.searchParams.set(UPDATE_RELOAD_PARAM, String(stamp));
+    return url.toString();
+  } catch {
+    const sep = currentHref.includes('?') ? '&' : '?';
+    return `${currentHref.split('#')[0]}${sep}${UPDATE_RELOAD_PARAM}=${stamp}`;
+  }
+}
+
+export function isNativeCapacitorApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap && typeof cap.isNativePlatform === 'function') {
+    try {
+      return cap.isNativePlatform() === true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 export interface SaveBackupEnvelope {
   appVersion: string;

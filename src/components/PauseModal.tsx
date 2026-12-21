@@ -24,9 +24,14 @@ interface PauseModalProps {
   save?: PlayerSaveState;
   updateStatus?: UpdateCheckStatus;
   updateNeedRefresh?: boolean;
+  updateIsApplying?: boolean;
+  updateIsNativeApp?: boolean;
+  updateRemoteVersion?: string | null;
+  updateErrorMessage?: string | null;
   updateLastCheckLabel?: string | null;
   onCheckUpdates?: () => Promise<UpdateCheckStatus>;
   onApplyUpdate?: () => Promise<void>;
+  onForceRefresh?: () => Promise<void>;
   onRestoreSave?: (restored: PlayerSaveState) => void;
 }
 
@@ -50,9 +55,14 @@ export function PauseModal({
   save,
   updateStatus = 'idle',
   updateNeedRefresh = false,
+  updateIsApplying = false,
+  updateIsNativeApp = false,
+  updateRemoteVersion = null,
+  updateErrorMessage = null,
   updateLastCheckLabel = null,
   onCheckUpdates,
   onApplyUpdate,
+  onForceRefresh,
   onRestoreSave,
 }: PauseModalProps) {
   const sensPct = Math.round(touchSensitivity * 100);
@@ -234,9 +244,14 @@ export function PauseModal({
             save={save}
             status={updateStatus}
             needRefresh={updateNeedRefresh}
+            isApplying={updateIsApplying}
+            isNativeApp={updateIsNativeApp}
+            remoteVersion={updateRemoteVersion}
+            errorMessage={updateErrorMessage}
             lastCheckLabel={updateLastCheckLabel}
             onCheckUpdates={onCheckUpdates}
             onApplyUpdate={onApplyUpdate}
+            onForceRefresh={onForceRefresh}
             onRestoreSave={onRestoreSave}
           />
         )}

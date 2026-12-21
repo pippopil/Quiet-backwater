@@ -13,9 +13,10 @@ test('walking gait produces articulated knee flexion, ankle roll, elbow swing an
   // Counter-rotation between pelvis and torso prevents robotic stiffness
   assert.ok(p.pelvisYawY * p.torsoCounterYawY <= 0);
 
-  // Free-handed arms swing in opposite phase with bent elbows
+  // Free-handed arms swing in opposite phase with relaxed natural elbow flexion
   assert.ok(Math.abs(p.leftShoulderX - p.rightShoulderX) > 0.2);
-  assert.ok(p.leftElbowX < -0.15 && p.rightElbowX < -0.15);
+  assert.ok(p.leftElbowX < -0.08 && p.rightElbowX < -0.08);
+  assert.ok(p.leftElbowX > -0.55 && p.rightElbowX > -0.55);
 });
 
 test('idle gait settles smoothly with minimal sway and unlocked relaxed knees', () => {
@@ -46,7 +47,9 @@ test('organic gait adds outward toe angles, curved arm Y rotation, accel lean, a
   const brake = computeHumanGaitPose(0.8, 1.0, 1.0, 0, 0, false, -1.5);
   assert.ok(accel.torsoPitchX > brake.torsoPitchX, 'Acceleration should lean torso forward relative to braking');
   assert.ok(accel.leftFootYawY < 0 && accel.rightFootYawY > 0, 'Feet should splay slightly outward');
-  assert.ok(Math.abs(accel.leftShoulderY - accel.rightShoulderY) > 0.04, 'Arms should rotate slightly around Y during swing');
+  assert.ok(Math.abs(accel.leftShoulderY) > 0.04 && Math.abs(accel.rightShoulderY) > 0.04, 'Arms should rotate slightly around Y during swing');
+  const oppositePhase = computeHumanGaitPose(0.8 + Math.PI, 1.0, 1.0, 0, 0, false, 1.5);
+  assert.ok(accel.leftShoulderY * oppositePhase.leftShoulderY < 0, 'Arm Y rotation should reverse on opposite stride phase');
 
   const idleA = computeHumanGaitPose(0, 0.0, 0.5, 0, 0, false);
   const idleB = computeHumanGaitPose(0, 0.0, 6.0, 0, 0, false);

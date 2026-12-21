@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   Download,
   RefreshCw,
@@ -22,9 +23,14 @@ interface AppUpdatePanelProps {
   save: PlayerSaveState;
   status: UpdateCheckStatus;
   needRefresh: boolean;
+  isApplying?: boolean;
+  isNativeApp?: boolean;
+  remoteVersion?: string | null;
+  errorMessage?: string | null;
   lastCheckLabel: string | null;
   onCheckUpdates: () => Promise<UpdateCheckStatus>;
   onApplyUpdate: () => Promise<void>;
+  onForceRefresh?: () => Promise<void>;
   onRestoreSave: (restored: PlayerSaveState) => void;
 }
 
@@ -32,9 +38,14 @@ export function AppUpdatePanel({
   save,
   status,
   needRefresh,
+  isApplying = false,
+  isNativeApp = false,
+  remoteVersion = null,
+  errorMessage = null,
   lastCheckLabel,
   onCheckUpdates,
   onApplyUpdate,
+  onForceRefresh,
   onRestoreSave,
 }: AppUpdatePanelProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -43,6 +54,12 @@ export function AppUpdatePanel({
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   const stats = countProgressItems(save);
+  const versionChangeLabel =
+    remoteVersion && remoteVersion !== APP_VERSION
+      ? `v${APP_VERSION} → v${remoteVersion}`
+      : remoteVersion
+        ? `новая сборка v${remoteVersion}`
+        : null;
 
   const handleDownloadBackup = () => {
     writeLocalBackup(save);
@@ -98,17 +115,24 @@ export function AppUpdatePanel({
           <button
             type="button"
             data-testid="apply-app-update-btn"
+            disabled={isApplying}
             onClick={() => void onApplyUpdate()}
-            className="flex-1 py-2 px-3 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+            className="flex-1 py-2 px-3 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-60 text-[#111914] font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Обновить сейчас без потери данных</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${isApplying ? 'animate-spin' : ''}`} />
+            <span>
+              {isApplying
+                ? 'Обновляем...'
+                : versionChangeLabel
+                  ? `Обновить (${versionChangeLabel})`
+                  : 'Обновить сейчас без потери данных'}
+            </span>
           </button>
         ) : (
           <button
             type="button"
             data-testid="check-app-update-btn"
-            disabled={status === 'checking'}
+            disabled={status === 'checking' || isApplying}
             onClick={() => void onCheckUpdates()}
             className="flex-1 py-2 px-3 rounded-lg bg-[#214f3b] hover:bg-[#2a654b] disabled:opacity-50 text-white font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
           >
@@ -151,25 +175,66 @@ export function AppUpdatePanel({
         />
       </div>
 
-      {status === 'up_to_date' && (
-        <div className="flex items-center gap-1.5 text-[11px] text-[#8be0ad]">
-          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-          <span>
-            Установлена актуальная версия v{APP_VERSION}
-            {lastCheckLabel ? ` (проверено в ${lastCheckLabel})` : ''}.
-          </span>
+      {status === 'up_to_date' && !needRefresh && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8be0ad]">
+          <div className="flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Установлена актуальная сборка v{APP_VERSION}
+              {lastCheckLabel ? ` (проверено в ${lastCheckLabel})` : ''}.
+            </span>
+          </div>
+          {onForceRefresh && !isNativeApp && (
+            <button
+              type="button"
+              data-testid="force-refresh-cache-btn"
+              disabled={isApplying}
+              onClick={() => void onForceRefresh()}
+              className="text-[11px] font-semibold text-[#e8bc5c] hover:text-[#f7d27a] underline underline-offset-2 cursor-pointer"
+            >
+              Обновить кэш
+            </button>
+          )}
         </div>
       )}
+
+      {status === 'error' && !needRefresh && (
+        <div className="flex items-start gap-1.5 text-[11px] text-[#f2b364] leading-snug">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <span>{errorMessage ?? 'Не удалось проверить наличие обновлений.'}</span>
+            {onForceRefresh && !isNativeApp && (
+              <button
+                type="button"
+                data-testid="force-refresh-cache-btn"
+                disabled={isApplying}
+                onClick={() => void onForceRefresh()}
+                className="ml-2 font-semibold text-[#f7d27a] underline underline-offset-2 cursor-pointer"
+              >
+                Перезагрузить без кэша
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {status === 'offline' && (
         <div className="text-[11px] text-[#f2c464]">
           Нет сети — работаем в офлайн-режиме из локального кэша.
         </div>
       )}
+
+      {isNativeApp && (
+        <div className="text-[11px] text-[#b9c8bc] bg-[#101c17] rounded-lg p-2 border border-white/10 leading-snug">
+          Вы играете в установленном APK-приложении: ресурсы вшиты внутрь файла установки. Перед переходом на новый APK сохраните кнопку «Копия» и после установки восстановите её кнопкой «Восст.».
+        </div>
+      )}
+
       {backupMsg && (
         <div className="text-[11px] text-[#a6e0be] font-medium">{backupMsg}</div>
       )}
 
-      {!isInstalled && (isInstallable || isIOS) && (
+      {!isInstalled && !isNativeApp && (isInstallable || isIOS) && (
         <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] text-[#9eb4a5]">
             Установите как приложение — обновления будут приходить автоматически.
@@ -205,28 +270,39 @@ export function AppUpdatePanel({
 
 interface UpdateBannerProps {
   visible: boolean;
+  remoteVersion?: string | null;
+  isApplying?: boolean;
   onApply: () => void;
   onDismiss: () => void;
 }
 
-export function AppUpdateBanner({ visible, onApply, onDismiss }: UpdateBannerProps) {
+export function AppUpdateBanner({
+  visible,
+  remoteVersion = null,
+  isApplying = false,
+  onApply,
+  onDismiss,
+}: UpdateBannerProps) {
   if (!visible) return null;
   return (
     <div
       data-testid="app-update-banner"
       className="fixed top-3 left-1/2 -translate-x-1/2 z-50 hud-panel-warm rounded-xl px-4 py-2.5 flex items-center gap-3 shadow-2xl border border-[#d4a853]/70 max-w-[92vw]"
     >
-      <RefreshCw className="w-4 h-4 text-[#e8bc5c] shrink-0" />
+      <RefreshCw className={`w-4 h-4 text-[#e8bc5c] shrink-0 ${isApplying ? 'animate-spin' : ''}`} />
       <div className="text-xs text-[#f2f6f2] leading-tight">
-        <div className="font-bold">Доступно обновление!</div>
+        <div className="font-bold">
+          {remoteVersion ? `Доступно обновление v${remoteVersion}!` : 'Доступно обновление!'}
+        </div>
         <div className="text-[11px] text-[#b8cab9]">Весь прогресс и история сохранятся.</div>
       </div>
       <button
         type="button"
+        disabled={isApplying}
         onClick={onApply}
-        className="px-3 py-1.5 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] font-bold text-xs whitespace-nowrap cursor-pointer"
+        className="px-3 py-1.5 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-60 text-[#111914] font-bold text-xs whitespace-nowrap cursor-pointer"
       >
-        Обновить
+        {isApplying ? 'Обновляем...' : 'Обновить'}
       </button>
       <button
         type="button"

@@ -52,6 +52,7 @@ export interface AnglerRig {
     landingNetDip?: number,
     rodEquipped?: boolean,
   ) => void;
+  syncRodToHand: (inThirdPerson: boolean, wristPitchOffset?: number, fallbackPitch?: number) => void;
 }
 
 export interface PierRig {
@@ -899,7 +900,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
 
   const buildArm = (
     side: -1 | 1,
-  ): { root: THREE.Group; elbowPivot: THREE.Group } => {
+  ): { root: THREE.Group; elbowPivot: THREE.Group; handSocket: THREE.Object3D } => {
     const armRoot = new THREE.Group();
     // Seated snugly inside the sculpted parka shoulder yoke (zero gap!)
     armRoot.position.set(side * 0.228, 0.548, 0.004);
@@ -953,7 +954,14 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     hand.position.set(side * -0.018, -0.276, 0.014);
     elbowPivot.add(hand);
 
-    return { root: armRoot, elbowPivot };
+    // Palm grip socket locked inside curled fingers for exact zero-drift rod attachment
+    const handSocket = new THREE.Object3D();
+    handSocket.position.set(side * -0.018, -0.308, 0.028);
+    // Natural handshake angle tilts rod shaft smoothly forward-up relative to forearm
+    handSocket.rotation.set(0.56, 0, 0);
+    elbowPivot.add(handSocket);
+
+    return { root: armRoot, elbowPivot, handSocket };
   };
 
   const rightArmBuild = buildArm(1);
@@ -962,6 +970,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   const leftArm = leftArmBuild.root;
   const rightElbow = rightArmBuild.elbowPivot;
   const leftElbow = leftArmBuild.elbowPivot;
+  const rightHandSocket = rightArmBuild.handSocket;
   torsoGroup.add(rightArm, leftArm);
 
   // 5. Flexible Multi-Segment 3D Fishing Rod aligned cleanly to right-hand grip
@@ -1339,6 +1348,12 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   let smoothedAccel = 0;
   let fightSurgePhase = 0;
   let reelCrankPhase = 0;
+  let poseWristPitch = 0;
+  const _socketPos = new THREE.Vector3();
+  const _socketQuat = new THREE.Quaternion();
+  const _rootInvQuat = new THREE.Quaternion();
+  const _wristQuat = new THREE.Quaternion();
+  const _xAxis = new THREE.Vector3(1, 0, 0);
 
   // Lightweight damped spring helper for organic overshoot & cushioned settle (no robotic straight-line stops!)
   const springVel = {
@@ -1434,8 +1449,10 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     let headOverrideYaw = 0;
     let headOverridePitch = 0;
 
-    if (phase === 'charging') {
-      // Athletic coiled wind-up: weight transfers onto back (right) foot, hips twist before chest
+    let targetWristPitch = 0;
+
+    if (phase === 'charging' && rodEquipped) {
+      // Athletic coiled wind-up: weight transfers onto back (right) foot, rod loads high overhead
       const coil = Math.pow(THREE.MathUtils.clamp(castPower, 0, 1), 0.9);
       leftHipTarget = -0.18 - coil * 0.14;
       rightHipTarget = 0.08 + coil * 0.1;
@@ -1446,22 +1463,24 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
       targetTorsoPitch = -0.1 - coil * 0.26;
       targetTorsoYaw = -0.22 - coil * 0.36;
       targetTorsoRoll = -0.05 - coil * 0.06;
-      targetRightArmX = -0.78 - coil * 0.82;
-      targetRightArmY = -0.18 * coil;
-      targetRightArmZ = 0.24 + coil * 0.08;
-      targetRightElbowX = -0.68 - coil * 0.24;
-      targetLeftArmX = -0.26 - coil * 0.18;
-      targetLeftArmY = 0.18;
-      targetLeftArmZ = -0.18;
-      targetLeftElbowX = -0.56 - coil * 0.18;
+      targetRightArmX = -0.78 - coil * 0.9;
+      targetRightArmY = -0.12 * coil;
+      targetRightArmZ = 0.2 + coil * 0.06;
+      targetRightElbowX = -0.68 - coil * 0.26;
+      targetWristPitch = -0.1 - coil * 0.26;
+      targetLeftArmX = -0.24 - coil * 0.16;
+      targetLeftArmY = 0.16;
+      targetLeftArmZ = -0.16;
+      targetLeftElbowX = -0.52 - coil * 0.16;
       headOverrideYaw = -targetTorsoYaw * 0.82; // eyes stay locked on target water
       headOverridePitch = 0.08;
-    } else if (phase === 'casting') {
-      // Multi-stage kinetic chain whip: hips snap -> chest drives -> arm whips -> cushioned follow-through
+    } else if (phase === 'casting' && rodEquipped) {
+      // True overhead forward whip: arm sweeps from high overhead (-1.68) forward toward chest (-0.88),
+      // wrist snaps forward, then settles cleanly onto the attentive waiting posture
       const t = castAnimTime;
-      const snap = Math.sin(Math.min(1, t / 0.22) * Math.PI * 0.5);
-      const settle = Math.max(0, Math.min(1, (t - 0.24) / 0.55));
-      const whip = Math.sin(Math.min(1, t / 0.18) * Math.PI) * 0.42;
+      const snap = Math.sin(Math.min(1, t / 0.24) * Math.PI * 0.5);
+      const settle = Math.max(0, Math.min(1, (t - 0.26) / 0.52));
+      const whip = Math.sin(Math.min(1, t / 0.22) * Math.PI);
 
       leftHipTarget = -0.22 * (1 - settle * 0.7);
       rightHipTarget = 0.16 * (1 - settle * 0.7);
@@ -1469,19 +1488,20 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
       rightKneeTarget = 0.08;
       pelvisDrop = 0.028 * (1 - settle);
 
-      targetTorsoPitch = THREE.MathUtils.lerp(-0.18, 0.22, snap) * (1 - settle * 0.68);
-      targetTorsoYaw = THREE.MathUtils.lerp(-0.28, 0.32, snap) * (1 - settle * 0.65);
-      targetTorsoRoll = 0.05 * snap * (1 - settle);
-      targetRightArmX = THREE.MathUtils.lerp(-1.15, 0.42, snap) - settle * 0.48;
-      targetRightArmY = 0.12 * snap;
-      targetRightArmZ = 0.14 - settle * 0.03;
-      targetRightElbowX = -0.22 - whip - settle * 0.45;
-      targetLeftArmX = -0.06 + snap * 0.2;
-      targetLeftArmZ = -0.2 - whip * 0.2;
-      targetLeftElbowX = -0.42;
-      headOverrideYaw = -targetTorsoYaw * 0.75;
+      targetTorsoPitch = THREE.MathUtils.lerp(-0.22, 0.18, snap) * (1 - settle * 0.65);
+      targetTorsoYaw = THREE.MathUtils.lerp(-0.32, 0.24, snap) * (1 - settle * 0.65);
+      targetTorsoRoll = 0.04 * snap * (1 - settle);
+      targetRightArmX = THREE.MathUtils.lerp(-1.68, -0.88, snap) + settle * 0.66;
+      targetRightArmY = THREE.MathUtils.lerp(-0.1, 0.08, snap);
+      targetRightArmZ = THREE.MathUtils.lerp(0.24, 0.12, snap);
+      targetRightElbowX = THREE.MathUtils.lerp(-0.92, -0.34, snap) - settle * 0.44;
+      targetWristPitch = THREE.MathUtils.lerp(-0.28, 0.24, snap) - settle * 0.16 + whip * 0.08;
+      targetLeftArmX = -0.14 + snap * 0.22;
+      targetLeftArmZ = -0.18 - whip * 0.14;
+      targetLeftElbowX = -0.44;
+      headOverrideYaw = -targetTorsoYaw * 0.72;
       headOverridePitch = 0.06 + snap * 0.08 * (1 - settle);
-    } else if (phase === 'fighting') {
+    } else if (phase === 'fighting' && rodEquipped) {
       // Braced staggered stance + multi-harmonic fish surge & pump-and-wind rhythm!
       fightSurgePhase += safeDt * (1.8 + fightTension * 2.6);
       const surge = Math.sin(fightSurgePhase) * 0.55 + Math.sin(fightSurgePhase * 2.3 + 1.1) * 0.45;
@@ -1498,11 +1518,12 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
       targetTorsoPitch = -0.16 - fightTension * 0.26 - surge * 0.08 * fightTension;
       targetTorsoYaw = Math.sin(elapsed * 1.9) * 0.085 * fightTension + surge * 0.06 * fightTension;
       targetTorsoRoll = Math.sin(elapsed * 1.3) * 0.045 * fightTension;
-      targetRightArmX = -0.42 - fightTension * 0.26 - surge * 0.1 * fightTension + strainTremor;
-      targetRightArmY = 0.08;
-      targetRightArmZ = 0.14 + Math.max(0, surge) * 0.04;
+      targetRightArmX = -0.44 - fightTension * 0.28 - surge * 0.1 * fightTension + strainTremor;
+      targetRightArmY = 0.06;
+      targetRightArmZ = 0.13 + Math.max(0, surge) * 0.04;
       targetRightElbowX = -0.94 - Math.max(0, surge) * 0.08 + strainTremor;
-      targetRightElbowZ = -0.18;
+      targetRightElbowZ = -0.14;
+      targetWristPitch = 0.1 - fightTension * 0.16;
 
       if (reeling) {
         reelCrankPhase += safeDt * (11.5 + fightTension * 4.5);
@@ -1521,7 +1542,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
       }
       headOverridePitch = 0.12 + surge * 0.03;
       headOverrideYaw = -targetTorsoYaw * 0.45 + Math.sin(elapsed * 1.2) * 0.05;
-    } else if (phase === 'waiting' && reeling) {
+    } else if (phase === 'waiting' && rodEquipped && reeling) {
       reelCrankPhase += safeDt * 10.2;
       // Smooth continuous hand-crank circle + gentle shoulder counter-balance
       targetTorsoYaw += Math.sin(reelCrankPhase) * 0.014;
@@ -1529,7 +1550,8 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
       targetRightArmY = 0.06;
       targetRightArmZ = 0.11;
       targetRightElbowX = -0.82 + Math.cos(elapsed * 2.1) * 0.02;
-      targetRightElbowZ = -0.16;
+      targetRightElbowZ = -0.14;
+      targetWristPitch = 0.06;
       targetLeftArmX = -0.23 + Math.sin(reelCrankPhase) * 0.12;
       targetLeftArmY = Math.cos(reelCrankPhase) * 0.075 + 0.07;
       targetLeftArmZ = -0.1 - Math.cos(reelCrankPhase) * 0.04;
@@ -1542,7 +1564,8 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
       targetRightArmX = -0.15 + microTwitch;
       targetRightArmY = 0.06;
       targetRightElbowX = -0.8 + microTwitch * 0.9;
-      targetRightElbowZ = -0.16;
+      targetRightElbowZ = -0.14;
+      targetWristPitch = 0.06 + microTwitch * 0.6;
       targetLeftArmX = 0.02 + Math.sin(elapsed * 0.61) * 0.035;
       targetLeftElbowX = -0.34 - Math.sin(elapsed * 0.44) * 0.05;
       targetLeftElbowZ = 0.1;
@@ -1603,16 +1626,18 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     packGroup.rotation.x = stepSpring(packGroup.rotation.x, packTargetPitch, 'packPitch', 52, 8.0, safeDt);
     hood.rotation.x = THREE.MathUtils.damp(hood.rotation.x, Math.sin(walkCycle - 0.6) * 0.04 * gaitBlend, 8, safeDt);
 
-    rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, targetRightArmX, 10.5, safeDt);
+    const armDamp = phase === 'casting' ? 18 : 11;
+    rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, targetRightArmX, armDamp, safeDt);
     leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, targetLeftArmX, 10.5, safeDt);
-    rightArm.rotation.y = THREE.MathUtils.damp(rightArm.rotation.y, targetRightArmY, 9.5, safeDt);
+    rightArm.rotation.y = THREE.MathUtils.damp(rightArm.rotation.y, targetRightArmY, armDamp * 0.9, safeDt);
     leftArm.rotation.y = THREE.MathUtils.damp(leftArm.rotation.y, targetLeftArmY, 9.5, safeDt);
-    rightArm.rotation.z = THREE.MathUtils.damp(rightArm.rotation.z, targetRightArmZ, 9.5, safeDt);
+    rightArm.rotation.z = THREE.MathUtils.damp(rightArm.rotation.z, targetRightArmZ, armDamp * 0.9, safeDt);
     leftArm.rotation.z = THREE.MathUtils.damp(leftArm.rotation.z, targetLeftArmZ, 9.5, safeDt);
-    rightElbow.rotation.x = THREE.MathUtils.damp(rightElbow.rotation.x, targetRightElbowX, 11.5, safeDt);
+    rightElbow.rotation.x = THREE.MathUtils.damp(rightElbow.rotation.x, targetRightElbowX, armDamp * 1.1, safeDt);
     leftElbow.rotation.x = THREE.MathUtils.damp(leftElbow.rotation.x, targetLeftElbowX, 11.5, safeDt);
-    rightElbow.rotation.z = THREE.MathUtils.damp(rightElbow.rotation.z, targetRightElbowZ, 10.5, safeDt);
+    rightElbow.rotation.z = THREE.MathUtils.damp(rightElbow.rotation.z, targetRightElbowZ, armDamp, safeDt);
     leftElbow.rotation.z = THREE.MathUtils.damp(leftElbow.rotation.z, targetLeftElbowZ, 10.5, safeDt);
+    poseWristPitch = THREE.MathUtils.damp(poseWristPitch, targetWristPitch, armDamp, safeDt);
 
     // Organic head anticipation: turns into steering first, stabilizes horizon, lingers naturally on water
     const targetHeadYaw =
@@ -1625,6 +1650,29 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     headGroup.rotation.y = THREE.MathUtils.damp(headGroup.rotation.y, targetHeadYaw, 6.2, safeDt);
     headGroup.rotation.x = THREE.MathUtils.damp(headGroup.rotation.x, targetHeadPitch, 6.5, safeDt);
     headGroup.rotation.z = THREE.MathUtils.damp(headGroup.rotation.z, -torsoGroup.rotation.z * 0.55, 6.5, safeDt);
+  };
+
+  const syncRodToHand = (
+    inThirdPerson: boolean,
+    wristPitchOffset = 0,
+    fallbackPitch = -0.3,
+  ) => {
+    if (!inThirdPerson) {
+      rodAnchor.position.set(0.24, 1.11, 0.31);
+      rodAnchor.rotation.set(fallbackPitch, 0, 0);
+      return;
+    }
+    root.updateMatrixWorld(true);
+    _socketPos.set(0, 0, -0.14);
+    rightHandSocket.localToWorld(_socketPos);
+    root.worldToLocal(_socketPos);
+    rodAnchor.position.copy(_socketPos);
+
+    rightHandSocket.getWorldQuaternion(_socketQuat);
+    root.getWorldQuaternion(_rootInvQuat).invert();
+    rodAnchor.quaternion.copy(_rootInvQuat).multiply(_socketQuat);
+    _wristQuat.setFromAxisAngle(_xAxis, poseWristPitch + wristPitchOffset);
+    rodAnchor.quaternion.multiply(_wristQuat);
   };
 
   setRigVisual('float');
@@ -1653,6 +1701,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     setRodBend,
     setFishColors,
     updateHumanPose,
+    syncRodToHand,
   };
 }
 
