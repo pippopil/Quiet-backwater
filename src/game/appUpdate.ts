@@ -2,12 +2,43 @@ import type { PlayerSaveState } from './types';
 
 declare const __APP_BUILD_ID__: string | undefined;
 declare const __APP_BUILT_AT__: string | undefined;
+declare const __APP_EDITION__: string | undefined;
+declare const __APP_BUILD_NUMBER__: number | undefined;
+declare const __GITHUB_REPO__: string | undefined;
 
-export const APP_VERSION = '2.5.0';
+export type AppEdition = 'player' | 'dev';
+
+export const APP_VERSION = '2.6.0';
 export const APP_BUILD_ID =
   typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : APP_VERSION;
 export const APP_BUILT_AT =
   typeof __APP_BUILT_AT__ !== 'undefined' ? __APP_BUILT_AT__ : '';
+export const APP_BUILD_NUMBER =
+  typeof __APP_BUILD_NUMBER__ !== 'undefined' && Number.isFinite(__APP_BUILD_NUMBER__)
+    ? __APP_BUILD_NUMBER__
+    : 0;
+export const GITHUB_RELEASE_REPO =
+  typeof __GITHUB_REPO__ !== 'undefined' ? __GITHUB_REPO__.trim() : '';
+
+function detectEdition(): AppEdition {
+  if (typeof __APP_EDITION__ !== 'undefined' && __APP_EDITION__ === 'dev') {
+    return 'dev';
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const q = new URLSearchParams(window.location.search).get('edition');
+      if (q === 'dev') return 'dev';
+      if (q === 'player') return 'player';
+    } catch {
+      // ignore
+    }
+  }
+  return 'player';
+}
+
+export const APP_EDITION: AppEdition = detectEdition();
+export const IS_DEV_EDITION: boolean = APP_EDITION === 'dev';
+
 export const UPDATE_RELOAD_PARAM = '__app_updated';
 export const SAVE_SCHEMA_VERSION = 2;
 export const SAVE_KEY = 'tikhaya_zavod_3d_save_v1';
@@ -18,6 +49,27 @@ export interface AppVersionManifest {
   version: string;
   buildId: string;
   builtAt: string;
+  buildNumber?: number;
+  edition?: AppEdition;
+  githubRepo?: string;
+}
+
+export interface GitHubReleaseAsset {
+  name: string;
+  browser_download_url: string;
+  size?: number;
+}
+
+export interface GitHubReleaseInfo {
+  tagName: string;
+  version: string;
+  buildNumber: number;
+  releaseUrl: string;
+  apkUrl: string | null;
+  apkName: string | null;
+  apkSizeBytes: number | null;
+  publishedAt: string;
+  notes: string;
 }
 
 export function compareSemver(a: string, b: string): number {
@@ -32,7 +84,7 @@ export function compareSemver(a: string, b: string): number {
       });
   const pa = parseParts(a);
   const pb = parseParts(b);
-  const len = Math.max(pa.length, pb.length, 3);
+  const len = Math.max(pa.length, pb.length, 4);
   for (let i = 0; i < len; i++) {
     const da = pa[i] ?? 0;
     const db = pb[i] ?? 0;
@@ -49,11 +101,82 @@ export function parseVersionManifest(raw: unknown): AppVersionManifest | null {
   const buildId = typeof obj.buildId === 'string' ? obj.buildId.trim() : '';
   const builtAt = typeof obj.builtAt === 'string' ? obj.builtAt.trim() : '';
   if (!version) return null;
+  const buildNumber =
+    typeof obj.buildNumber === 'number' && Number.isFinite(obj.buildNumber)
+      ? obj.buildNumber
+      : undefined;
+  const edition: AppEdition | undefined =
+    obj.edition === 'dev' ? 'dev' : obj.edition === 'player' ? 'player' : undefined;
+  const githubRepo = typeof obj.githubRepo === 'string' ? obj.githubRepo.trim() : undefined;
   return {
     version,
     buildId,
     builtAt,
+    buildNumber,
+    edition,
+    githubRepo,
   };
+}
+
+export function parseGitHubRelease(
+  raw: unknown,
+  edition: AppEdition = APP_EDITION,
+): GitHubReleaseInfo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const tagName = typeof obj.tag_name === 'string' ? obj.tag_name.trim() : '';
+  const releaseUrl = typeof obj.html_url === 'string' ? obj.html_url.trim() : '';
+  if (!tagName) return null;
+
+  const cleanTag = tagName.replace(/^v/i, '');
+  const parts = cleanTag.split('.').map((s) => Number.parseInt(s, 10));
+  const buildNumber =
+    parts.length >= 4 && Number.isFinite(parts[3])
+      ? parts[3]
+      : parts.length === 3 && parts[0] === 1 && parts[1] === 0 && Number.isFinite(parts[2])
+        ? parts[2]
+        : 0;
+
+  const assetsRaw = Array.isArray(obj.assets) ? obj.assets : [];
+  const apkAssets: GitHubReleaseAsset[] = assetsRaw
+    .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+    .map((a) => ({
+      name: typeof a.name === 'string' ? a.name : '',
+      browser_download_url: typeof a.browser_download_url === 'string' ? a.browser_download_url : '',
+      size: typeof a.size === 'number' ? a.size : undefined,
+    }))
+    .filter((a) => a.name.toLowerCase().endsWith('.apk') && a.browser_download_url.startsWith('https://'));
+
+  const isDevAsset = (name: string) => /[-_.]dev[-_.]/i.test(name);
+  const matchingAsset =
+    edition === 'dev'
+      ? apkAssets.find((a) => isDevAsset(a.name)) ?? apkAssets[0] ?? null
+      : apkAssets.find((a) => !isDevAsset(a.name)) ?? apkAssets[0] ?? null;
+
+  return {
+    tagName,
+    version: cleanTag,
+    buildNumber,
+    releaseUrl,
+    apkUrl: matchingAsset?.browser_download_url ?? null,
+    apkName: matchingAsset?.name ?? null,
+    apkSizeBytes: matchingAsset?.size ?? null,
+    publishedAt: typeof obj.published_at === 'string' ? obj.published_at : '',
+    notes: typeof obj.body === 'string' ? obj.body : '',
+  };
+}
+
+export function isGitHubReleaseNewer(
+  release: GitHubReleaseInfo,
+  currentVersion: string = APP_VERSION,
+  currentBuildNumber: number = APP_BUILD_NUMBER,
+): boolean {
+  if (currentBuildNumber > 0 && release.buildNumber > 0) {
+    if (release.buildNumber > currentBuildNumber) return true;
+    if (release.buildNumber < currentBuildNumber) return false;
+  }
+  const currentFull = currentBuildNumber > 0 ? `${currentVersion}.${currentBuildNumber}` : currentVersion;
+  return compareSemver(release.version, currentFull) > 0;
 }
 
 export function isRemoteUpdateAvailable(

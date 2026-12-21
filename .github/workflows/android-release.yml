@@ -1,4 +1,4 @@
-name: Build & Publish Android APK Release
+name: Build & Publish Android APK Releases (Player + DEV)
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  build-android-apk:
+  build-android-apks:
     runs-on: ubuntu-latest
 
     steps:
@@ -29,80 +29,310 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install dependencies & build web bundle
+      - name: Install dependencies & resolve release version
+        id: meta
         run: |
           if [ -f "package-lock.json" ]; then
             npm ci --legacy-peer-deps || npm install --legacy-peer-deps
           else
             npm install --legacy-peer-deps
           fi
-          npm run build
+          APP_VERSION=$(node -e "const fs=require('fs');const s=fs.readFileSync('src/game/appUpdate.ts','utf8');const m=s.match(/APP_VERSION\s*=\s*['\"]([^'\"]+)['\"]/);if(!m)throw new Error('APP_VERSION not found');console.log(m[1]);")
+          FULL_VERSION="${APP_VERSION}.${{ github.run_number }}"
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "full_version=${FULL_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=v${FULL_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: v${FULL_VERSION}"
 
-      - name: Add Capacitor Android platform
-        run: |
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
-          npx cap sync android
-
-      - name: Apply original game icon to Android mipmap resources
-        run: |
-          python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet --break-system-packages pillow
-          python3 - << 'EOF'
-          import os
-          from PIL import Image
-
-          src = "src/assets/images/app_icon_1796843962816.jpg"
-          if os.path.exists(src):
-            img = Image.open(src).convert("RGBA")
-            densities = {
-              "mipmap-mdpi": 48,
-              "mipmap-hdpi": 72,
-              "mipmap-xhdpi": 96,
-              "mipmap-xxhdpi": 144,
-              "mipmap-xxxhdpi": 192,
-            }
-            res_base = "android/app/src/main/res"
-            for folder, size in densities.items():
-              out_dir = os.path.join(res_base, folder)
-              os.makedirs(out_dir, exist_ok=True)
-              resized = img.resize((size, size), Image.Resampling.LANCZOS)
-              for fname in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
-                resized.save(os.path.join(out_dir, fname), "PNG")
-            print("Applied original game icon to Android launcher mipmaps.")
-          else:
-            print("Icon source not found, keeping default.")
-          EOF
-
-      - name: Accept Android SDK licenses & build APK
+      - name: Accept Android SDK licenses & verify build tools
+        id: sdk
         run: |
           if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-          cd ..
-          mkdir -p release-output
-          cp android/app/build/outputs/apk/debug/app-debug.apk "release-output/Tikhaya-Zavod-3D-v1.0.${{ github.run_number }}.apk"
+          BUILD_TOOLS_DIR=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          if [ -z "$BUILD_TOOLS_DIR" ] || [ ! -x "$BUILD_TOOLS_DIR/apksigner" ] || [ ! -x "$BUILD_TOOLS_DIR/zipalign" ]; then
+            echo "Android build-tools (apksigner/zipalign) not found in $ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          echo "build_tools=${BUILD_TOOLS_DIR}" >> "$GITHUB_OUTPUT"
+          echo "Using build-tools: ${BUILD_TOOLS_DIR}"
 
-      - name: Upload APK build artifact
+      - name: Prepare APK signing keystore (v1 + v2 + v3)
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KS_PATH="$RUNNER_TEMP/release-signing.jks"
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$KS_PATH"
+            echo "ks_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+            echo "ks_pass=$KEYSTORE_PASS" >> "$GITHUB_OUTPUT"
+            echo "key_alias=$KEY_ALIAS" >> "$GITHUB_OUTPUT"
+            echo "key_pass=${KEY_PASS:-$KEYSTORE_PASS}" >> "$GITHUB_OUTPUT"
+            echo "persistent=true" >> "$GITHUB_OUTPUT"
+            echo "Using persistent release keystore from GitHub Secrets."
+          else
+            GEN_PASS="tikhayazavod_ci_release_2026"
+            keytool -genkeypair \
+              -v \
+              -keystore "$KS_PATH" \
+              -storetype JKS \
+              -alias "tikhaya_release" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$GEN_PASS" \
+              -keypass "$GEN_PASS" \
+              -dname "CN=Tikhaya Zavod 3D, OU=Mobile, O=Tikhaya Zavod, C=RU"
+            echo "ks_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+            echo "ks_pass=$GEN_PASS" >> "$GITHUB_OUTPUT"
+            echo "key_alias=tikhaya_release" >> "$GITHUB_OUTPUT"
+            echo "key_pass=$GEN_PASS" >> "$GITHUB_OUTPUT"
+            echo "persistent=false" >> "$GITHUB_OUTPUT"
+            echo "No ANDROID_KEYSTORE_BASE64 secret found; generated valid ephemeral RSA-2048 JKS keystore."
+          fi
+
+      - name: Install Pillow for launcher icon generation
+        run: python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet --break-system-packages pillow
+
+      - name: Build & sign Player and DEV APKs
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          FULL_VERSION: ${{ steps.meta.outputs.full_version }}
+          RUN_NUMBER: ${{ github.run_number }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_TOOLS: ${{ steps.sdk.outputs.build_tools }}
+          KS_PATH: ${{ steps.keystore.outputs.ks_path }}
+          KS_PASS: ${{ steps.keystore.outputs.ks_pass }}
+          KEY_ALIAS: ${{ steps.keystore.outputs.key_alias }}
+          KEY_PASS: ${{ steps.keystore.outputs.key_pass }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-output
+          cp capacitor.config.json "$RUNNER_TEMP/capacitor.config.orig.json"
+
+          build_edition() {
+            local EDITION="$1"
+            local APP_ID="$2"
+            local APP_NAME="$3"
+            local APK_FILE="$4"
+
+            echo "========================================"
+            echo "Building edition: $EDITION ($APP_ID)"
+            echo "Output: $APK_FILE"
+            echo "========================================"
+
+            # 1. Build web bundle for this edition with real repo & build number baked in
+            rm -rf dist
+            VITE_APP_EDITION="$EDITION" \
+            GITHUB_RUN_NUMBER="$RUN_NUMBER" \
+            GITHUB_REPOSITORY="$GH_REPO" \
+            npm run build
+
+            # 2. Write edition-specific Capacitor config
+            node -e "
+              const fs = require('fs');
+              const cfg = JSON.parse(fs.readFileSync('$RUNNER_TEMP/capacitor.config.orig.json', 'utf8'));
+              cfg.appId = process.argv[1];
+              cfg.appName = process.argv[2];
+              fs.writeFileSync('capacitor.config.json', JSON.stringify(cfg, null, 2) + '\n');
+            " "$APP_ID" "$APP_NAME"
+
+            # 3. Fresh Android project sync for clean packageId & resources
+            rm -rf android
+            npx cap add android
+            npx cap sync android
+
+            # 4. Patch build.gradle (strictly increasing versionCode, matching versionName, disable minify)
+            node -e "
+              const fs = require('fs');
+              const p = 'android/app/build.gradle';
+              let g = fs.readFileSync(p, 'utf8');
+              const vc = Number(process.argv[1]);
+              const vn = process.argv[2];
+              if (/versionCode\s+\d+/.test(g)) {
+                g = g.replace(/versionCode\s+\d+/, 'versionCode ' + vc);
+              } else {
+                throw new Error('Could not find versionCode in android/app/build.gradle');
+              }
+              if (/versionName\s+['\"][^'\"]+['\"]/.test(g)) {
+                g = g.replace(/versionName\s+['\"][^'\"]+['\"]/, 'versionName \"' + vn + '\"');
+              } else {
+                throw new Error('Could not find versionName in android/app/build.gradle');
+              }
+              g = g.replace(/minifyEnabled\s+true/g, 'minifyEnabled false');
+              fs.writeFileSync(p, g);
+              console.log('Patched build.gradle: versionCode=' + vc + ', versionName=' + vn);
+            " "$RUN_NUMBER" "$FULL_VERSION"
+
+            # 5. Ensure INTERNET permission is present so in-app GitHub Releases updater works
+            node -e "
+              const fs = require('fs');
+              const p = 'android/app/src/main/AndroidManifest.xml';
+              let m = fs.readFileSync(p, 'utf8');
+              if (!m.includes('android.permission.INTERNET')) {
+                m = m.replace('<application', '    <uses-permission android:name=\"android.permission.INTERNET\" />\n\n    <application');
+                fs.writeFileSync(p, m);
+                console.log('Added INTERNET permission to AndroidManifest.xml');
+              }
+            "
+
+            # 6. Apply original launcher icon (with amber DEV corner badge on developer edition)
+            python3 - "$EDITION" << 'PYEOF'
+          import os, sys
+          from PIL import Image, ImageDraw, ImageFont
+
+          edition = sys.argv[1]
+          src = "src/assets/images/app_icon_1796843962816.jpg"
+          if not os.path.exists(src):
+            print("Icon source not found, keeping default.")
+            sys.exit(0)
+
+          base = Image.open(src).convert("RGBA")
+
+          if edition == "dev":
+            overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+            draw = ImageDraw.Draw(overlay)
+            w, h = base.size
+            band_h = max(16, int(h * 0.28))
+            y0 = h - band_h
+            draw.rectangle([0, y0, w, h], fill=(212, 154, 56, 238))
+            draw.rectangle([0, y0, w, y0 + max(2, h // 48)], fill=(255, 240, 190, 255))
+            label = "DEV"
+            font_size = max(12, int(band_h * 0.72))
+            font = None
+            for fp in (
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+              "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            ):
+              if os.path.exists(fp):
+                font = ImageFont.truetype(fp, font_size)
+                break
+            if font is None:
+              font = ImageFont.load_default()
+            bbox = draw.textbbox((0, 0), label, font=font)
+            tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            tx = (w - tw) / 2 - bbox[0]
+            ty = y0 + (band_h - th) / 2 - bbox[1]
+            draw.text((tx, ty), label, font=font, fill=(17, 25, 20, 255))
+            base = Image.alpha_composite(base, overlay)
+
+          densities = {
+            "mipmap-mdpi": 48,
+            "mipmap-hdpi": 72,
+            "mipmap-xhdpi": 96,
+            "mipmap-xxhdpi": 144,
+            "mipmap-xxxhdpi": 192,
+          }
+          res_base = "android/app/src/main/res"
+          for folder, size in densities.items():
+            out_dir = os.path.join(res_base, folder)
+            os.makedirs(out_dir, exist_ok=True)
+            resized = base.resize((size, size), Image.Resampling.LANCZOS)
+            for fname in ("ic_launcher.png", "ic_launcher_round.png"):
+              resized.save(os.path.join(out_dir, fname), "PNG")
+            # Adaptive foreground padded inside safe zone (66% of canvas)
+            fg = Image.new("RGBA", (size, size), (13, 21, 18, 255))
+            inner = int(size * 0.72)
+            inner_img = base.resize((inner, inner), Image.Resampling.LANCZOS)
+            off = (size - inner) // 2
+            fg.paste(inner_img, (off, off), inner_img)
+            fg.save(os.path.join(out_dir, "ic_launcher_foreground.png"), "PNG")
+          print(f"Applied {edition} icon to Android mipmap resources.")
+          PYEOF
+
+            # 7. Compile release APK (unsigned), align, sign (v1+v2+v3), and verify!
+            cd android
+            chmod +x gradlew
+            ./gradlew assembleRelease --no-daemon
+            cd ..
+
+            local UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+            local ALIGNED="$RUNNER_TEMP/app-${EDITION}-aligned.apk"
+            local OUT_APK="release-output/${APK_FILE}"
+
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$KS_PATH" \
+              --ks-pass "pass:${KS_PASS}" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass "pass:${KEY_PASS}" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$OUT_APK" \
+              "$ALIGNED"
+
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$OUT_APK"
+            ls -lh "$OUT_APK"
+          }
+
+          build_edition "player" "ru.tikhayazavod.fishing3d" "Тихая Заводь 3D" "Tikhaya-Zavod-3D-v${FULL_VERSION}.apk"
+          build_edition "dev" "ru.tikhayazavod.fishing3d.dev" "Тихая Заводь 3D [DEV]" "Tikhaya-Zavod-3D-DEV-v${FULL_VERSION}.apk"
+
+          # Restore original capacitor.config.json
+          cp "$RUNNER_TEMP/capacitor.config.orig.json" capacitor.config.json
+
+      - name: Generate release manifest JSON
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.app_version }}
+          FULL_VERSION: ${{ steps.meta.outputs.full_version }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          PERSISTENT_KS: ${{ steps.keystore.outputs.persistent }}
+        run: |
+          node -e "
+            const fs = require('fs');
+            const path = require('path');
+            const dir = 'release-output';
+            const files = fs.readdirSync(dir).filter(f => f.endsWith('.apk')).map(f => ({
+              name: f,
+              edition: /-DEV-/i.test(f) ? 'dev' : 'player',
+              sizeBytes: fs.statSync(path.join(dir, f)).size,
+            }));
+            const manifest = {
+              version: process.env.APP_VERSION,
+              fullVersion: process.env.FULL_VERSION,
+              buildNumber: Number(process.env.RUN_NUMBER),
+              tagName: process.env.TAG_NAME,
+              builtAt: new Date().toISOString(),
+              hasPersistentKeystore: process.env.PERSISTENT_KS === 'true',
+              assets: files,
+            };
+            fs.writeFileSync(path.join(dir, 'release-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+            console.log(JSON.stringify(manifest, null, 2));
+          "
+
+      - name: Upload APK build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: tikhaya-zavod-3d-android-apk
-          path: release-output/*.apk
+          name: tikhaya-zavod-3d-android-apks-v${{ steps.meta.outputs.full_version }}
+          path: |
+            release-output/*.apk
+            release-output/release-manifest.json
 
-      - name: Publish GitHub Release with downloadable APK
+      - name: Publish GitHub Release with Player & DEV APKs
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Тихая Заводь 3D — Android APK v1.0.${{ github.run_number }}
+          tag_name: ${{ steps.meta.outputs.tag_name }}
+          name: Тихая Заводь 3D — v${{ steps.meta.outputs.full_version }} (Обычная + DEV)
           body: |
-            Автоматическая сборка Android-версии 3D симулятора рыбака **«Тихая Заводь 3D»**.
+            Автоматическая сборка двух Android-версий **«Тихая Заводь 3D» v${{ steps.meta.outputs.full_version }}**.
+            Оба файла подписаны (v1 + v2 + v3) и прошли проверку `apksigner verify`.
 
-            ### Как установить на Android:
-            1. Скачайте файл `.apk` ниже из раздела **Assets**.
-            2. Откройте файл на телефоне и разрешите установку из неизвестных источников.
-            3. Наслаждайтесь 3D рыбалкой, вождением техники, крафтом прикормки и дневником рекордов!
-          files: release-output/*.apk
+            ### Версии в этом релизе:
+            - **Обычная версия (`Tikhaya-Zavod-3D-v${{ steps.meta.outputs.full_version }}.apk`)** — стандартная игра (`ru.tikhayazavod.fishing3d`).
+            - **Версия разработчика (`Tikhaya-Zavod-3D-DEV-v${{ steps.meta.outputs.full_version }}.apk`)** — устанавливается **рядом** с обычной (`ru.tikhayazavod.fishing3d.dev`, значок с жёлтой лентой `DEV`), содержит встроенные **«Заметки разработчика»** прямо во время игры (автозахват локации, сезона, времени и лодки, копирование списка и экспорт/импорт JSON).
+
+            ### Обновление из приложения:
+            Встроенная проверка обновлений теперь обращается напрямую к GitHub Releases и автоматически подбирает APK вашей версии (обычная или DEV).
+
+            > **Совет для обновления поверх без удаления:** добавьте в GitHub *Settings → Secrets and variables → Actions* секреты `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (и при необходимости `ANDROID_KEY_PASSWORD`) — тогда все будущие релизы будут подписываться одним постоянным ключом и ставиться прямо поверх установленной игры с сохранением всех данных.
+          files: |
+            release-output/*.apk
+            release-output/release-manifest.json
           generate_release_notes: true

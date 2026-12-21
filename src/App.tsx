@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Wrench } from 'lucide-react';
 import { AppUpdateBanner } from './components/AppUpdatePanel';
 import { ArtifactAuctionModal } from './components/ArtifactAuctionModal';
 import { ArtifactModal } from './components/ArtifactModal';
 import { CatchModal } from './components/CatchModal';
+import { DevNotesModal } from './components/DevNotesModal';
 import { DrivingHud } from './components/DrivingHud';
 import { FishDiaryModal } from './components/FishDiaryModal';
 import { FishingHud, type TackleConfirmPayload } from './components/FishingHud';
@@ -33,7 +35,13 @@ import {
   stepSecondaryRod,
   type SecondaryRodState,
 } from './game/dualRod';
-import { writeLocalBackup } from './game/appUpdate';
+import { IS_DEV_EDITION, writeLocalBackup } from './game/appUpdate';
+import {
+  formatDevHourLabel,
+  loadDevNotes,
+  saveDevNotes,
+  type DevNote,
+} from './game/devNotes';
 import { useAppUpdater } from './game/useAppUpdater';
 import { ARTIFACT_BY_ID } from './game/data/artifacts';
 import { FISH_BY_ID } from './game/data/fishCatalog';
@@ -230,6 +238,17 @@ export default function App() {
   // In-app update manager (preserves all user data & history across updates)
   const appUpdater = useAppUpdater(save);
   const [dismissedUpdateBanner, setDismissedUpdateBanner] = useState(false);
+
+  // Developer-only in-game notes (never rendered or saved in player edition)
+  const [devNotes, setDevNotes] = useState<DevNote[]>(() =>
+    IS_DEV_EDITION ? loadDevNotes() : [],
+  );
+  const [devNotesOpen, setDevNotesOpen] = useState(false);
+  const openDevNotesCount = devNotes.filter((n) => !n.done).length;
+  useEffect(() => {
+    if (!IS_DEV_EDITION) return;
+    saveDevNotes(devNotes);
+  }, [devNotes]);
 
   // Smooth minimal water-body loading curtain state (prevents visible 3D pop-in)
   const [waterTransition, setWaterTransition] = useState<{
@@ -3649,12 +3668,16 @@ export default function App() {
           updateIsApplying={appUpdater.isApplying}
           updateIsNativeApp={appUpdater.isNativeApp}
           updateRemoteVersion={appUpdater.remoteVersion}
+          updateApkDownloadUrl={appUpdater.apkDownloadUrl}
           updateErrorMessage={appUpdater.errorMessage}
           updateLastCheckLabel={appUpdater.lastCheckLabel}
           onCheckUpdates={appUpdater.checkForUpdates}
           onApplyUpdate={() => appUpdater.applyUpdatePreservingData()}
           onForceRefresh={appUpdater.forceRefreshCache}
           onRestoreSave={handleRestoreSave}
+          isDevEdition={IS_DEV_EDITION}
+          devNotesOpenCount={openDevNotesCount}
+          onOpenDevNotes={() => setDevNotesOpen(true)}
         />
       )}
 
@@ -3680,9 +3703,47 @@ export default function App() {
         visible={appUpdater.needRefresh && !dismissedUpdateBanner}
         remoteVersion={appUpdater.remoteVersion}
         isApplying={appUpdater.isApplying}
+        isNativeApp={appUpdater.isNativeApp}
         onApply={() => void appUpdater.applyUpdatePreservingData()}
         onDismiss={() => setDismissedUpdateBanner(true)}
       />
+
+      {/* Developer Edition: Floating Quick-Note Button & Notes Modal */}
+      {IS_DEV_EDITION && !devNotesOpen && (
+        <button
+          type="button"
+          data-testid="dev-notes-fab"
+          onClick={() => setDevNotesOpen(true)}
+          title="Заметки разработчика"
+          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[45] px-2.5 py-1 rounded-full bg-[#241b09]/90 hover:bg-[#33270d] border border-[#e8bc5c]/65 text-[#ffe196] text-[11px] font-bold flex items-center gap-1.5 shadow-lg cursor-pointer"
+        >
+          <Wrench className="w-3 h-3 text-[#f2b33d]" />
+          <span>DEV</span>
+          {openDevNotesCount > 0 && (
+            <span className="px-1.5 rounded-full bg-[#e8bc5c] text-[#111914] font-mono-num text-[10px] leading-tight">
+              {openDevNotesCount}
+            </span>
+          )}
+        </button>
+      )}
+      {IS_DEV_EDITION && (
+        <DevNotesModal
+          visible={devNotesOpen}
+          notes={devNotes}
+          currentContext={{
+            sceneMode,
+            waterId: currentWater.id,
+            waterName: currentWater.name,
+            season: save.weather.season,
+            timeLabel: formatDevHourLabel(save.weather.timeHours),
+            rigType: (ROD_BY_ID[save.equipped.rodId]?.rigType ?? 'float'),
+            inBoat,
+            cameraMode: save.cameraMode,
+          }}
+          onChangeNotes={setDevNotes}
+          onClose={() => setDevNotesOpen(false)}
+        />
+      )}
 
       {/* Minimal Water-Body Transition & Loading Curtain */}
       <WaterTransitionOverlay

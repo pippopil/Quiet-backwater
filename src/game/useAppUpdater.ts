@@ -3,12 +3,18 @@ import { registerSW } from 'virtual:pwa-register';
 import type { PlayerSaveState } from './types';
 import {
   APP_BUILD_ID,
+  APP_BUILD_NUMBER,
+  APP_EDITION,
   APP_VERSION,
+  GITHUB_RELEASE_REPO,
   type AppVersionManifest,
+  type GitHubReleaseInfo,
   UPDATE_RELOAD_PARAM,
   buildCacheBustedReloadUrl,
+  isGitHubReleaseNewer,
   isNativeCapacitorApp,
   isRemoteUpdateAvailable,
+  parseGitHubRelease,
   parseVersionManifest,
   recordUpdateApplied,
   writeLocalBackup,
@@ -28,7 +34,7 @@ export type UpdateCheckStatus =
   | 'offline'
   | 'error';
 
-export type UpdateSource = 'none' | 'sw' | 'manifest';
+export type UpdateSource = 'none' | 'sw' | 'manifest' | 'github_release';
 
 const AUTO_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const AUTO_CHECK_MIN_GAP_MS = 30 * 1000;
@@ -61,7 +67,6 @@ async function waitForServiceWorkerUpdate(
         if (navigator.serviceWorker.controller) {
           finish(observedSW);
         } else {
-          // First install; not an update over an existing controller
           finish(null);
         }
       } else if (observedSW.state === 'redundant') {
@@ -70,8 +75,7 @@ async function waitForServiceWorkerUpdate(
     };
 
     const watchWorker = (worker: ServiceWorker | null) => {
-      if (!worker) return;
-      if (observedSW === worker) return;
+      if (!worker || observedSW === worker) return;
       if (observedSW) {
         observedSW.removeEventListener('statechange', handleStateChange);
       }
@@ -141,6 +145,51 @@ async function fetchRemoteVersionManifest(
   }
 }
 
+async function fetchLatestGitHubRelease(
+  repo: string,
+  timeoutMs: number = 8000,
+): Promise<{ ok: true; release: GitHubReleaseInfo } | { ok: false; error: string }> {
+  const cleanRepo = repo.trim();
+  if (!cleanRepo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanRepo)) {
+    return { ok: false, error: 'Репозиторий обновлений не задан для этой сборки.' };
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`https://api.github.com/repos/${cleanRepo}/releases/latest`, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/vnd.github+json',
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        error:
+          res.status === 404
+            ? 'Релизы в GitHub ещё не опубликованы.'
+            : `GitHub вернул код ${res.status}.`,
+      };
+    }
+    const raw: unknown = await res.json();
+    const release = parseGitHubRelease(raw, APP_EDITION);
+    if (!release) {
+      return { ok: false, error: 'Не удалось прочитать данные релиза GitHub.' };
+    }
+    return { ok: true, release };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { ok: false, error: 'Таймаут проверки обновлений GitHub.' };
+    }
+    return { ok: false, error: 'Не удалось подключиться к GitHub Releases.' };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function clearNonFontAppCaches(): Promise<void> {
   if (typeof window === 'undefined' || !('caches' in window)) return;
   const keys = await window.caches.keys();
@@ -157,6 +206,7 @@ export function useAppUpdater(save: PlayerSaveState) {
   const [isApplying, setIsApplying] = useState(false);
   const [updateSource, setUpdateSource] = useState<UpdateSource>('none');
   const [remoteManifest, setRemoteManifest] = useState<AppVersionManifest | null>(null);
+  const [githubRelease, setGithubRelease] = useState<GitHubReleaseInfo | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [swRegistration, setSwRegistration] = useState<ServiceWorkerRegistration | null>(null);
   const [updateSWFn, setUpdateSWFn] = useState<((reloadPage?: boolean) => Promise<void>) | null>(null);
@@ -173,7 +223,9 @@ export function useAppUpdater(save: PlayerSaveState) {
   const applyingRef = useRef(false);
   const lastAutoCheckMsRef = useRef(0);
 
-  // Clean up cache-busting query param after a reload without touching history state
+  const displayVersion =
+    APP_BUILD_NUMBER > 0 ? `${APP_VERSION}.${APP_BUILD_NUMBER}` : APP_VERSION;
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
@@ -187,15 +239,16 @@ export function useAppUpdater(save: PlayerSaveState) {
         );
       }
     } catch {
-      // Ignore malformed URLs in restricted sandboxes
+      // ignore
     }
   }, []);
 
   useEffect(() => {
-    recordUpdateApplied(latestSaveRef.current, APP_VERSION);
-  }, []);
+    recordUpdateApplied(latestSaveRef.current, displayVersion);
+  }, [displayVersion]);
 
   useEffect(() => {
+    if (isNativeApp) return;
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
     try {
       const updateSW = registerSW({
@@ -214,14 +267,12 @@ export function useAppUpdater(save: PlayerSaveState) {
           setSwRegistration(reg);
           swRegRef.current = reg;
 
-          // Catch already-waiting worker after a background fetch
           if (reg.waiting && navigator.serviceWorker.controller) {
             setNeedRefresh(true);
             setUpdateSource('sw');
             setStatus('update_ready');
           }
 
-          // Listen for future background updates automatically
           reg.addEventListener('updatefound', () => {
             const installing = reg.installing;
             if (!installing) return;
@@ -240,7 +291,7 @@ export function useAppUpdater(save: PlayerSaveState) {
     } catch {
       // Safe no-op in restricted sandboxes without SW support
     }
-  }, []);
+  }, [isNativeApp]);
 
   const checkForUpdates = useCallback(async (): Promise<UpdateCheckStatus> => {
     if (checkingRef.current) {
@@ -259,7 +310,33 @@ export function useAppUpdater(save: PlayerSaveState) {
         return 'offline';
       }
 
-      // Check Service Worker update AND fresh /version.json manifest in parallel
+      // Native Android APK path: check real GitHub Releases API instead of local localhost/version.json!
+      if (isNativeApp) {
+        if (!GITHUB_RELEASE_REPO) {
+          setErrorMessage(
+            'Эта сборка APK не привязана к GitHub-репозиторию — проверьте новый релиз вручную.',
+          );
+          setStatus('error');
+          return 'error';
+        }
+        const gh = await fetchLatestGitHubRelease(GITHUB_RELEASE_REPO, 8500);
+        if (!gh.ok) {
+          setErrorMessage(gh.error);
+          setStatus('error');
+          return 'error';
+        }
+        setGithubRelease(gh.release);
+        if (isGitHubReleaseNewer(gh.release, APP_VERSION, APP_BUILD_NUMBER)) {
+          setNeedRefresh(true);
+          setUpdateSource('github_release');
+          setStatus('update_ready');
+          return 'update_ready';
+        }
+        setStatus('up_to_date');
+        return 'up_to_date';
+      }
+
+      // Web / PWA path: check Service Worker + no-store /version.json in parallel
       const swPromise = (async (): Promise<ServiceWorker | null> => {
         if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
         try {
@@ -280,7 +357,6 @@ export function useAppUpdater(save: PlayerSaveState) {
       const manifestPromise = fetchRemoteVersionManifest(7000);
       const [waitingSW, manifestResult] = await Promise.all([swPromise, manifestPromise]);
 
-      // Update manifest metadata if we got a valid response
       if (manifestResult.ok) {
         setRemoteManifest(manifestResult.manifest);
         const manifestHasUpdate = isRemoteUpdateAvailable(
@@ -319,16 +395,14 @@ export function useAppUpdater(save: PlayerSaveState) {
     } finally {
       checkingRef.current = false;
     }
-  }, []);
+  }, [isNativeApp]);
 
-  // Automatically check on startup (short delay), on foreground return, on reconnect, and periodically
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    if (isNativeApp) return;
 
     const initialTimer = window.setTimeout(() => {
       void checkForUpdates();
-    }, 4000);
+    }, isNativeApp ? 5000 : 4000);
 
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -367,12 +441,36 @@ export function useAppUpdater(save: PlayerSaveState) {
       setIsApplying(true);
 
       const currentSave = latestSaveRef.current;
-      const targetVersion = remoteManifest?.version ?? APP_VERSION;
+      const targetVersion =
+        updateSource === 'github_release'
+          ? githubRelease?.version ?? displayVersion
+          : remoteManifest?.version ?? displayVersion;
 
-      // 1. Always flush current progress & safety backup BEFORE touching caches or reloading
+      // Always flush current progress & safety backup BEFORE updating
       saveGameState(currentSave);
       writeLocalBackup(currentSave);
       recordUpdateApplied(currentSave, targetVersion);
+
+      // Native APK path: navigate to direct APK download link (never window.open)
+      if (isNativeApp && !options?.forceResetSW && githubRelease) {
+        const dlUrl = githubRelease.apkUrl ?? githubRelease.releaseUrl;
+        if (dlUrl && typeof document !== 'undefined') {
+          const link = document.createElement('a');
+          link.href = dlUrl;
+          link.rel = 'noopener noreferrer';
+          if (githubRelease.apkName) {
+            link.download = githubRelease.apkName;
+          }
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+        }
+        window.setTimeout(() => {
+          applyingRef.current = false;
+          setIsApplying(false);
+        }, 1200);
+        return;
+      }
 
       const reloadFresh = () => {
         if (typeof window === 'undefined') return;
@@ -385,7 +483,6 @@ export function useAppUpdater(save: PlayerSaveState) {
           ? swRegRef.current ?? (await navigator.serviceWorker.getRegistration()) ?? null
           : null;
 
-        // 2. If a waiting Service Worker is ready and we are not force-resetting, activate it cleanly
         if (!options?.forceResetSW && reg?.waiting) {
           let reloaded = false;
           const finishReload = () => {
@@ -416,7 +513,6 @@ export function useAppUpdater(save: PlayerSaveState) {
           return;
         }
 
-        // 3. Manifest update or manual cache refresh: clear app-shell caches & unregister stale SW
         await clearNonFontAppCaches();
         if (hasSW && (options?.forceResetSW || updateSource === 'manifest')) {
           const regs = await navigator.serviceWorker.getRegistrations();
@@ -428,7 +524,7 @@ export function useAppUpdater(save: PlayerSaveState) {
 
       reloadFresh();
     },
-    [remoteManifest, updateSWFn, updateSource],
+    [displayVersion, githubRelease, isNativeApp, remoteManifest, updateSWFn, updateSource],
   );
 
   const forceRefreshCache = useCallback(async () => {
@@ -436,9 +532,15 @@ export function useAppUpdater(save: PlayerSaveState) {
   }, [applyUpdatePreservingData]);
 
   return {
-    appVersion: APP_VERSION,
+    appVersion: displayVersion,
     buildId: APP_BUILD_ID,
-    remoteVersion: remoteManifest?.version ?? null,
+    edition: APP_EDITION,
+    remoteVersion:
+      updateSource === 'github_release'
+        ? githubRelease?.version ?? null
+        : remoteManifest?.version ?? null,
+    apkDownloadUrl: githubRelease?.apkUrl ?? githubRelease?.releaseUrl ?? null,
+    apkAssetName: githubRelease?.apkName ?? null,
     status,
     needRefresh,
     isApplying,

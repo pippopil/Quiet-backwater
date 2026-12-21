@@ -5,7 +5,9 @@ import {
   UPDATE_RELOAD_PARAM,
   buildCacheBustedReloadUrl,
   compareSemver,
+  isGitHubReleaseNewer,
   isRemoteUpdateAvailable,
+  parseGitHubRelease,
   parseVersionManifest,
 } from './appUpdate';
 
@@ -15,6 +17,8 @@ test('compareSemver orders numeric segments and strips v prefix', () => {
   assert.equal(compareSemver('v2.5.0', '2.5.0'), 0);
   assert.equal(compareSemver('2.4.9', '2.5.0'), -1);
   assert.equal(compareSemver('3.0', '2.99.99'), 1);
+  assert.equal(compareSemver('2.6.0.12', '2.6.0.9'), 1);
+  assert.equal(compareSemver('v2.6.0.12', '2.6.0.12'), 0);
 });
 
 test('parseVersionManifest validates payloads and rejects malformed inputs', () => {
@@ -23,15 +27,71 @@ test('parseVersionManifest validates payloads and rejects malformed inputs', () 
   assert.equal(parseVersionManifest({ buildId: 'abc' }), null);
 
   const parsed = parseVersionManifest({
-    version: ' 2.5.1 ',
-    buildId: ' 2.5.1-xyz ',
+    version: ' 2.6.0 ',
+    buildId: ' 2.6.0-b42-dev ',
     builtAt: '2026-12-21T12:00:00.000Z',
+    buildNumber: 42,
+    edition: 'dev',
+    githubRepo: 'owner/repo',
   });
   assert.deepEqual(parsed, {
-    version: '2.5.1',
-    buildId: '2.5.1-xyz',
+    version: '2.6.0',
+    buildId: '2.6.0-b42-dev',
     builtAt: '2026-12-21T12:00:00.000Z',
+    buildNumber: 42,
+    edition: 'dev',
+    githubRepo: 'owner/repo',
   });
+});
+
+test('parseGitHubRelease picks player or dev APK asset accurately', () => {
+  const payload = {
+    tag_name: 'v2.6.0.18',
+    html_url: 'https://github.com/owner/repo/releases/tag/v2.6.0.18',
+    published_at: '2026-12-21T13:00:00Z',
+    body: 'Two editions release',
+    assets: [
+      {
+        name: 'Tikhaya-Zavod-3D-v2.6.0.18.apk',
+        browser_download_url: 'https://github.com/owner/repo/releases/download/v2.6.0.18/Tikhaya-Zavod-3D-v2.6.0.18.apk',
+        size: 38000000,
+      },
+      {
+        name: 'Tikhaya-Zavod-3D-DEV-v2.6.0.18.apk',
+        browser_download_url: 'https://github.com/owner/repo/releases/download/v2.6.0.18/Tikhaya-Zavod-3D-DEV-v2.6.0.18.apk',
+        size: 38100000,
+      },
+      {
+        name: 'release-manifest.json',
+        browser_download_url: 'https://github.com/owner/repo/releases/download/v2.6.0.18/release-manifest.json',
+      },
+    ],
+  };
+
+  const playerRel = parseGitHubRelease(payload, 'player');
+  assert.ok(playerRel);
+  assert.equal(playerRel.version, '2.6.0.18');
+  assert.equal(playerRel.buildNumber, 18);
+  assert.equal(playerRel.apkName, 'Tikhaya-Zavod-3D-v2.6.0.18.apk');
+
+  const devRel = parseGitHubRelease(payload, 'dev');
+  assert.ok(devRel);
+  assert.equal(devRel.apkName, 'Tikhaya-Zavod-3D-DEV-v2.6.0.18.apk');
+
+  // Legacy 1.0.<run> tag fallback parsing
+  const legacy = parseGitHubRelease({ tag_name: 'v1.0.7', assets: [] }, 'player');
+  assert.ok(legacy);
+  assert.equal(legacy.buildNumber, 7);
+});
+
+test('isGitHubReleaseNewer compares build numbers and full semver tags', () => {
+  const rel18 = parseGitHubRelease({ tag_name: 'v2.6.0.18', assets: [] }, 'player')!;
+  assert.equal(isGitHubReleaseNewer(rel18, '2.6.0', 17), true);
+  assert.equal(isGitHubReleaseNewer(rel18, '2.6.0', 18), false);
+  assert.equal(isGitHubReleaseNewer(rel18, '2.6.0', 19), false);
+  assert.equal(isGitHubReleaseNewer(rel18, '2.5.0', 0), true);
+  assert.equal(isGitHubReleaseNewer(rel18, '2.6.0', 0), true);
+  assert.equal(isGitHubReleaseNewer(rel18, '2.7.0', 0), false);
 });
 
 test('isRemoteUpdateAvailable detects both semver bumps and same-version rebuilds', () => {

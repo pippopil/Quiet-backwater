@@ -22,12 +22,21 @@ export default defineConfig(({ command }) => {
   const appVersion = readAppVersion();
   const builtAt = new Date().toISOString();
   const stamp = Date.now().toString(36);
-  const buildId = command === 'build' ? `${appVersion}-${stamp}` : `dev-${appVersion}-${stamp}`;
+  const edition = process.env.VITE_APP_EDITION === 'dev' ? 'dev' : 'player';
+  const buildNumber = Number.parseInt(process.env.GITHUB_RUN_NUMBER ?? '0', 10) || 0;
+  const githubRepo = (process.env.GITHUB_REPOSITORY ?? process.env.VITE_GITHUB_REPO ?? '').trim();
+  const buildId =
+    command === 'build'
+      ? `${appVersion}${buildNumber > 0 ? `.${buildNumber}` : ''}-${edition}-${stamp}`
+      : `dev-${appVersion}-${stamp}`;
   const versionManifestJson = JSON.stringify(
     {
       version: appVersion,
       buildId,
+      buildNumber,
+      edition,
       builtAt,
+      githubRepo,
     },
     null,
     2,
@@ -37,6 +46,9 @@ export default defineConfig(({ command }) => {
     define: {
       __APP_BUILD_ID__: JSON.stringify(buildId),
       __APP_BUILT_AT__: JSON.stringify(builtAt),
+      __APP_EDITION__: JSON.stringify(edition),
+      __APP_BUILD_NUMBER__: JSON.stringify(buildNumber),
+      __GITHUB_REPO__: JSON.stringify(githubRepo),
     },
     plugins: [
       react(),

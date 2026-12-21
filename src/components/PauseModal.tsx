@@ -1,4 +1,4 @@
-import { Home, Play, RotateCcw, Settings, Volume2, VolumeX } from 'lucide-react';
+import { Home, Play, RotateCcw, Settings, Volume2, VolumeX, Wrench } from 'lucide-react';
 import { SEASONS, SEASON_LABELS, TIMES_OF_DAY, TIME_LABELS } from '../game/fishingEngine';
 import { AppUpdatePanel } from './AppUpdatePanel';
 import type { UpdateCheckStatus } from '../game/useAppUpdater';
@@ -27,12 +27,16 @@ interface PauseModalProps {
   updateIsApplying?: boolean;
   updateIsNativeApp?: boolean;
   updateRemoteVersion?: string | null;
+  updateApkDownloadUrl?: string | null;
   updateErrorMessage?: string | null;
   updateLastCheckLabel?: string | null;
   onCheckUpdates?: () => Promise<UpdateCheckStatus>;
   onApplyUpdate?: () => Promise<void>;
   onForceRefresh?: () => Promise<void>;
   onRestoreSave?: (restored: PlayerSaveState) => void;
+  isDevEdition?: boolean;
+  devNotesOpenCount?: number;
+  onOpenDevNotes?: () => void;
 }
 
 export function PauseModal({
@@ -58,12 +62,16 @@ export function PauseModal({
   updateIsApplying = false,
   updateIsNativeApp = false,
   updateRemoteVersion = null,
+  updateApkDownloadUrl = null,
   updateErrorMessage = null,
   updateLastCheckLabel = null,
   onCheckUpdates,
   onApplyUpdate,
   onForceRefresh,
   onRestoreSave,
+  isDevEdition = false,
+  devNotesOpenCount = 0,
+  onOpenDevNotes,
 }: PauseModalProps) {
   const sensPct = Math.round(touchSensitivity * 100);
   return (
@@ -247,6 +255,7 @@ export function PauseModal({
             isApplying={updateIsApplying}
             isNativeApp={updateIsNativeApp}
             remoteVersion={updateRemoteVersion}
+            apkDownloadUrl={updateApkDownloadUrl}
             errorMessage={updateErrorMessage}
             lastCheckLabel={updateLastCheckLabel}
             onCheckUpdates={onCheckUpdates}
@@ -254,6 +263,23 @@ export function PauseModal({
             onForceRefresh={onForceRefresh}
             onRestoreSave={onRestoreSave}
           />
+        )}
+
+        {isDevEdition && onOpenDevNotes && (
+          <button
+            type="button"
+            data-testid="pause-dev-notes-btn"
+            onClick={onOpenDevNotes}
+            className="w-full mb-4 py-2.5 px-3.5 rounded-xl bg-[#2a2210] hover:bg-[#382d14] border border-[#e8bc5c]/45 text-[#f7d88a] text-xs font-bold flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <Wrench className="w-3.5 h-3.5 text-[#f2b33d]" />
+              <span>Заметки разработчика (DEV)</span>
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-[#e8bc5c]/20 text-[#ffe29e] font-mono-num text-[11px]">
+              {devNotesOpenCount}
+            </span>
+          </button>
         )}
 
         {/* Season & Time of Day Selector */}
