@@ -209,3 +209,50 @@ test('monthly mega quest gives the highest reward including echo sounder and ree
   assert.ok(nextState.ownedEchoSounderIds?.includes('sonar_pitfinder'));
   assert.ok(nextState.ownedReelIds.includes('reel_arctic8000'));
 });
+
+test('completing all daily quests schedules a 1-hour refresh and rotates dailyCycle', () => {
+  const start = new Date(2026, 6, 15, 10, 0, 0);
+  let state = syncPeriodicQuests(createInitialSaveState(), start);
+  const dailyQuests = getAllActiveQuests(start).filter((q) => q.cadence === 'daily');
+  assert.ok(dailyQuests.length >= 2);
+
+  // Mark all daily quests completed except the last one claimed
+  const progress = { ...(state.questProgress ?? {}) };
+  for (const q of dailyQuests) {
+    progress[q.id] = {
+      currentCount: q.targetCount ?? 1,
+      currentWeightKg: q.targetWeightKg ?? 0,
+      completed: true,
+      claimed: false,
+      periodKey: getDailyPeriodKey(start),
+    };
+  }
+  state = { ...state, questProgress: progress };
+
+  for (let i = 0; i < dailyQuests.length - 1; i++) {
+    const res = claimQuestReward(state, dailyQuests[i].id, start);
+    assert.equal(res.claimed, true);
+    state = res.nextState;
+    assert.equal(state.questRotationKeys?.dailyRefreshAtMs, undefined);
+  }
+
+  // Claiming the final daily quest sets the 1-hour countdown
+  const finalRes = claimQuestReward(state, dailyQuests[dailyQuests.length - 1].id, start);
+  assert.equal(finalRes.claimed, true);
+  state = finalRes.nextState;
+  const refreshAt = state.questRotationKeys?.dailyRefreshAtMs;
+  assert.ok(typeof refreshAt === 'number');
+  assert.equal(refreshAt, start.getTime() + 60 * 60 * 1000);
+  assert.match(getQuestResetLabel('daily', new Date(start.getTime() + 30 * 60 * 1000), refreshAt), /Новые через/);
+
+  // Before 1 hour: stays on cycle 0 with claimed progress preserved
+  const after30m = syncPeriodicQuests(state, new Date(start.getTime() + 30 * 60 * 1000));
+  assert.equal(after30m.questRotationKeys?.dailyCycle ?? 0, 0);
+  assert.equal(after30m.questProgress?.[dailyQuests[0].id]?.claimed, true);
+
+  // After 1 hour: increments dailyCycle, clears daily progress and timer
+  const after61m = syncPeriodicQuests(state, new Date(start.getTime() + 61 * 60 * 1000));
+  assert.equal(after61m.questRotationKeys?.dailyCycle, 1);
+  assert.equal(after61m.questRotationKeys?.dailyRefreshAtMs, undefined);
+  assert.equal(after61m.questProgress?.[dailyQuests[0].id], undefined);
+});

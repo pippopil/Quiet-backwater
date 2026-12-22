@@ -33,6 +33,7 @@ import {
 } from '../spearfishing';
 import {
   createAnglerRig,
+  createDetailedUnderwaterFishGroup,
   createLakesideCabin,
   createMooredRowboat,
   createNpcAnglerRig,
@@ -464,6 +465,10 @@ export class FishingWorld3D {
     dir: number;
     alive: boolean;
   }> = [];
+  private spearKelpClusters: Array<{ mesh: THREE.Object3D; phase: number; baseZ: number }> = [];
+  private spearPlankton: THREE.Points | null = null;
+  private readonly _boatSeatLocal = new THREE.Vector3(0, 0.28, -0.05);
+  private readonly _boatSeatWorld = new THREE.Vector3();
   private lastSpearEmitTime = 0;
   private spearGearStats: SpearfishingGearBonuses = {
     gun: null,
@@ -2523,71 +2528,190 @@ export class FishingWorld3D {
       this.spearfishingGroup.remove(this.spearfishingGroup.children[0]);
     }
     this.spearFishActors = [];
+    this.spearKelpClusters = [];
+    this.spearPlankton = null;
     this.harpoonActive = false;
     this.spearPos.set(0, -1.8, 0);
     this.spearYaw = 0;
     this.spearPitch = -0.05;
 
-    // Sandy lakebed
+    // 1. Sculpted undulating sandy/silty lakebed (with depressions, ridges & depth-shaded vertex colors)
+    const bedGeo = new THREE.PlaneGeometry(92, 92, 48, 48);
+    bedGeo.rotateX(-Math.PI / 2);
+    const posAttr = bedGeo.attributes.position as THREE.BufferAttribute;
+    const colArr = new Float32Array(posAttr.count * 3);
+    const shallowSand = new THREE.Color(0x526b5c);
+    const midSilt = new THREE.Color(0x2c4b46);
+    const deepTrench = new THREE.Color(0x162b2c);
+    const tmpCol = new THREE.Color();
+    for (let i = 0; i < posAttr.count; i++) {
+      const vx = posAttr.getX(i);
+      const vz = posAttr.getZ(i);
+      const dist = Math.hypot(vx, vz);
+      const ridge =
+        Math.sin(vx * 0.14) * Math.cos(vz * 0.12) * 0.85 +
+        Math.sin((vx + vz) * 0.31) * 0.24 +
+        Math.cos(vx * 0.45 - vz * 0.38) * 0.14;
+      const bowl = Math.max(0, (dist - 16) * 0.08);
+      const vy = -6.15 + ridge - Math.min(2.4, Math.max(0, (dist - 8) * 0.04)) + bowl * 0.35;
+      posAttr.setY(i, vy);
+      const shadeT = THREE.MathUtils.clamp((vy + 6.9) / 2.2, 0, 1);
+      tmpCol.copy(deepTrench).lerp(midSilt, Math.min(1, shadeT * 1.4)).lerp(shallowSand, Math.max(0, shadeT - 0.35) * 1.15);
+      colArr[i * 3] = tmpCol.r;
+      colArr[i * 3 + 1] = tmpCol.g;
+      colArr[i * 3 + 2] = tmpCol.b;
+    }
+    bedGeo.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+    bedGeo.computeVertexNormals();
     const bed = new THREE.Mesh(
-      new THREE.CircleGeometry(46, 32),
-      new THREE.MeshStandardMaterial({ color: 0x2e4a44, roughness: 0.96 }),
+      bedGeo,
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.94,
+        metalness: 0.04,
+      }),
     );
-    bed.rotation.x = -Math.PI / 2;
-    bed.position.y = -6.2;
     this.spearfishingGroup.add(bed);
 
-    // Underwater boulders & swaying kelp tufts
-    const rockMat = new THREE.MeshStandardMaterial({ color: 0x3b4d49, roughness: 0.9 });
-    const kelpMat = new THREE.MeshStandardMaterial({ color: 0x1e5c42, roughness: 0.85, side: THREE.DoubleSide });
-    for (let i = 0; i < 22; i++) {
-      const a = (i / 22) * Math.PI * 2 + (i % 3) * 0.25;
-      const r = 6 + (i % 5) * 6.2;
-      const rock = new THREE.Mesh(this.boulderGeo, rockMat);
-      const s = 0.7 + (i % 4) * 0.55;
-      rock.scale.set(s * 1.2, s * 0.65, s);
-      rock.position.set(Math.cos(a) * r, -6.0, Math.sin(a) * r);
+    const bedHeightAt = (x: number, z: number) => {
+      const dist = Math.hypot(x, z);
+      const ridge =
+        Math.sin(x * 0.14) * Math.cos(z * 0.12) * 0.85 +
+        Math.sin((x + z) * 0.31) * 0.24 +
+        Math.cos(x * 0.45 - z * 0.38) * 0.14;
+      const bowl = Math.max(0, (dist - 16) * 0.08);
+      return -6.15 + ridge - Math.min(2.4, Math.max(0, (dist - 8) * 0.04)) + bowl * 0.35;
+    };
+
+    // 2. Layered underwater boulders, cobble instancing, sunken driftwood & swaying 3D kelp clusters
+    const rockMat = new THREE.MeshStandardMaterial({ color: 0x3b4d49, roughness: 0.92, metalness: 0.05 });
+    const mossRockMat = new THREE.MeshStandardMaterial({ color: 0x2f5343, roughness: 0.9, metalness: 0.03 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x453528, roughness: 0.95, metalness: 0.02 });
+    const kelpMatA = new THREE.MeshStandardMaterial({ color: 0x1e6b48, roughness: 0.78, side: THREE.DoubleSide });
+    const kelpMatB = new THREE.MeshStandardMaterial({ color: 0x2d7f50, roughness: 0.74, side: THREE.DoubleSide });
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0x2e5838, roughness: 0.82 });
+
+    // Instanced river cobbles / pebbles across seabed
+    const cobbleGeo = new THREE.DodecahedronGeometry(0.28, 1);
+    const cobbleCount = 64;
+    const cobbles = new THREE.InstancedMesh(cobbleGeo, rockMat, cobbleCount);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < cobbleCount; i++) {
+      const a = i * 2.39996;
+      const r = 3.5 + Math.sqrt(i / cobbleCount) * 32;
+      const cx = Math.cos(a) * r;
+      const cz = Math.sin(a) * r;
+      const cy = bedHeightAt(cx, cz) + 0.05;
+      const s = 0.45 + (i % 5) * 0.24;
+      dummy.position.set(cx, cy, cz);
+      dummy.scale.set(s * 1.35, s * 0.45, s);
+      dummy.rotation.set((i % 7) * 0.2, a, (i % 3) * 0.15);
+      dummy.updateMatrix();
+      cobbles.setMatrixAt(i, dummy.matrix);
+    }
+    cobbles.computeBoundingSphere();
+    this.spearfishingGroup.add(cobbles);
+
+    // Hero boulders, mossy outcrops & multi-blade swaying pondweed clusters
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2 + (i % 3) * 0.24;
+      const r = 6.5 + (i % 5) * 5.8;
+      const rx = Math.cos(a) * r;
+      const rz = Math.sin(a) * r;
+      const ry = bedHeightAt(rx, rz);
+
+      const rock = new THREE.Mesh(this.boulderGeo, i % 2 === 0 ? rockMat : mossRockMat);
+      const s = 0.85 + (i % 4) * 0.55;
+      rock.scale.set(s * 1.25, s * 0.72, s * 1.05);
+      rock.position.set(rx, ry + s * 0.15, rz);
+      rock.rotation.set((i % 3) * 0.15, a * 1.3, (i % 2) * 0.1);
       this.spearfishingGroup.add(rock);
 
-      const kelp = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 2.8 + (i % 3) * 0.8), kelpMat);
-      kelp.position.set(Math.cos(a + 0.08) * (r - 1.1), -4.6, Math.sin(a + 0.08) * (r - 1.1));
-      kelp.rotation.y = a;
-      this.spearfishingGroup.add(kelp);
+      const cluster = new THREE.Group();
+      const kx = Math.cos(a + 0.08) * (r - 1.15);
+      const kz = Math.sin(a + 0.08) * (r - 1.15);
+      cluster.position.set(kx, bedHeightAt(kx, kz) - 0.05, kz);
+      const blades = 3 + (i % 3);
+      for (let b = 0; b < blades; b++) {
+        const bh = 2.0 + ((i + b) % 4) * 0.72;
+        const blade = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.28 + (b % 2) * 0.12, bh, 1, 5),
+          b % 2 === 0 ? kelpMatA : kelpMatB,
+        );
+        const bp = blade.geometry.attributes.position as THREE.BufferAttribute;
+        for (let vi = 0; vi < bp.count; vi++) {
+          const ly = bp.getY(vi) + bh * 0.5;
+          bp.setY(vi, ly);
+          bp.setX(vi, bp.getX(vi) + Math.sin(ly * 1.15 + b) * 0.14);
+        }
+        blade.geometry.computeVertexNormals();
+        blade.rotation.y = (b / blades) * Math.PI * 2 + a;
+        blade.position.set(Math.cos(b * 2.1) * 0.25, 0, Math.sin(b * 2.1) * 0.25);
+        cluster.add(blade);
+      }
+      this.spearfishingGroup.add(cluster);
+      this.spearKelpClusters.push({ mesh: cluster, phase: i * 0.73, baseZ: (i % 3 - 1) * 0.05 });
     }
 
-    // Swimming 3D target fish matching water body species
+    // Sunken driftwood snags («коряги»)
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.4;
+      const r = 10 + (i % 2) * 8.5;
+      const lx = Math.cos(a) * r;
+      const lz = Math.sin(a) * r;
+      const ly = bedHeightAt(lx, lz);
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.34, 4.4 + (i % 3), 9), woodMat);
+      log.position.set(lx, ly + 0.32, lz);
+      log.rotation.set(Math.PI / 2 - 0.14, a + 0.65, 0.18);
+      this.spearfishingGroup.add(log);
+    }
+
+    // Overhead shimmering surface plane & descending lily-pad roots
+    const surfaceDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(46, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0x6dd6e2,
+        transparent: true,
+        opacity: 0.24,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    surfaceDisc.rotation.x = Math.PI / 2;
+    surfaceDisc.position.y = 0.02;
+    this.spearfishingGroup.add(surfaceDisc);
+
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + 0.18;
+      const r = 8 + (i % 3) * 5.2;
+      const sx = Math.cos(a) * r;
+      const sz = Math.sin(a) * r;
+      const bedY = bedHeightAt(sx, sz);
+      const h = Math.max(2.5, -bedY);
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, h, 6), stemMat);
+      stem.position.set(sx, bedY + h * 0.5, sz);
+      stem.rotation.z = Math.sin(a) * 0.08;
+      const pad = new THREE.Mesh(new THREE.CircleGeometry(0.62 + (i % 3) * 0.16, 12, 0, Math.PI * 1.85), kelpMatA);
+      pad.rotation.x = Math.PI / 2;
+      pad.position.set(sx, -0.04, sz);
+      this.spearfishingGroup.add(stem, pad);
+    }
+
+    // 3. Sculpted realistic 3D underwater fish matching water body species
     const targets = pickSpearfishingTargets(water, 12);
     for (let i = 0; i < targets.length; i++) {
       const spec = targets[i];
-      const fish = new THREE.Group();
-      const bodyMat = new THREE.MeshStandardMaterial({
+      const fish = createDetailedUnderwaterFishGroup({
         color: spec.color,
-        roughness: 0.26,
-        metalness: 0.3,
+        bellyColor: spec.bellyColor,
+        sizeScale: spec.sizeScale * 1.15,
+        elongation: /щук|pike|судак|zander|жерех|таймень|salmon/i.test(spec.name) ? 1.28 : 0.96,
       });
-      const bellyMat = new THREE.MeshStandardMaterial({
-        color: spec.bellyColor,
-        roughness: 0.3,
-        metalness: 0.2,
-      });
-      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.56, 6, 10), bodyMat);
-      torso.rotation.x = Math.PI / 2;
-      torso.scale.set(0.48, 1.0, 0.92);
-      const belly = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.44, 4, 8), bellyMat);
-      belly.rotation.x = Math.PI / 2;
-      belly.position.y = -0.05;
-      belly.scale.set(0.42, 1.0, 0.72);
-      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.26, 4), bodyMat);
-      tail.rotation.x = Math.PI / 2;
-      tail.scale.set(0.22, 1.0, 1.0);
-      tail.position.z = 0.44;
-      fish.add(torso, belly, tail);
-      fish.scale.setScalar(spec.sizeScale);
 
       const angle = (i / targets.length) * Math.PI * 2;
       const radiusX = 7 + (i % 4) * 4.5;
       const radiusZ = 8 + ((i + 1) % 4) * 4.2;
-      fish.position.set(Math.cos(angle) * radiusX, -Math.min(5.2, spec.depthM), Math.sin(angle) * radiusZ);
+      fish.position.set(Math.cos(angle) * radiusX, -Math.min(5.0, spec.depthM), Math.sin(angle) * radiusZ);
       this.spearfishingGroup.add(fish);
 
       this.spearFishActors.push({
@@ -2606,20 +2730,41 @@ export class FishingWorld3D {
     this.harpoonMesh.visible = false;
     this.spearfishingGroup.add(this.harpoonMesh);
 
-    // Subtle underwater sun-shaft planes
+    // 4. Layered volumetric sun shafts («лучи света с поверхности»)
     const rayMat = new THREE.MeshBasicMaterial({
-      color: 0x7adbe8,
+      color: 0x8be4ec,
       transparent: true,
-      opacity: 0.08,
+      opacity: 0.095,
       side: THREE.DoubleSide,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
-    for (let i = 0; i < 6; i++) {
-      const shaft = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 12), rayMat);
-      shaft.position.set((i - 2.5) * 6.5, -0.8, -8 - (i % 2) * 8);
-      shaft.rotation.z = 0.22;
+    for (let i = 0; i < 8; i++) {
+      const shaft = new THREE.Mesh(new THREE.ConeGeometry(2.6 + (i % 3) * 0.7, 11.5, 10, 1, true), rayMat);
+      shaft.position.set((i - 3.5) * 5.8, -1.6, -4 - (i % 3) * 7.5);
+      shaft.rotation.z = 0.18 + (i % 2) * 0.06;
       this.spearfishingGroup.add(shaft);
     }
+
+    // 5. Drifting suspended silt & rising micro-bubbles for true 3D water depth parallax
+    const pCount = 180;
+    const pPositions = new Float32Array(pCount * 3);
+    for (let i = 0; i < pCount; i++) {
+      pPositions[i * 3] = (Math.random() - 0.5) * 44;
+      pPositions[i * 3 + 1] = -Math.random() * 6.2;
+      pPositions[i * 3 + 2] = (Math.random() - 0.5) * 44;
+    }
+    const pGeo = new THREE.BufferGeometry();
+    pGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+    const pMat = new THREE.PointsMaterial({
+      color: 0xbaf2f7,
+      size: 0.12,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    });
+    this.spearPlankton = new THREE.Points(pGeo, pMat);
+    this.spearfishingGroup.add(this.spearPlankton);
   }
 
   public setSpearfishingGearStats(stats: SpearfishingGearBonuses): void {
@@ -4985,14 +5130,14 @@ export class FishingWorld3D {
         } else {
           this.boatSpeed *= 0.2;
         }
-        this.mooredBoat.rotation.y = this.boatHeading + Math.PI;
+        // Boat bow points along local +Z, matching (+sin(boatHeading), +cos(boatHeading)) forward vector!
+        this.mooredBoat.rotation.y = this.boatHeading;
+        this.mooredBoat.updateMatrixWorld(true);
         this.waterMat.uniforms.uBoatPos.value.set(this.mooredBoat.position.x, this.mooredBoat.position.z);
         this.waterMat.uniforms.uBoatYaw.value = this.mooredBoat.rotation.y;
-        this.anglerPos.set(
-          this.mooredBoat.position.x,
-          this.mooredBoat.position.y + 0.3,
-          this.mooredBoat.position.z,
-        );
+        this._boatSeatWorld.copy(this._boatSeatLocal);
+        this.mooredBoat.localToWorld(this._boatSeatWorld);
+        this.anglerPos.copy(this._boatSeatWorld);
         this.anglerYaw = this.boatHeading;
         walkSpeed = 0;
         strafeSpeed = 0;
@@ -5001,18 +5146,17 @@ export class FishingWorld3D {
           this.boatWakeTimer = 0.26;
           this.spawnSurfaceActivity(
             'fish_ring',
-            this.mooredBoat.position.x - Math.sin(this.boatHeading) * 1.8,
-            this.mooredBoat.position.z - Math.cos(this.boatHeading) * 1.8,
+            this.mooredBoat.position.x - Math.sin(this.boatHeading) * 1.9,
+            this.mooredBoat.position.z - Math.cos(this.boatHeading) * 1.9,
             0.75,
           );
         }
       } else if (this.inBoat && this.boatAnchored) {
-        // Seated & anchored in boat, free to aim 360° and cast directly from the boat!
-        this.anglerPos.set(
-          this.mooredBoat.position.x,
-          this.mooredBoat.position.y + 0.3,
-          this.mooredBoat.position.z,
-        );
+        // Seated & anchored in boat: track exact world bench position so rocking hull never clips angler!
+        this.mooredBoat.updateMatrixWorld(true);
+        this._boatSeatWorld.copy(this._boatSeatLocal);
+        this.mooredBoat.localToWorld(this._boatSeatWorld);
+        this.anglerPos.copy(this._boatSeatWorld);
         this.anglerVelX = 0;
         this.anglerVelZ = 0;
         walkSpeed = 0;
@@ -5119,8 +5263,22 @@ export class FishingWorld3D {
     this.container.dataset.pitch = this.anglerPitch.toFixed(3);
     this.container.dataset.pos = `${this.anglerPos.x.toFixed(2)},${this.anglerPos.z.toFixed(2)}`;
 
+    this.angler.root.rotation.order = 'YXZ';
     this.angler.root.position.copy(this.anglerPos);
     this.angler.root.rotation.y = this.anglerYaw;
+    if (this.inBoat) {
+      // Gently align angler posture with the boat deck pitch/roll so limbs never pass through the hull
+      const yawDiff = this.anglerYaw - this.mooredBoat.rotation.y;
+      const cosD = Math.cos(yawDiff);
+      const sinD = Math.sin(yawDiff);
+      const localBoatPitch = this.mooredBoat.rotation.x * cosD - this.mooredBoat.rotation.z * sinD;
+      const localBoatRoll = this.mooredBoat.rotation.x * sinD + this.mooredBoat.rotation.z * cosD;
+      this.angler.root.rotation.x = THREE.MathUtils.damp(this.angler.root.rotation.x, localBoatPitch * 0.85, 8, dt);
+      this.angler.root.rotation.z = THREE.MathUtils.damp(this.angler.root.rotation.z, localBoatRoll * 0.85, 8, dt);
+    } else {
+      this.angler.root.rotation.x = THREE.MathUtils.damp(this.angler.root.rotation.x, 0, 10, dt);
+      this.angler.root.rotation.z = THREE.MathUtils.damp(this.angler.root.rotation.z, 0, 10, dt);
+    }
     this.angler.rodAnchor.visible = this.rodEquipped;
 
     const fightTensionNorm = sync.fight ? sync.fight.lineTension / 100 : 0;
@@ -5217,6 +5375,12 @@ export class FishingWorld3D {
     const useThirdPersonRodLock = this.angler.bodyGroup.visible;
     if (useThirdPersonRodLock) {
       this.angler.syncRodToHand(true, extraWristPitch, rodPitch);
+      // True 2-bone IK: glue left palm directly to the spinning reel handle knob when cranking/fighting!
+      const lockLeftToReel =
+        this.rodEquipped &&
+        (sync.phase === 'fighting' ||
+          ((sync.phase === 'waiting' || sync.phase === 'biting') && this.input.reeling));
+      this.angler.syncLeftHandToReelHandle(lockLeftToReel);
     } else {
       const nextFpPitch = THREE.MathUtils.damp(
         this.angler.rodAnchor.rotation.x,
@@ -6120,6 +6284,19 @@ export class FishingWorld3D {
       if (Math.hypot(tx, tz) > 0.001) {
         actor.mesh.rotation.y = Math.atan2(-tx, -tz);
       }
+      // Realistic swimming motion: caudal tail wag & delicate pectoral fin rowing
+      const tailPivot = actor.mesh.userData.tailPivot as THREE.Object3D | undefined;
+      const pecLeft = actor.mesh.userData.pecLeft as THREE.Object3D | undefined;
+      const pecRight = actor.mesh.userData.pecRight as THREE.Object3D | undefined;
+      const swimPhase = this.elapsed * (4.2 + actor.spec.speed * 1.4) + actor.angle * 3;
+      if (tailPivot) {
+        tailPivot.rotation.y = Math.sin(swimPhase) * 0.34;
+      }
+      if (pecLeft && pecRight) {
+        const row = Math.sin(swimPhase * 0.7) * 0.24;
+        pecLeft.rotation.y = -0.45 + row;
+        pecRight.rotation.y = 0.45 - row;
+      }
 
       const toFish = actor.mesh.position.clone().sub(this.camera.position);
       const dFish = toFish.length();
@@ -6132,6 +6309,21 @@ export class FishingWorld3D {
       }
     }
     this.spearAimedTargetId = bestTarget?.id ?? null;
+
+    // Gentle underwater kelp sway & drifting plankton/bubbles
+    for (const kelp of this.spearKelpClusters) {
+      kelp.mesh.rotation.z = kelp.baseZ + Math.sin(this.elapsed * 0.95 + kelp.phase) * 0.085;
+      kelp.mesh.rotation.x = Math.cos(this.elapsed * 0.72 + kelp.phase) * 0.045;
+    }
+    if (this.spearPlankton) {
+      const pAttr = this.spearPlankton.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pAttr.count; i++) {
+        let py = pAttr.getY(i) + dt * (0.06 + (i % 5) * 0.015);
+        if (py > -0.15) py = -6.1;
+        pAttr.setY(i, py);
+      }
+      pAttr.needsUpdate = true;
+    }
 
     // Step active harpoon projectile & hit check
     if (this.harpoonActive) {

@@ -105,7 +105,7 @@
     border-radius: 0.75rem !important;
   }
   .hud-compact-instruments-popover {
-    max-height: calc(100dvh - 108px) !important;
+    max-height: min(calc(100dvh - 126px), 240px) !important;
     overflow-y: auto !important;
   }
   .hud-compact-drive-btn {
@@ -126,8 +126,8 @@
     border-radius: 0.75rem !important;
   }
   .hud-compact-fight {
-    padding: 7px 12px !important;
-    width: min(300px, 48vw) !important;
+    padding: 6px 9px !important;
+    width: min(204px, 38vw) !important;
   }
   .hud-compact-navstrip {
     padding: 3px 6px !important;

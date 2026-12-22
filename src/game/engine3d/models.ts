@@ -53,6 +53,7 @@ export interface AnglerRig {
     rodEquipped?: boolean,
   ) => void;
   syncRodToHand: (inThirdPerson: boolean, wristPitchOffset?: number, fallbackPitch?: number) => void;
+  syncLeftHandToReelHandle: (active: boolean) => void;
 }
 
 export interface PierRig {
@@ -1354,6 +1355,18 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
   const _rootInvQuat = new THREE.Quaternion();
   const _wristQuat = new THREE.Quaternion();
   const _xAxis = new THREE.Vector3(1, 0, 0);
+  const _negYAxis = new THREE.Vector3(0, -1, 0);
+  const _ikTarget = new THREE.Vector3();
+  const _ikShoulder = new THREE.Vector3();
+  const _ikDir = new THREE.Vector3();
+  const _ikPole = new THREE.Vector3(-0.42, -0.58, -0.70).normalize();
+  const _ikBendPerp = new THREE.Vector3();
+  const _ikElbow = new THREE.Vector3();
+  const _ikUpperDir = new THREE.Vector3();
+  const _ikForeDir = new THREE.Vector3();
+  const _ikUpperQuat = new THREE.Quaternion();
+  const _ikUpperInvQuat = new THREE.Quaternion();
+  const _ikForeQuat = new THREE.Quaternion();
 
   // Lightweight damped spring helper for organic overshoot & cushioned settle (no robotic straight-line stops!)
   const springVel = {
@@ -1675,6 +1688,51 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     rodAnchor.quaternion.multiply(_wristQuat);
   };
 
+  const syncLeftHandToReelHandle = (active: boolean) => {
+    if (!active || !bodyGroup.visible || !rodAnchor.visible) return;
+    root.updateMatrixWorld(true);
+    // Target the exact world position of the spinning crank knob, converted into torsoGroup local space
+    _ikTarget.set(0, 0, 0);
+    crankKnob.localToWorld(_ikTarget);
+    torsoGroup.worldToLocal(_ikTarget);
+
+    _ikShoulder.copy(leftArm.position);
+    _ikDir.subVectors(_ikTarget, _ikShoulder);
+    const l1 = 0.28; // upperArm -> elbowPivot distance
+    const l2 = 0.295; // elbowPivot -> palm grip distance
+    const rawDist = _ikDir.length();
+    const minDist = Math.abs(l1 - l2) + 0.04;
+    const maxDist = l1 + l2 - 0.015;
+    const dist = THREE.MathUtils.clamp(rawDist, minDist, maxDist);
+    if (rawDist < 1e-4) return;
+    _ikDir.multiplyScalar(1 / rawDist);
+
+    // Law of cosines for shoulder->elbow angle
+    const cosA = THREE.MathUtils.clamp((l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist), -1, 1);
+    const along = l1 * cosA;
+    const perpLen = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+
+    // Orthogonalize pole hint (outward-left, down, slightly back) against _ikDir
+    _ikBendPerp.copy(_ikPole).addScaledVector(_ikDir, -_ikPole.dot(_ikDir));
+    if (_ikBendPerp.lengthSq() < 1e-5) {
+      _ikBendPerp.set(-1, 0, 0).addScaledVector(_ikDir, _ikDir.x);
+    }
+    _ikBendPerp.normalize();
+
+    _ikElbow.copy(_ikShoulder).addScaledVector(_ikDir, along).addScaledVector(_ikBendPerp, perpLen);
+
+    // Point leftArm local -Y at elbow, then leftElbow local -Y at crankKnob
+    _ikUpperDir.subVectors(_ikElbow, _ikShoulder).normalize();
+    _ikUpperQuat.setFromUnitVectors(_negYAxis, _ikUpperDir);
+    leftArm.quaternion.copy(_ikUpperQuat);
+
+    _ikForeDir.subVectors(_ikTarget, _ikElbow).normalize();
+    _ikUpperInvQuat.copy(_ikUpperQuat).invert();
+    _ikForeDir.applyQuaternion(_ikUpperInvQuat).normalize();
+    _ikForeQuat.setFromUnitVectors(_negYAxis, _ikForeDir);
+    leftElbow.quaternion.copy(_ikForeQuat);
+  };
+
   setRigVisual('float');
 
   return {
@@ -1702,6 +1760,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     setFishColors,
     updateHumanPose,
     syncRodToHand,
+    syncLeftHandToReelHandle,
   };
 }
 
@@ -3006,4 +3065,182 @@ export function createRoadHazardSign(kind: 'mud' | 'swamp' | 'ice_water' | 'barr
 
   return g;
 }
+
+/**
+ * Builds an anatomically sculpted multi-part 3D underwater fish for spearfishing
+ * (curved beveled body, belly shading, gill plates, glossy eyes with iris,
+ * translucent dorsal/pelvic/anal/pectoral fins, and a pivoted forked tail fin).
+ */
+export function createDetailedUnderwaterFishGroup(spec: {
+  color: number | string;
+  bellyColor: number | string;
+  finColor?: number | string;
+  sizeScale?: number;
+  elongation?: number;
+}): THREE.Group {
+  const fish = new THREE.Group();
+  const stretch = spec.elongation ?? 1.0;
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: spec.color,
+    roughness: 0.24,
+    metalness: 0.34,
+  });
+  const backStripeMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(spec.color).multiplyScalar(0.62),
+    roughness: 0.32,
+    metalness: 0.22,
+  });
+  const bellyMat = new THREE.MeshStandardMaterial({
+    color: spec.bellyColor,
+    roughness: 0.34,
+    metalness: 0.18,
+  });
+  const finColor = spec.finColor ?? new THREE.Color(spec.color).lerp(new THREE.Color(spec.bellyColor), 0.38);
+  const finMat = new THREE.MeshStandardMaterial({
+    color: finColor,
+    roughness: 0.48,
+    metalness: 0.08,
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+  });
+  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xe6c86e, roughness: 0.18, metalness: 0.2 });
+  const pupilMat = new THREE.MeshStandardMaterial({ color: 0x0b0d0f, roughness: 0.08, metalness: 0.3 });
+
+  // Sculpted side profile shape along local Z (nose = -Z, tail base = +Z) extruded laterally on X
+  const bodyShape = new THREE.Shape();
+  bodyShape.moveTo(0.42 * stretch, 0.02); // mouth tip
+  bodyShape.quadraticCurveTo(0.28 * stretch, 0.16, 0.02, 0.21); // brow -> dorsal arch
+  bodyShape.quadraticCurveTo(-0.24 * stretch, 0.18, -0.39 * stretch, 0.06); // back -> caudal peduncle
+  bodyShape.lineTo(-0.39 * stretch, -0.05);
+  bodyShape.quadraticCurveTo(-0.22 * stretch, -0.17, 0.04, -0.19); // ventral rear -> belly
+  bodyShape.quadraticCurveTo(0.27 * stretch, -0.15, 0.42 * stretch, 0.02); // chin -> mouth
+
+  const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, {
+    depth: 0.06,
+    bevelEnabled: true,
+    bevelThickness: 0.052,
+    bevelSize: 0.026,
+    bevelSegments: 4,
+    curveSegments: 16,
+  });
+  bodyGeo.translate(0, 0, -0.03);
+  bodyGeo.rotateY(Math.PI / 2); // Align fish nose toward -Z (matches swimming forward dir)
+  const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
+  fish.add(bodyMesh);
+
+  // Subtle dorsal crest shading strip
+  const dorsalBack = new THREE.Mesh(
+    new THREE.SphereGeometry(0.11, 12, 8),
+    backStripeMat,
+  );
+  dorsalBack.scale.set(0.55, 0.52, 3.2 * stretch);
+  dorsalBack.position.set(0, 0.125, -0.02);
+  fish.add(dorsalBack);
+
+  // Light silvery belly fullness
+  const belly = new THREE.Mesh(
+    new THREE.SphereGeometry(0.12, 12, 8),
+    bellyMat,
+  );
+  belly.scale.set(0.58, 0.48, 2.85 * stretch);
+  belly.position.set(0, -0.105, -0.04);
+  fish.add(belly);
+
+  // Gill operculum plates & glossy eyes (both flanks)
+  for (const side of [-1, 1] as const) {
+    const gill = new THREE.Mesh(
+      new THREE.TorusGeometry(0.085, 0.008, 6, 12, Math.PI * 0.72),
+      backStripeMat,
+    );
+    gill.position.set(side * 0.072, -0.005, -0.19 * stretch);
+    gill.rotation.y = side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+    gill.rotation.z = side > 0 ? 2.4 : 0.75;
+    fish.add(gill);
+
+    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.026, 10, 8), eyeWhiteMat);
+    iris.position.set(side * 0.064, 0.055, -0.295 * stretch);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), pupilMat);
+    pupil.position.set(side * 0.082, 0.055, -0.302 * stretch);
+    fish.add(iris, pupil);
+  }
+
+  // Sculpted dorsal fin
+  const dorsalShape = new THREE.Shape();
+  dorsalShape.moveTo(0.14 * stretch, 0);
+  dorsalShape.quadraticCurveTo(0.02, 0.2, -0.19 * stretch, 0.14);
+  dorsalShape.lineTo(-0.22 * stretch, 0);
+  dorsalShape.closePath();
+  const dorsalGeo = new THREE.ShapeGeometry(dorsalShape, 8);
+  dorsalGeo.rotateY(Math.PI / 2);
+  const dorsalFin = new THREE.Mesh(dorsalGeo, finMat);
+  dorsalFin.position.set(0, 0.18, 0.04 * stretch);
+  fish.add(dorsalFin);
+
+  // Anal fin
+  const analShape = new THREE.Shape();
+  analShape.moveTo(0.07 * stretch, 0);
+  analShape.lineTo(-0.08 * stretch, -0.11);
+  analShape.lineTo(-0.14 * stretch, -0.01);
+  analShape.closePath();
+  const analGeo = new THREE.ShapeGeometry(analShape, 6);
+  analGeo.rotateY(Math.PI / 2);
+  const analFin = new THREE.Mesh(analGeo, finMat);
+  analFin.position.set(0, -0.135, 0.18 * stretch);
+  fish.add(analFin);
+
+  // Paired pectoral fins (pivoted for gentle rowing animation)
+  const pecShape = new THREE.Shape();
+  pecShape.moveTo(0, 0);
+  pecShape.quadraticCurveTo(-0.11, 0.05, -0.18, -0.02);
+  pecShape.quadraticCurveTo(-0.11, -0.08, 0, -0.02);
+  pecShape.closePath();
+  const pecGeo = new THREE.ShapeGeometry(pecShape, 6);
+  pecGeo.rotateY(Math.PI / 2);
+
+  const pecLeft = new THREE.Mesh(pecGeo, finMat);
+  pecLeft.position.set(-0.072, -0.055, -0.13 * stretch);
+  pecLeft.rotation.set(0.2, -0.45, 0.3);
+  const pecRight = new THREE.Mesh(pecGeo, finMat);
+  pecRight.position.set(0.072, -0.055, -0.13 * stretch);
+  pecRight.rotation.set(0.2, 0.45, -0.3);
+  fish.add(pecLeft, pecRight);
+
+  // Paired pelvic fins
+  const pelvicGeo = new THREE.ShapeGeometry(pecShape, 4);
+  pelvicGeo.scale(0.65, 0.65, 0.65);
+  pelvicGeo.rotateY(Math.PI / 2);
+  const pelLeft = new THREE.Mesh(pelvicGeo, finMat);
+  pelLeft.position.set(-0.04, -0.165, 0.02 * stretch);
+  pelLeft.rotation.set(0.45, -0.3, 0.25);
+  const pelRight = new THREE.Mesh(pelvicGeo, finMat);
+  pelRight.position.set(0.04, -0.165, 0.02 * stretch);
+  pelRight.rotation.set(0.45, 0.3, -0.25);
+  fish.add(pelLeft, pelRight);
+
+  // Pivoted forked caudal tail fin (wags smoothly side-to-side)
+  const tailPivot = new THREE.Group();
+  tailPivot.position.set(0, 0.005, 0.38 * stretch);
+  const tailShape = new THREE.Shape();
+  tailShape.moveTo(0, 0.06);
+  tailShape.quadraticCurveTo(-0.16, 0.16, -0.29, 0.22);
+  tailShape.quadraticCurveTo(-0.2, 0.04, -0.13, 0.0);
+  tailShape.quadraticCurveTo(-0.2, -0.04, -0.28, -0.2);
+  tailShape.quadraticCurveTo(-0.15, -0.14, 0, -0.05);
+  tailShape.closePath();
+  const tailGeo = new THREE.ShapeGeometry(tailShape, 8);
+  tailGeo.rotateY(Math.PI / 2);
+  const tailMesh = new THREE.Mesh(tailGeo, finMat);
+  tailPivot.add(tailMesh);
+  fish.add(tailPivot);
+
+  fish.userData.tailPivot = tailPivot;
+  fish.userData.pecLeft = pecLeft;
+  fish.userData.pecRight = pecRight;
+  fish.scale.setScalar(spec.sizeScale ?? 1.0);
+  return fish;
+}
+
+
 

@@ -63,8 +63,24 @@ function hashSeed(input: string): number {
   return h >>> 0;
 }
 
-export function getQuestResetLabel(cadence: QuestCadence, now: Date = new Date()): string {
+export const DAILY_CLEAR_REFRESH_MS = 60 * 60 * 1000; // 1 hour real-time cooldown after clearing all dailies
+
+export function getQuestResetLabel(
+  cadence: QuestCadence,
+  now: Date = new Date(),
+  dailyRefreshAtMs?: number,
+): string {
   if (cadence === 'permanent') return 'Постоянное задание';
+
+  if (cadence === 'daily' && dailyRefreshAtMs && dailyRefreshAtMs > now.getTime()) {
+    const diffMs = Math.max(0, dailyRefreshAtMs - now.getTime());
+    const totalMin = Math.ceil(diffMs / 60000);
+    const hours = Math.floor(totalMin / 60);
+    const mins = totalMin % 60;
+    return hours > 0
+      ? `Новые через ${hours} ч ${pad2(mins)} м`
+      : `Новые через ${Math.max(1, mins)} мин`;
+  }
 
   let target: Date;
   if (cadence === 'daily') {
@@ -187,8 +203,13 @@ const MEDIUM_BAIT_REWARDS: Record<string, QuestRewardSpec> = {
   polar_fjord: { money: 11800, xp: 1020, baits: { live_gudgeon: 10, live_perch: 10 } },
 };
 
-function buildWaterQuestsForDate(now: Date = new Date()): FishingQuestSpec[] {
-  const dailyKey = getDailyPeriodKey(now);
+function getEffectiveDailyKey(now: Date, dailyCycle = 0): string {
+  const base = getDailyPeriodKey(now);
+  return dailyCycle > 0 ? `${base}#${dailyCycle}` : base;
+}
+
+function buildWaterQuestsForDate(now: Date = new Date(), dailyCycle = 0): FishingQuestSpec[] {
+  const dailyKey = getEffectiveDailyKey(now, dailyCycle);
   const list: FishingQuestSpec[] = [];
 
   for (const water of WATER_BODIES) {
@@ -559,44 +580,79 @@ export const QUEST_BY_ID: Record<string, FishingQuestSpec> = Object.fromEntries(
   [...ALL_QUESTS, getMonthlyMegaQuest()].map((q) => [q.id, q]),
 );
 
-export function getAllActiveQuests(now: Date = new Date()): FishingQuestSpec[] {
+export function getAllActiveQuests(
+  now: Date = new Date(),
+  dailyCycle = 0,
+): FishingQuestSpec[] {
   return [
-    ...buildWaterQuestsForDate(now),
+    ...buildWaterQuestsForDate(now, dailyCycle),
     ...buildCrossWaterQuestsForDate(now),
     getMonthlyMegaQuest(now),
   ];
 }
 
-export function getQuestsForWater(waterId: string, now: Date = new Date()): FishingQuestSpec[] {
-  return buildWaterQuestsForDate(now).filter((q) => q.waterId === waterId);
+export function getQuestsForWater(
+  waterId: string,
+  now: Date = new Date(),
+  dailyCycle = 0,
+): FishingQuestSpec[] {
+  return buildWaterQuestsForDate(now, dailyCycle).filter((q) => q.waterId === waterId);
 }
 
 export function getCrossWaterQuests(now: Date = new Date()): FishingQuestSpec[] {
   return buildCrossWaterQuestsForDate(now);
 }
 
-export function getQuestById(questId: string, now: Date = new Date()): FishingQuestSpec | undefined {
-  return getAllActiveQuests(now).find((q) => q.id === questId) ?? QUEST_BY_ID[questId];
+export function getQuestById(
+  questId: string,
+  now: Date = new Date(),
+  dailyCycle = 0,
+): FishingQuestSpec | undefined {
+  return getAllActiveQuests(now, dailyCycle).find((q) => q.id === questId) ?? QUEST_BY_ID[questId];
+}
+
+export function areAllDailyQuestsClaimed(
+  save: PlayerSaveState,
+  now: Date = new Date(),
+): boolean {
+  const cycle = save.questRotationKeys?.dailyCycle ?? 0;
+  const expectedKey = getEffectiveDailyKey(now, cycle);
+  const dailies = buildWaterQuestsForDate(now, cycle).filter((q) => q.cadence === 'daily');
+  if (dailies.length === 0) return false;
+  return dailies.every((q) => {
+    const p = save.questProgress?.[q.id];
+    return Boolean(p && p.claimed && (!p.periodKey || p.periodKey === expectedKey));
+  });
 }
 
 export function syncPeriodicQuests(save: PlayerSaveState, now: Date = new Date()): PlayerSaveState {
   const keys = getQuestRotationKeys(now);
   const prevKeys = save.questRotationKeys;
+  const dayChanged = !prevKeys || prevKeys.daily !== keys.daily;
+  const prevCycle = dayChanged ? 0 : (prevKeys?.dailyCycle ?? 0);
+  const prevRefreshAt = dayChanged ? undefined : prevKeys?.dailyRefreshAtMs;
+  const cooldownElapsed = Boolean(prevRefreshAt && now.getTime() >= prevRefreshAt);
+
   if (
     prevKeys &&
-    prevKeys.daily === keys.daily &&
+    !dayChanged &&
+    !cooldownElapsed &&
     prevKeys.weekly === keys.weekly &&
     prevKeys.monthly === keys.monthly
   ) {
     return save;
   }
 
+  const nextCycle = cooldownElapsed ? prevCycle + 1 : prevCycle;
+  const nextRefreshAtMs = cooldownElapsed ? undefined : prevRefreshAt;
+  const nextDailyKey = getEffectiveDailyKey(now, nextCycle);
+
   const nextProgress: Record<string, QuestProgressState> = { ...(save.questProgress ?? {}) };
-  const active = getAllActiveQuests(now);
+  const active = getAllActiveQuests(now, nextCycle);
 
   for (const q of active) {
-    if (q.cadence === 'daily' && prevKeys?.daily !== keys.daily) {
-      if (nextProgress[q.id]?.periodKey !== keys.daily) {
+    if (q.cadence === 'daily' && (dayChanged || cooldownElapsed)) {
+      if (nextProgress[q.id]?.periodKey !== nextDailyKey) {
         delete nextProgress[q.id];
       }
     } else if (q.cadence === 'weekly' && prevKeys?.weekly !== keys.weekly) {
@@ -613,7 +669,11 @@ export function syncPeriodicQuests(save: PlayerSaveState, now: Date = new Date()
   return {
     ...save,
     questProgress: nextProgress,
-    questRotationKeys: keys,
+    questRotationKeys: {
+      ...keys,
+      ...(nextCycle > 0 ? { dailyCycle: nextCycle } : {}),
+      ...(nextRefreshAtMs ? { dailyRefreshAtMs: nextRefreshAtMs } : {}),
+    },
   };
 }
 
@@ -628,8 +688,12 @@ export function createEmptyQuestProgress(periodKey?: string): QuestProgressState
   };
 }
 
-function getPeriodKeyForQuest(q: FishingQuestSpec, now: Date): string | undefined {
-  if (q.cadence === 'daily') return getDailyPeriodKey(now);
+function getPeriodKeyForQuest(
+  q: FishingQuestSpec,
+  now: Date,
+  dailyCycle = 0,
+): string | undefined {
+  if (q.cadence === 'daily') return getEffectiveDailyKey(now, dailyCycle);
   if (q.cadence === 'weekly') return getWeeklyPeriodKey(now);
   if (q.cadence === 'monthly') return getMonthlyPeriodKey(now);
   return undefined;
@@ -640,8 +704,9 @@ export function getQuestProgress(
   questId: string,
   now: Date = new Date(),
 ): QuestProgressState {
-  const q = getQuestById(questId, now);
-  const expectedKey = q ? getPeriodKeyForQuest(q, now) : undefined;
+  const cycle = save.questRotationKeys?.dailyCycle ?? 0;
+  const q = getQuestById(questId, now, cycle);
+  const expectedKey = q ? getPeriodKeyForQuest(q, now, cycle) : undefined;
   const raw = save.questProgress?.[questId];
   if (!raw) return createEmptyQuestProgress(expectedKey);
   if (expectedKey && raw.periodKey && raw.periodKey !== expectedKey) {
@@ -706,6 +771,7 @@ export function advanceQuestsOnCatch(
   now: Date = new Date(),
 ): { nextProgress: Record<string, QuestProgressState>; newlyCompleted: FishingQuestSpec[] } {
   const synced = syncPeriodicQuests(state, now);
+  const cycle = synced.questRotationKeys?.dailyCycle ?? 0;
   const prevMap = synced.questProgress ?? {};
   const nextProgress: Record<string, QuestProgressState> = { ...prevMap };
   const newlyCompleted: FishingQuestSpec[] = [];
@@ -716,8 +782,8 @@ export function advanceQuestsOnCatch(
     Boolean(species?.isRareSpecial);
   const isPredator = Boolean(species?.predator);
 
-  for (const quest of getAllActiveQuests(now)) {
-    const periodKey = getPeriodKeyForQuest(quest, now);
+  for (const quest of getAllActiveQuests(now, cycle)) {
+    const periodKey = getPeriodKeyForQuest(quest, now, cycle);
     const prevRaw = prevMap[quest.id];
     const prev =
       prevRaw && (!periodKey || !prevRaw.periodKey || prevRaw.periodKey === periodKey)
@@ -812,7 +878,8 @@ export function claimQuestReward(
   now: Date = new Date(),
 ): { nextState: PlayerSaveState; claimed: boolean; rewardLabel: string } {
   const synced = syncPeriodicQuests(state, now);
-  const quest = getQuestById(questId, now);
+  const cycle = synced.questRotationKeys?.dailyCycle ?? 0;
+  const quest = getQuestById(questId, now, cycle);
   if (!quest) return { nextState: synced, claimed: false, rewardLabel: '' };
   const prog = getQuestProgress(synced, questId, now);
   if (!prog.completed || prog.claimed) {
@@ -820,7 +887,7 @@ export function claimQuestReward(
   }
 
   const r = quest.reward;
-  const periodKey = getPeriodKeyForQuest(quest, now);
+  const periodKey = getPeriodKeyForQuest(quest, now, cycle);
 
   // If monthly reward includes an echo sounder / reel the player already owns, grant generous cash compensation
   let duplicateBonus = 0;
@@ -908,8 +975,26 @@ export function claimQuestReward(
         claimed: true,
       },
     },
-    questRotationKeys: getQuestRotationKeys(now),
+    questRotationKeys: {
+      ...getQuestRotationKeys(now),
+      ...(cycle > 0 ? { dailyCycle: cycle } : {}),
+      ...(synced.questRotationKeys?.dailyRefreshAtMs
+        ? { dailyRefreshAtMs: synced.questRotationKeys.dailyRefreshAtMs }
+        : {}),
+    },
   };
+
+  // Start 1-hour refresh countdown once ALL daily quests are completed & claimed
+  if (
+    quest.cadence === 'daily' &&
+    areAllDailyQuestsClaimed(nextState, now) &&
+    !nextState.questRotationKeys?.dailyRefreshAtMs
+  ) {
+    nextState.questRotationKeys = {
+      ...(nextState.questRotationKeys ?? getQuestRotationKeys(now)),
+      dailyRefreshAtMs: now.getTime() + DAILY_CLEAR_REFRESH_MS,
+    };
+  }
 
   const rewardParts = formatQuestRewardLines(r);
   if (duplicateBonus > 0) {

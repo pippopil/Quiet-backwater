@@ -181,17 +181,30 @@ export default function App() {
   useEffect(() => {
     const timer = window.setInterval(() => {
       setSave((prev) => syncPeriodicQuests(prev));
-    }, 60000);
+    }, 15000);
     return () => window.clearInterval(timer);
   }, []);
+
+  // Unlock speech/WebAudio voice synthesis on first user interaction in WebView/Android
+  useEffect(() => {
+    const unlock = () => {
+      soundEngine.unlockVoice();
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchstart', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('touchstart', unlock, { passive: true });
+    window.addEventListener('keydown', unlock);
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchstart', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
   const [existingSaveFlag, setExistingSaveFlag] = useState<boolean>(() => hasSavedGame());
-  const [shellState, setShellState] = useState<AppShellState>(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1' || params.get('autostart') === 'lake') return 'playing';
-    }
-    return 'title';
-  });
+  const [shellState, setShellState] = useState<AppShellState>('playing');
   const [sceneMode, setSceneMode] = useState<SceneMode>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -200,6 +213,11 @@ export default function App() {
     return 'home';
   });
   const [hubTab, setHubTab] = useState<HubTab | null>(null);
+  useEffect(() => {
+    if (hubTab === 'quests') {
+      setSave((prev) => syncPeriodicQuests(prev));
+    }
+  }, [hubTab]);
   const [diaryOpen, setDiaryOpen] = useState(false);
   const [auctionArtifact, setAuctionArtifact] = useState<CaughtArtifact | null>(null);
   const [muted, setMuted] = useState(() => Boolean(save.soundMuted));
@@ -250,19 +268,23 @@ export default function App() {
     saveDevNotes(devNotes);
   }, [devNotes]);
 
-  // Smooth minimal water-body loading curtain state (prevents visible 3D pop-in)
+  // Smooth minimal boot & water-body loading curtain state (prevents visible 3D pop-in / frozen UI)
   const [waterTransition, setWaterTransition] = useState<{
     visible: boolean;
     fadingOut: boolean;
     title: string;
     subtitle: string;
     progress: number;
+    eyebrow?: string;
+    statusLabel?: string;
   }>({
-    visible: false,
+    visible: true,
     fadingOut: false,
-    title: '',
-    subtitle: '',
-    progress: 0,
+    title: 'Тихая Заводь 3D',
+    subtitle: 'Подготовка двора и снастей',
+    progress: 28,
+    eyebrow: 'Загрузка игры',
+    statusLabel: 'Инициализация 3D-сцены',
   });
   const transitionTimersRef = useRef<number[]>([]);
   const transitionRafRef = useRef<number | null>(null);
@@ -994,8 +1016,45 @@ export default function App() {
     );
     world.setSpearfishingGearStats(getSpearfishingGearBonuses(initial));
     worldRef.current = world;
+    document.body.dataset.state = shellStateRef.current;
+
+    // Fade out initial boot loading curtain only after WebGL frames have actually rendered
+    let bootFadeTimer: number | null = null;
+    let bootHideTimer: number | null = null;
+    let bootRaf1: number | null = null;
+    let bootRaf2: number | null = null;
+
+    setWaterTransition((prev) =>
+      prev.visible && prev.eyebrow === 'Загрузка игры' ? { ...prev, progress: 72 } : prev,
+    );
+
+    bootRaf1 = window.requestAnimationFrame(() => {
+      bootRaf2 = window.requestAnimationFrame(() => {
+        setWaterTransition((prev) =>
+          prev.visible && prev.eyebrow === 'Загрузка игры'
+            ? { ...prev, progress: 100, statusLabel: 'Готово' }
+            : prev,
+        );
+        bootFadeTimer = window.setTimeout(() => {
+          setWaterTransition((prev) =>
+            prev.visible && prev.eyebrow === 'Загрузка игры' ? { ...prev, fadingOut: true } : prev,
+          );
+          bootHideTimer = window.setTimeout(() => {
+            setWaterTransition((prev) =>
+              prev.eyebrow === 'Загрузка игры'
+                ? { ...prev, visible: false, fadingOut: false, progress: 0 }
+                : prev,
+            );
+          }, 420);
+        }, 120);
+      });
+    });
 
     return () => {
+      if (bootRaf1 !== null) window.cancelAnimationFrame(bootRaf1);
+      if (bootRaf2 !== null) window.cancelAnimationFrame(bootRaf2);
+      if (bootFadeTimer !== null) window.clearTimeout(bootFadeTimer);
+      if (bootHideTimer !== null) window.clearTimeout(bootHideTimer);
       if (nettingTimerRef.current) window.clearTimeout(nettingTimerRef.current);
       if (spearMsgTimerRef.current) window.clearTimeout(spearMsgTimerRef.current);
       soundEngine.stopEngine();
@@ -1101,20 +1160,16 @@ export default function App() {
     setPhase('casting');
     soundEngine.playCast();
 
-    // Consume 1 bait (if not lure) and tick down active groundbait
+    // Tick down active groundbait on cast (do NOT consume bait simply for casting/retrieving!)
     setSave((prev) => {
-      const nextBaitInv = { ...prev.baitInventory };
-      if (!bait.isLure) {
-        nextBaitInv[bait.id] = Math.max(0, (nextBaitInv[bait.id] ?? 1) - 1);
-      }
       let nextGb = prev.activeGroundbait;
       if (nextGb) {
         const rem = nextGb.remainingCasts - 1;
         nextGb = rem > 0 ? { ...nextGb, remainingCasts: rem } : null;
       }
+      if (nextGb === prev.activeGroundbait) return prev;
       return {
         ...prev,
-        baitInventory: nextBaitInv,
         activeGroundbait: nextGb,
       };
     });
@@ -1210,9 +1265,21 @@ export default function App() {
       hookCurr?.speed,
     );
     if (!picked) {
+      // Missed strike consumes 1 non-lure bait
+      setSave((prev) => {
+        const curBait = BAIT_BY_ID[prev.equipped.baitId];
+        if (!curBait || curBait.isLure) return prev;
+        return {
+          ...prev,
+          baitInventory: {
+            ...prev.baitInventory,
+            [curBait.id]: Math.max(0, (prev.baitInventory[curBait.id] ?? 0) - 1),
+          },
+        };
+      });
       soundEngine.playAnglerCue('missed');
       setPhase('idle');
-      showToast('Рыба сорвалась при подсечке.');
+      showToast('Рыба сорвалась при подсечке и сбила наживку.');
       return;
     }
 
@@ -1716,10 +1783,7 @@ export default function App() {
 
       const p = phaseRef.current;
       if (p === 'charging' && primaryHeldRef.current) {
-        setCastPower((prev) => {
-          const next = prev + dt * 0.95;
-          return next >= 1 ? 0.25 : next;
-        });
+        setCastPower((prev) => Math.min(1, prev + dt * 0.95));
       } else if (p === 'waiting') {
         // Spinning retrieve pulls lure toward shore and accelerates strike realistically
         const rod = ROD_BY_ID[saveRef.current.equipped.rodId];
@@ -1826,31 +1890,34 @@ export default function App() {
         }
         biteWindowRef.current -= dt;
         if (biteWindowRef.current <= 0) {
-          setPhase('waiting');
-          const curWater = WATER_BY_ID[saveRef.current.currentWaterId];
-          const activeRetryDepth =
-            rod?.rigType === 'float'
-              ? Math.min(castDepthRef.current, floatDepthRef.current)
-              : rod?.rigType === 'feeder'
-                ? castDepthRef.current
-                : lureDepthRef.current;
-          const curForecast = evaluateBiteForecast(
-            curWater,
-            saveRef.current.weather,
-            saveRef.current.equipped,
-            saveRef.current.activeGroundbait,
-            castDepthRef.current,
-            spotActivityRef.current.multiplier * (waterZoneRef.current?.biteMultiplier ?? 1.0),
-            spotActivityRef.current.label,
-            spinningStyleRef.current,
-            activeRetryDepth,
-          );
-          biteCountdownRef.current = computeBiteTiming(curForecast.percent, rod?.sensitivity ?? 1.0).retryWaitSec;
+          // Missed bite: fish steals non-lure bait and angler must recast
+          const missedBait = BAIT_BY_ID[saveRef.current.equipped.baitId];
+          const lostBait = Boolean(missedBait && !missedBait.isLure);
+          if (lostBait) {
+            setSave((prev) => {
+              const curBait = BAIT_BY_ID[prev.equipped.baitId];
+              if (!curBait || curBait.isLure) return prev;
+              return {
+                ...prev,
+                baitInventory: {
+                  ...prev.baitInventory,
+                  [curBait.id]: Math.max(0, (prev.baitInventory[curBait.id] ?? 0) - 1),
+                },
+              };
+            });
+          }
+          primaryHeldRef.current = false;
+          worldRef.current?.setInputState({ reeling: false });
+          setPhase('idle');
           showToast(
-            saveRef.current.hardcoreMode
-              ? 'Поклёвка упущена — следите внимательнее!'
-              : 'Рыба бросила наживку — подсекайте вовремя!',
-            2000,
+            lostBait
+              ? saveRef.current.hardcoreMode
+                ? 'Поклёвка упущена — наживка сбита, перебросьте снасть!'
+                : 'Рыба сбила наживку — перебросьте снасть!'
+              : saveRef.current.hardcoreMode
+                ? 'Поклёвка упущена — следите внимательнее!'
+                : 'Рыба бросила приманку — подсекайте вовремя!',
+            2400,
           );
         }
       } else if (p === 'fighting' && fightRef.current && !nettingInProgressRef.current) {
@@ -1877,6 +1944,17 @@ export default function App() {
           const snappedSpecies = FISH_BY_ID[fightRef.current.speciesId]?.name;
           primaryHeldRef.current = false;
           worldRef.current?.setInputState({ reeling: false });
+          setSave((prev) => {
+            const curBait = BAIT_BY_ID[prev.equipped.baitId];
+            if (!curBait || curBait.isLure) return prev;
+            return {
+              ...prev,
+              baitInventory: {
+                ...prev.baitInventory,
+                [curBait.id]: Math.max(0, (prev.baitInventory[curBait.id] ?? 0) - 1),
+              },
+            };
+          });
           const pan = worldRef.current?.getLureStereoPan() ?? 0;
           soundEngine.playSplash(pan);
           soundEngine.playAnglerCue('snap', { speciesName: snappedSpecies });
@@ -1888,6 +1966,17 @@ export default function App() {
           const escapedSpecies = FISH_BY_ID[fightRef.current.speciesId]?.name;
           primaryHeldRef.current = false;
           worldRef.current?.setInputState({ reeling: false });
+          setSave((prev) => {
+            const curBait = BAIT_BY_ID[prev.equipped.baitId];
+            if (!curBait || curBait.isLure) return prev;
+            return {
+              ...prev,
+              baitInventory: {
+                ...prev.baitInventory,
+                [curBait.id]: Math.max(0, (prev.baitInventory[curBait.id] ?? 0) - 1),
+              },
+            };
+          });
           soundEngine.playAnglerCue('escaped', { speciesName: escapedSpecies });
           setFight(null);
           setPhase('idle');
@@ -1997,7 +2086,11 @@ export default function App() {
         return;
       }
       if (e.code === 'KeyE' && !e.repeat && sceneModeRef.current === 'fishing' && phaseRef.current === 'idle') {
-        const slot = nearbyNpcSlotRef.current ?? 0;
+        const slot = nearbyNpcSlotRef.current;
+        if (slot === null) {
+          showToast('Подойдите ближе к рыбаку на берегу, чтобы заговорить.', 1800);
+          return;
+        }
         setTalkingNpcSlot(slot);
         worldRef.current?.setTalkingNpcSlot(slot);
         return;
@@ -2061,7 +2154,16 @@ export default function App() {
       }
     }
     setSave((prev) => {
-      const afterCatch = recordCatchInSave(prev, pendingCatch, keep);
+      const curBait = BAIT_BY_ID[prev.equipped.baitId];
+      const nextBaitInv =
+        curBait && !curBait.isLure
+          ? {
+              ...prev.baitInventory,
+              [curBait.id]: Math.max(0, (prev.baitInventory[curBait.id] ?? 0) - 1),
+            }
+          : prev.baitInventory;
+      const withBait = { ...prev, baitInventory: nextBaitInv };
+      const afterCatch = recordCatchInSave(withBait, pendingCatch, keep);
       const withTour = advanceTournamentOnCatch(afterCatch, pendingCatch);
       const { nextProgress, newlyCompleted } = advanceQuestsOnCatch(withTour, pendingCatch);
       if (newlyCompleted.length > 0) {
@@ -2413,7 +2515,11 @@ export default function App() {
   }, [sceneMode, save.currentWaterId]);
 
   const handleOpenNpcDialogue = (slotOverride?: number) => {
-    const slot = slotOverride ?? nearbyNpcSlot ?? 0;
+    const slot = slotOverride ?? nearbyNpcSlot;
+    if (slot === null) {
+      showToast('Подойдите ближе к рыбаку на берегу, чтобы заговорить.', 1800);
+      return;
+    }
     setTalkingNpcSlot(slot);
     worldRef.current?.setTalkingNpcSlot(slot);
   };
@@ -3542,8 +3648,16 @@ export default function App() {
         <CatchModal
           caught={pendingCatch}
           keepnetStatus={evaluateKeepnetCapacity(save, pendingCatch.weightKg)}
+          keepnetFish={save.keepnet}
           onKeep={() => handleFinalizeCatch(true)}
           onRelease={() => handleFinalizeCatch(false)}
+          onReleaseFromKeepnet={(uid) => {
+            setSave((prev) => ({
+              ...prev,
+              keepnet: prev.keepnet.filter((f) => f.uid !== uid),
+            }));
+            showToast('Рыба отпущена — место в садке освобождено.', 2000);
+          }}
         />
       )}
 
@@ -3745,13 +3859,15 @@ export default function App() {
         />
       )}
 
-      {/* Minimal Water-Body Transition & Loading Curtain */}
+      {/* Minimal Boot & Water-Body Transition Loading Curtain */}
       <WaterTransitionOverlay
         visible={waterTransition.visible}
         fadingOut={waterTransition.fadingOut}
         title={waterTransition.title}
         subtitle={waterTransition.subtitle}
         progress={waterTransition.progress}
+        eyebrow={waterTransition.eyebrow}
+        statusLabel={waterTransition.statusLabel}
       />
     </div>
   );

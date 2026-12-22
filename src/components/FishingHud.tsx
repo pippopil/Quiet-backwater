@@ -540,9 +540,34 @@ export function FishingHud({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [instrumentsOpen, setInstrumentsOpen] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 640 : true,
+    typeof window !== 'undefined' ? window.innerWidth >= 640 && window.innerHeight >= 460 : false,
   );
   const [instrumentTab, setInstrumentTab] = useState<'sonar' | 'depth'>('sonar');
+
+  // Close popovers when rotating between landscape & portrait so depth/sonar never covers HUD buttons
+  useEffect(() => {
+    const handleViewportChange = () => {
+      setInstrumentsOpen(false);
+      setMoreMenuOpen(false);
+      setWeatherOpen(false);
+      setActionsOpen(false);
+      setTackleOpen(false);
+    };
+    window.addEventListener('orientationchange', handleViewportChange);
+    let lastPortrait = typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false;
+    const onResize = () => {
+      const isPortrait = window.innerHeight > window.innerWidth;
+      if (isPortrait !== lastPortrait) {
+        lastPortrait = isPortrait;
+        handleViewportChange();
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('orientationchange', handleViewportChange);
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
 
   const rod = ROD_BY_ID[save.equipped.rodId] ?? ROD_BY_ID['rod_float_bamboo'];
   const line = LINE_BY_ID[save.equipped.lineId] ?? LINE_BY_ID['line_mono_4'];
@@ -1013,17 +1038,20 @@ export function FishingHud({
         )}
 
         {phase === 'fighting' && fight && (
-          <div className="hud-panel-warm hud-compact-fight rounded-xl px-3.5 py-2.5 sm:px-4 sm:py-3 w-[min(350px,88vw)] pointer-events-auto shrink-0">
-            <div className="flex items-center justify-between text-xs sm:text-sm font-semibold mb-0.5 sm:mb-1">
-              <span className="text-[#f5d58e]">Вываживание</span>
-              <span className="font-mono-num text-[#d5e3d7]">
+          <div
+            data-testid="fight-status-panel"
+            className="hud-panel-warm hud-compact-fight absolute left-0 top-1 sm:top-2 rounded-xl px-2.5 py-2 sm:px-3 sm:py-2.5 w-[min(208px,54vw)] sm:w-[228px] pointer-events-auto shrink-0 z-10"
+          >
+            <div className="flex items-center justify-between text-[11px] sm:text-xs font-semibold mb-0.5">
+              <span className="text-[#f5d58e] truncate">Вываживание</span>
+              <span className="font-mono-num text-[#d5e3d7] shrink-0 ml-1.5">
                 {fight.distanceM.toFixed(1)} м
               </span>
             </div>
             {fight.behaviorHint && (
               <div
                 data-testid="fight-behavior-hint"
-                className={`text-[11px] sm:text-xs font-semibold mb-1 truncate ${
+                className={`text-[10px] font-semibold mb-1 truncate ${
                   fight.needsLandingNetNow
                     ? 'text-[#7ff0ad]'
                     : fight.isJumping
@@ -1037,20 +1065,20 @@ export function FishingHud({
             {fight.overloadWarning && (
               <div
                 data-testid="fight-overload-warning"
-                className={`text-[10px] sm:text-[11px] font-bold mb-1.5 truncate ${
+                className={`text-[9px] sm:text-[10px] font-bold mb-1 truncate ${
                   fight.overloadWarning === 'overloaded' ? 'text-[#ff8569]' : 'text-[#f2c464]'
                 }`}
               >
                 {fight.overloadWarning === 'overloaded'
-                  ? `Превышен предел снасти (${fight.weakestGearLabel ?? 'Снасть'})!`
-                  : `На пределе возможностей (${fight.weakestGearLabel ?? 'Снасть'})`}
+                  ? `Перегруз (${fight.weakestGearLabel ?? 'Снасть'})!`
+                  : `На пределе (${fight.weakestGearLabel ?? 'Снасть'})`}
               </div>
             )}
 
-            {/* Line Tension Bar */}
-            <div className="mb-1.5">
-              <div className="flex justify-between text-[10px] sm:text-[11px] text-[#c7d6c9] mb-0.5">
-                <span>Натяжение лески</span>
+            {/* Compact Line Tension Bar */}
+            <div className="mb-1">
+              <div className="flex justify-between text-[9px] sm:text-[10px] text-[#c7d6c9] mb-0.5">
+                <span>Натяжение</span>
                 <span
                   className={`font-mono-num font-bold ${
                     fight.lineTension > 82
@@ -1063,7 +1091,7 @@ export function FishingHud({
                   {Math.round(fight.lineTension)}%
                 </span>
               </div>
-              <div className="h-2 bg-black/55 rounded-full overflow-hidden border border-white/15">
+              <div className="h-1.5 bg-black/55 rounded-full overflow-hidden border border-white/15">
                 <div
                   className="h-full transition-transform origin-left"
                   style={{
@@ -1079,15 +1107,15 @@ export function FishingHud({
               </div>
             </div>
 
-            {/* Fish Stamina Bar */}
-            <div className="mb-1.5">
-              <div className="flex justify-between text-[10px] sm:text-[11px] text-[#c7d6c9] mb-0.5">
-                <span>Силы рыбы</span>
+            {/* Compact Fish Stamina Bar */}
+            <div className="mb-1">
+              <div className="flex justify-between text-[9px] sm:text-[10px] text-[#c7d6c9] mb-0.5">
+                <span>Силы</span>
                 <span className="font-mono-num">
                   {Math.round((fight.fishStamina / Math.max(1, fight.maxStamina)) * 100)}%
                 </span>
               </div>
-              <div className="h-1.5 bg-black/50 rounded-full overflow-hidden">
+              <div className="h-1 bg-black/50 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-[#68a8d8]"
                   style={{
@@ -1097,10 +1125,10 @@ export function FishingHud({
               </div>
             </div>
 
-            {/* Reel Drag Control */}
-            <div className="flex items-center gap-2 text-[11px] sm:text-xs text-[#d6e0d7]">
-              <label htmlFor="drag-slider" className="whitespace-nowrap">
-                Фрикцион: {Math.round(fight.dragSetting * 100)}%
+            {/* Compact Reel Drag Control */}
+            <div className="flex items-center gap-1.5 text-[10px] text-[#d6e0d7]">
+              <label htmlFor="drag-slider" className="whitespace-nowrap font-mono-num">
+                Фрикц. {Math.round(fight.dragSetting * 100)}%
               </label>
               <input
                 id="drag-slider"
@@ -1620,7 +1648,7 @@ export function FishingHud({
                     </button>
                   )}
 
-                  {onTalkToNpc && (
+                  {nearbyNpcName && onTalkToNpc && (
                     <button
                       type="button"
                       data-testid="hud-talk-npc-menu-btn"
@@ -1631,7 +1659,7 @@ export function FishingHud({
                       className="w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold text-[#e6cf93] flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10"
                     >
                       <MessageCircle className="w-3.5 h-3.5 text-[#f0c766] shrink-0" />
-                      <span>Рыбаки на берегу</span>
+                      <span>Поговорить: {nearbyNpcName}</span>
                     </button>
                   )}
                 </div>
@@ -1851,7 +1879,7 @@ export function FishingHud({
               className="relative flex flex-col items-end shrink-0"
             >
               {instrumentsOpen && (
-                <div className="hud-compact-instruments-popover absolute bottom-full right-0 mb-1.5 z-30 hud-panel rounded-xl border-[#6ec2cf]/40 p-2 space-y-2 w-[196px] sm:w-[214px] shadow-2xl custom-scroll">
+                <div className="hud-compact-instruments-popover absolute bottom-full right-0 mb-2 z-30 hud-panel rounded-xl border-[#6ec2cf]/40 p-2 space-y-2 w-[min(214px,calc(100vw-24px))] max-h-[min(42dvh,280px)] overflow-y-auto shadow-2xl custom-scroll">
                   {equippedEchoSounder && sonarProfile && (
                     <div className="flex items-center gap-1 p-0.5 rounded-lg bg-black/35 text-[10px] font-semibold">
                       <button

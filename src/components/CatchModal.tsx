@@ -7,8 +7,10 @@ import { FishIllustration } from './FishIllustration';
 interface CatchModalProps {
   caught: CaughtFish;
   keepnetStatus: ReturnType<typeof evaluateKeepnetCapacity>;
+  keepnetFish?: CaughtFish[];
   onKeep: () => void;
   onRelease: () => void;
+  onReleaseFromKeepnet?: (uid: string) => void;
 }
 
 const TROPHY_LABELS: Record<CaughtFish['trophyRank'], { text: string; color: string }> = {
@@ -18,12 +20,20 @@ const TROPHY_LABELS: Record<CaughtFish['trophyRank'], { text: string; color: str
   legendary: { text: 'РЕКОРД ВОДОЁМА!', color: 'text-[#ff8a54]' },
 };
 
-export function CatchModal({ caught, keepnetStatus, onKeep, onRelease }: CatchModalProps) {
+export function CatchModal({
+  caught,
+  keepnetStatus,
+  keepnetFish = [],
+  onKeep,
+  onRelease,
+  onReleaseFromKeepnet,
+}: CatchModalProps) {
   const species = FISH_BY_ID[caught.speciesId];
   const rank = TROPHY_LABELS[caught.trophyRank];
   const isRare = Boolean(species?.isRareSpecial);
   const canKeep = keepnetStatus.canFitIncoming;
   const fillPct = Math.round(keepnetStatus.weightRatio * 100);
+  const releasableFish = [...keepnetFish].sort((a, b) => a.marketPrice - b.marketPrice);
 
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 bg-black/65">
@@ -106,10 +116,44 @@ export function CatchModal({ caught, keepnetStatus, onKeep, onRelease }: CatchMo
         {!canKeep && keepnetStatus.overflowReason && (
           <div
             data-testid="catch-keepnet-overflow"
-            className="mt-2.5 px-3 py-2 rounded-xl bg-[#3a1812] border border-[#e66948]/55 text-[#ffcab8] text-xs flex items-start gap-2"
+            className="mt-2.5 px-3 py-2 rounded-xl bg-[#3a1812] border border-[#e66948]/55 text-[#ffcab8] text-xs space-y-2"
           >
-            <AlertTriangle className="w-4 h-4 text-[#f27c54] shrink-0 mt-0.5" />
-            <span>{keepnetStatus.overflowReason}</span>
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-[#f27c54] shrink-0 mt-0.5" />
+              <span>{keepnetStatus.overflowReason}</span>
+            </div>
+            {onReleaseFromKeepnet && releasableFish.length > 0 && (
+              <div className="space-y-1 pt-1.5 border-t border-white/10">
+                <div className="text-[11px] font-semibold text-[#ffe0bd]">
+                  Освободите место — отпустите рыбу из садка:
+                </div>
+                <div className="max-h-32 overflow-y-auto custom-scroll space-y-1 pr-0.5">
+                  {releasableFish.map((item) => (
+                    <div
+                      key={item.uid}
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[#1c100d]/90 border border-white/10"
+                    >
+                      <div className="min-w-0 text-[11px]">
+                        <div className="font-semibold text-[#f3ebe6] truncate">
+                          {item.speciesName}
+                        </div>
+                        <div className="text-[#c5b0a7] font-mono-num">
+                          {item.weightKg.toFixed(2)} кг · {item.marketPrice} ₽
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`release-keepnet-fish-${item.uid}`}
+                        onClick={() => onReleaseFromKeepnet(item.uid)}
+                        className="px-2.5 py-1 rounded-md bg-[#2a5e44] hover:bg-[#357756] text-white text-[10px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                      >
+                        Отпустить
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

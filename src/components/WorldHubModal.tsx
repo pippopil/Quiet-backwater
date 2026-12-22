@@ -552,14 +552,18 @@ export function WorldHubModal({
                     </p>
                   </div>
                   <span className="text-xs font-mono-num text-[#87d1a5]">
-                    {getQuestResetLabel('daily')}
+                    {getQuestResetLabel('daily', new Date(), save.questRotationKeys?.dailyRefreshAtMs)}
                   </span>
                 </div>
 
                 <div className="flex gap-1.5 overflow-x-auto custom-scroll pb-1">
                   {WATER_BODIES.map((w) => {
                     const active = questWaterId === w.id;
-                    const wClaimable = getQuestsForWater(w.id).some((q) => {
+                    const wClaimable = getQuestsForWater(
+                      w.id,
+                      new Date(),
+                      save.questRotationKeys?.dailyCycle ?? 0,
+                    ).some((q) => {
                       const p = getQuestProgress(save, q.id);
                       return Boolean(p.completed && !p.claimed);
                     });
@@ -582,7 +586,11 @@ export function WorldHubModal({
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  {getQuestsForWater(questWaterId).map((q) => {
+                  {getQuestsForWater(
+                    questWaterId,
+                    new Date(),
+                    save.questRotationKeys?.dailyCycle ?? 0,
+                  ).map((q) => {
                     const prog = getQuestProgress(save, q.id);
                     const isWeight = q.objectiveType === 'catch_weight_kg';
                     const currVal = isWeight ? prog.currentWeightKg : prog.currentCount;

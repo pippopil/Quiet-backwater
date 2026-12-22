@@ -641,6 +641,8 @@ export interface QuestRotationKeys {
   daily: string;
   weekly: string;
   monthly: string;
+  dailyCycle?: number;
+  dailyRefreshAtMs?: number;
 }
 
 export type NpcMood = 'friendly' | 'grumpy' | 'secretive';

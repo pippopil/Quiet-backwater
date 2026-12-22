@@ -98,7 +98,7 @@ test('ANGLER_PHRASES provides rich unique Russian lines and gruff low-pitch voic
     assert.equal(new Set(lines).size, lines.length, `Duplicate phrases found in ${kind}`);
 
     const cfg = getAnglerVoiceSettings(kind);
-    assert.ok(cfg.pitch >= 0.45 && cfg.pitch <= 0.68, `Expected rough low pitch for ${kind}, got ${cfg.pitch}`);
+    assert.ok(cfg.pitch >= 0.68 && cfg.pitch <= 0.85, `Expected safe gruff pitch for ${kind}, got ${cfg.pitch}`);
     assert.ok(cfg.rate >= 0.78 && cfg.rate <= 1.0, `Expected grounded rate for ${kind}, got ${cfg.rate}`);
   }
 });

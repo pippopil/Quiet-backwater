@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Gavel, TrendingUp, Users, X } from 'lucide-react';
+import { Gavel, TrendingDown, TrendingUp, Users, X } from 'lucide-react';
 import { ARTIFACT_BY_ID, ARTIFACT_RARITY_LABELS } from '../game/data/artifacts';
 import {
   advanceAuctionRound,
@@ -23,8 +23,12 @@ export function ArtifactAuctionModal({
   const [auction, setAuction] = useState<ArtifactAuctionState>(() =>
     createArtifactAuction(artifact),
   );
-  const [lastEvent, setLastEvent] = useState<string>(
-    `Открытие торгов! Стартовая ставка выше рыночной (${artifact.marketPrice.toLocaleString('ru-RU')} ₽).`,
+  const [lastEvent, setLastEvent] = useState<string>(() =>
+    auction.marketMood === 'cold'
+      ? `Спокойный зал: стартовая ставка ниже оценки (${artifact.marketPrice.toLocaleString('ru-RU')} ₽) — риск проигрыша!`
+      : auction.marketMood === 'hot'
+        ? `Ажиотаж! Коллекционеры спорят за лот (${artifact.marketPrice.toLocaleString('ru-RU')} ₽).`
+        : `Открытие торгов! Рыночная оценка: ${artifact.marketPrice.toLocaleString('ru-RU')} ₽.`,
   );
 
   const spec = ARTIFACT_BY_ID[artifact.artifactId];
@@ -98,9 +102,27 @@ export function ArtifactAuctionModal({
           >
             {auction.currentBid.toLocaleString('ru-RU')} ₽
           </div>
-          <div className="text-xs font-semibold text-[#7fd19f] inline-flex items-center gap-1 mt-0.5 font-mono-num">
-            <TrendingUp className="w-3.5 h-3.5" />
-            <span>+{gainPct}% к обычной цене</span>
+          <div
+            className={`text-xs font-semibold inline-flex items-center gap-1 mt-0.5 font-mono-num ${
+              gainPct > 0
+                ? 'text-[#7fd19f]'
+                : gainPct < 0
+                  ? 'text-[#f27c54]'
+                  : 'text-[#d8e0d8]'
+            }`}
+          >
+            {gainPct < 0 ? (
+              <TrendingDown className="w-3.5 h-3.5" />
+            ) : (
+              <TrendingUp className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {gainPct > 0
+                ? `+${gainPct}% к обычной цене`
+                : gainPct < 0
+                  ? `${gainPct}% ниже обычной цены`
+                  : 'Ровно по рыночной цене'}
+            </span>
           </div>
         </div>
 

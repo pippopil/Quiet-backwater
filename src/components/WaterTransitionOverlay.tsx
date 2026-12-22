@@ -4,6 +4,8 @@ interface WaterTransitionOverlayProps {
   title: string;
   subtitle: string;
   progress: number;
+  eyebrow?: string;
+  statusLabel?: string;
 }
 
 export function WaterTransitionOverlay({
@@ -12,6 +14,8 @@ export function WaterTransitionOverlay({
   title,
   subtitle,
   progress,
+  eyebrow = 'Переход на водоём',
+  statusLabel = 'Подготовка берега и воды',
 }: WaterTransitionOverlayProps) {
   if (!visible) return null;
 
@@ -27,7 +31,7 @@ export function WaterTransitionOverlay({
     >
       <div className="max-w-sm w-full text-center space-y-3">
         <div className="text-[10px] font-semibold uppercase tracking-[0.28em] text-[#9eb7a6]/80">
-          Переход на водоём
+          {eyebrow}
         </div>
 
         <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-wide text-[#f2f6f2] leading-tight">
@@ -48,7 +52,7 @@ export function WaterTransitionOverlay({
             />
           </div>
           <div className="mt-2 flex items-center justify-between text-[10px] text-[#7f9788] tracking-wide">
-            <span>Подготовка берега и воды</span>
+            <span>{statusLabel}</span>
             <span className="font-mono-num text-[#c7d6cb]">{clamped}%</span>
           </div>
         </div>

@@ -233,24 +233,24 @@ export interface AnglerVoiceSettings {
 export function getAnglerVoiceSettings(kind: AnglerCueKind): AnglerVoiceSettings {
   switch (kind) {
     case 'trophy':
-      return { pitch: 0.66, rate: 0.92, volume: 0.96 };
+      return { pitch: 0.82, rate: 0.94, volume: 1.0 };
     case 'bite':
-      return { pitch: 0.62, rate: 0.98, volume: 0.95 };
+      return { pitch: 0.78, rate: 0.98, volume: 1.0 };
     case 'snap':
-      return { pitch: 0.58, rate: 0.98, volume: 0.98 };
+      return { pitch: 0.72, rate: 0.98, volume: 1.0 };
     case 'catch':
     case 'crayfish':
-      return { pitch: 0.6, rate: 0.9, volume: 0.94 };
+      return { pitch: 0.76, rate: 0.92, volume: 1.0 };
     case 'exert':
-      return { pitch: 0.54, rate: 0.85, volume: 0.95 };
+      return { pitch: 0.7, rate: 0.88, volume: 1.0 };
     case 'escaped':
     case 'missed':
-      return { pitch: 0.56, rate: 0.86, volume: 0.94 };
+      return { pitch: 0.72, rate: 0.89, volume: 1.0 };
     case 'cough':
-      return { pitch: 0.52, rate: 0.84, volume: 0.9 };
+      return { pitch: 0.7, rate: 0.86, volume: 0.95 };
     case 'idle':
     default:
-      return { pitch: 0.55, rate: 0.84, volume: 0.88 };
+      return { pitch: 0.74, rate: 0.88, volume: 0.94 };
   }
 }
 
@@ -407,6 +407,7 @@ export class NatureAmbienceController {
   private lastPhraseByKind: Partial<Record<AnglerCueKind, string>> = {};
   private speechUnlocked = false;
   private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private speakTimerId: number | null = null;
   private onPhraseCallback: ((phrase: string, kind: AnglerCueKind) => void) | null = null;
   private cachedRuVoice: SpeechSynthesisVoice | null = null;
   private voicesListenerBound = false;
@@ -943,71 +944,65 @@ export class NatureAmbienceController {
 
   public playFishSplash(ctx: AudioContext, size: FishSplashSize = 'medium', pan = 0): void {
     const now = ctx.currentTime;
-    const scale = size === 'heavy' ? 1.0 : size === 'medium' ? 0.68 : 0.42;
+    const scale = size === 'heavy' ? 1.0 : size === 'medium' ? 0.68 : 0.45;
 
-    // 1. Water cavity plop / deep body impact
+    // 1. Crisp upward water-cavity bubble pop (Minnaert bubble resonance rises in pitch — never a low descending buzz)
+    const bubbleStart = size === 'heavy' ? 280 : size === 'medium' ? 420 : 620;
+    const bubbleEnd = size === 'heavy' ? 620 : size === 'medium' ? 920 : 1240;
+    const bubbleDur = size === 'heavy' ? 0.085 : size === 'medium' ? 0.068 : 0.052;
     const plop = ctx.createOscillator();
     const pGain = ctx.createGain();
     plop.type = 'sine';
-    if (size === 'heavy') {
-      plop.frequency.setValueAtTime(175, now);
-      plop.frequency.exponentialRampToValueAtTime(52, now + 0.24);
-      pGain.gain.setValueAtTime(0.075, now);
-      pGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.28);
-    } else if (size === 'medium') {
-      plop.frequency.setValueAtTime(290, now);
-      plop.frequency.exponentialRampToValueAtTime(110, now + 0.14);
-      pGain.gain.setValueAtTime(0.048, now);
-      pGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.16);
-    } else {
-      plop.frequency.setValueAtTime(420, now);
-      plop.frequency.exponentialRampToValueAtTime(760, now + 0.045);
-      plop.frequency.exponentialRampToValueAtTime(240, now + 0.1);
-      pGain.gain.setValueAtTime(0.032, now);
-      pGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.12);
-    }
+    plop.frequency.setValueAtTime(bubbleStart, now);
+    plop.frequency.exponentialRampToValueAtTime(bubbleEnd, now + bubbleDur);
+    pGain.gain.setValueAtTime(0.0004, now);
+    pGain.gain.linearRampToValueAtTime(0.032 * scale, now + 0.01);
+    pGain.gain.exponentialRampToValueAtTime(0.0004, now + bubbleDur + 0.015);
     plop.connect(pGain);
     this.connectPanned(ctx, pGain, pan);
     plop.start(now);
-    plop.stop(now + 0.3);
+    plop.stop(now + bubbleDur + 0.025);
 
-    // 2. Surface spray & tail slap noise burst
-    const sprayDur = size === 'heavy' ? 0.58 : size === 'medium' ? 0.34 : 0.18;
+    // 2. Layered surface shimmer & delicate spray noise (high-passed so it sounds like water, not wind or bass)
+    const sprayDur = size === 'heavy' ? 0.44 : size === 'medium' ? 0.28 : 0.16;
     const src = ctx.createBufferSource();
     src.buffer = this.ensureNoiseBuffer(ctx);
-    const flt = ctx.createBiquadFilter();
-    flt.type = 'bandpass';
-    flt.frequency.setValueAtTime(size === 'heavy' ? 980 : size === 'medium' ? 1450 : 2100, now);
-    flt.frequency.exponentialRampToValueAtTime(size === 'heavy' ? 420 : 680, now + sprayDur);
-    flt.Q.value = size === 'heavy' ? 0.85 : 1.25;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(size === 'heavy' ? 900 : 1300, now);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(size === 'heavy' ? 1850 : size === 'medium' ? 2400 : 3000, now);
+    bp.frequency.exponentialRampToValueAtTime(size === 'heavy' ? 1050 : 1450, now + sprayDur);
+    bp.Q.value = 1.1;
     const sGain = ctx.createGain();
     sGain.gain.setValueAtTime(0.0004, now);
-    sGain.gain.linearRampToValueAtTime(0.056 * scale, now + 0.035);
+    sGain.gain.linearRampToValueAtTime(0.052 * scale, now + 0.022);
     sGain.gain.exponentialRampToValueAtTime(0.0004, now + sprayDur);
-    src.connect(flt);
-    flt.connect(sGain);
+    src.connect(hp);
+    hp.connect(bp);
+    bp.connect(sGain);
     this.connectPanned(ctx, sGain, pan);
     src.start(now);
     src.stop(now + sprayDur + 0.04);
 
-    // 3. Secondary settling droplet ring for medium/heavy splashes
-    if (size !== 'small') {
-      const droplets = size === 'heavy' ? 3 : 2;
-      for (let i = 0; i < droplets; i++) {
-        const dt = now + 0.16 + i * 0.095 + Math.random() * 0.05;
-        const drop = ctx.createOscillator();
-        const dGain = ctx.createGain();
-        drop.type = 'sine';
-        const f0 = 320 + Math.random() * 260;
-        drop.frequency.setValueAtTime(f0, dt);
-        drop.frequency.exponentialRampToValueAtTime(f0 * 1.48, dt + 0.055);
-        dGain.gain.setValueAtTime(0.016 * scale, dt);
-        dGain.gain.exponentialRampToValueAtTime(0.0003, dt + 0.068);
-        drop.connect(dGain);
-        this.connectPanned(ctx, dGain, pan + (Math.random() - 0.5) * 0.16);
-        drop.start(dt);
-        drop.stop(dt + 0.075);
-      }
+    // 3. Soft expanding water ring droplets
+    const droplets = size === 'heavy' ? 4 : size === 'medium' ? 2 : 1;
+    for (let i = 0; i < droplets; i++) {
+      const dt = now + 0.09 + i * 0.075 + Math.random() * 0.045;
+      const drop = ctx.createOscillator();
+      const dGain = ctx.createGain();
+      drop.type = 'sine';
+      const f0 = 560 + Math.random() * 440;
+      drop.frequency.setValueAtTime(f0, dt);
+      drop.frequency.exponentialRampToValueAtTime(f0 * 1.55, dt + 0.042);
+      dGain.gain.setValueAtTime(0.0003, dt);
+      dGain.gain.linearRampToValueAtTime(0.015 * scale, dt + 0.006);
+      dGain.gain.exponentialRampToValueAtTime(0.0003, dt + 0.055);
+      drop.connect(dGain);
+      this.connectPanned(ctx, dGain, pan + (Math.random() - 0.5) * 0.18);
+      drop.start(dt);
+      drop.stop(dt + 0.065);
     }
   }
 
@@ -1384,27 +1379,48 @@ export class NatureAmbienceController {
       try {
         const synth = window.speechSynthesis;
         if (synth.paused) synth.resume();
-        if (isPriority || kind === 'bite') {
+        const shouldInterrupt = isPriority || kind === 'bite';
+        if (!shouldInterrupt && (synth.speaking || synth.pending)) {
+          return phrase;
+        }
+        if (this.speakTimerId !== null) {
+          window.clearTimeout(this.speakTimerId);
+          this.speakTimerId = null;
+        }
+        const needCancel = shouldInterrupt && (synth.speaking || synth.pending);
+        if (needCancel) {
           synth.cancel();
         }
-        if (isPriority || kind === 'bite' || (!synth.speaking && !synth.pending)) {
-          const utter = new SpeechSynthesisUtterance(phrase);
-          utter.lang = 'ru-RU';
-          const voiceCfg = getAnglerVoiceSettings(kind);
-          utter.rate = voiceCfg.rate;
-          utter.pitch = voiceCfg.pitch;
-          utter.volume = voiceCfg.volume;
-          const ruVoice = this.resolveRuVoice();
-          if (ruVoice) utter.voice = ruVoice;
-          // Retain ref until finished so Chromium/Android WebView won't GC mid-utterance
-          this.activeUtterance = utter;
-          utter.onend = () => {
-            if (this.activeUtterance === utter) this.activeUtterance = null;
-          };
-          utter.onerror = () => {
-            if (this.activeUtterance === utter) this.activeUtterance = null;
-          };
-          synth.speak(utter);
+        const launchUtterance = () => {
+          this.speakTimerId = null;
+          try {
+            if (synth.paused) synth.resume();
+            const utter = new SpeechSynthesisUtterance(phrase);
+            utter.lang = 'ru-RU';
+            const voiceCfg = getAnglerVoiceSettings(kind);
+            utter.rate = voiceCfg.rate;
+            utter.pitch = voiceCfg.pitch;
+            utter.volume = voiceCfg.volume;
+            const ruVoice = this.resolveRuVoice();
+            if (ruVoice) utter.voice = ruVoice;
+            // Retain ref until finished so Chromium/Android WebView won't GC mid-utterance
+            this.activeUtterance = utter;
+            utter.onend = () => {
+              if (this.activeUtterance === utter) this.activeUtterance = null;
+            };
+            utter.onerror = () => {
+              if (this.activeUtterance === utter) this.activeUtterance = null;
+            };
+            synth.speak(utter);
+          } catch {
+            // ignore TTS launch failure
+          }
+        };
+        // Defer speak after cancel so Chromium/Android WebView does not silently drop the new utterance
+        if (needCancel) {
+          this.speakTimerId = window.setTimeout(launchUtterance, 75);
+        } else {
+          launchUtterance();
         }
       } catch {
         // ignore speech synthesis restrictions
