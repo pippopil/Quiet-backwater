@@ -12,9 +12,9 @@ import { FISH_CATALOG } from './data/fishCatalog';
 import { WATER_BODIES } from './data/waters';
 import { createInitialSaveState, normalizeSaveState } from './storage';
 
-test('fresh save has no claimable achievements and 18 catalog entries', () => {
+test('fresh save has no claimable achievements and 20 catalog entries', () => {
   const save = createInitialSaveState();
-  assert.equal(ACHIEVEMENT_CATALOG.length, 18);
+  assert.equal(ACHIEVEMENT_CATALOG.length, 20);
   assert.equal(countClaimableAchievements(save), 0);
   const evals = evaluateAllAchievements(save);
   assert.equal(evals.length, ACHIEVEMENT_CATALOG.length);

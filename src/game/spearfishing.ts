@@ -11,6 +11,8 @@ export interface SpearfishingTargetSpec {
   lengthCm: number;
   color: number;
   bellyColor: number;
+  finColor?: number;
+  bodyShape?: FishSpecies['bodyShape'];
   sizeScale: number;
   speed: number;
   depthM: number;
@@ -116,6 +118,7 @@ export function pickSpearfishingTargets(
     const len = computeFishLengthCm(sp, clampedW);
     const backHex = parseInt(sp.backColor.replace('#', ''), 16) || 0x456b58;
     const bellyHex = parseInt(sp.bellyColor.replace('#', ''), 16) || 0xd4d9d2;
+    const finHex = parseInt(sp.finColor.replace('#', ''), 16) || 0x6f7c6e;
     const sizeScale = Math.max(0.55, Math.min(2.1, 0.55 + Math.pow(clampedW, 0.35) * 0.42));
 
     targets.push({
@@ -126,6 +129,8 @@ export function pickSpearfishingTargets(
       lengthCm: len,
       color: backHex,
       bellyColor: bellyHex,
+      finColor: finHex,
+      bodyShape: sp.bodyShape,
       sizeScale,
       speed: 1.4 + rng() * 2.1,
       depthM: 1.2 + rng() * Math.min(6.0, Math.max(2.2, water.maxDepthM * 0.7)),

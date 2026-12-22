@@ -2701,11 +2701,24 @@ export class FishingWorld3D {
     const targets = pickSpearfishingTargets(water, 12);
     for (let i = 0; i < targets.length; i++) {
       const spec = targets[i];
+      const elongation =
+        spec.bodyShape === 'elongated'
+          ? 1.28
+          : spec.bodyShape === 'sturgeon'
+            ? 1.42
+            : spec.bodyShape === 'catfish'
+              ? 1.32
+              : spec.bodyShape === 'deep'
+                ? 0.86
+                : spec.bodyShape === 'perch'
+                  ? 0.94
+                  : 1.04;
       const fish = createDetailedUnderwaterFishGroup({
         color: spec.color,
         bellyColor: spec.bellyColor,
+        finColor: spec.finColor,
         sizeScale: spec.sizeScale * 1.15,
-        elongation: /щук|pike|судак|zander|жерех|таймень|salmon/i.test(spec.name) ? 1.28 : 0.96,
+        elongation,
       });
 
       const angle = (i / targets.length) * Math.PI * 2;

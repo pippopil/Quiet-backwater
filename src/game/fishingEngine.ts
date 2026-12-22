@@ -621,8 +621,8 @@ export function evaluateBiteForecast(
     };
   }
 
+  const activeScores: number[] = [];
   let bestScore = 0;
-  let totalScore = 0;
   let topSpecies: FishSpecies | null = null;
   for (const id of water.speciesIds) {
     const sp = FISH_BY_ID[id];
@@ -639,16 +639,18 @@ export function evaluateBiteForecast(
       1.0,
       localCurrentStrength,
     );
-    totalScore += s;
+    if (s > 0) activeScores.push(s);
     if (s > bestScore) {
       bestScore = s;
       topSpecies = sp;
     }
   }
+  activeScores.sort((a, b) => b - a);
+  const top3Sum = (activeScores[0] ?? 0) + (activeScores[1] ?? 0) + (activeScores[2] ?? 0);
 
   // Smooth saturating probability curve (8..96%) scaled by live fish migration & spot freshness
   const clampedSpot = Math.max(0.28, Math.min(1.65, spotMultiplier));
-  const effectiveSignal = (bestScore * 0.72 + totalScore * 0.12) * clampedSpot;
+  const effectiveSignal = (bestScore * 0.72 + top3Sum * 0.12) * clampedSpot;
   const rawPercent = 10 + 86 * (effectiveSignal / (effectiveSignal + 7.2));
   const normalized = Math.min(96, Math.max(8, Math.round(rawPercent)));
 

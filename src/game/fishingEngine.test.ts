@@ -33,16 +33,14 @@ import {
 import { createInitialSaveState } from './storage';
 import type { EquippedSetup, WeatherState } from './types';
 
-test('catalog has 10 unique water bodies, 20 regular fish, 10 primary + 5 rare river fish, and 16 artifacts', () => {
+test('catalog has 10 unique water bodies, 37 regular fish, 10 primary + 5 rare river fish, and 16 artifacts', () => {
   assert.equal(WATER_BODIES.length, 10);
-  assert.equal(FISH_CATALOG.length, 35);
+  assert.equal(FISH_CATALOG.length, 52);
   assert.equal(ARTIFACT_CATALOG.length, 16);
+  const validBaitIds = new Set(BAITS.map((b) => b.id));
+  const seenIds = new Set<string>();
+  const speciesInWaters = new Set<string>();
   const rareIds = new Set<string>();
-  for (const sp of FISH_CATALOG) {
-    assert.ok(sp.optimalWaterTempMin < sp.optimalWaterTempMax, `${sp.id} water temp range invalid`);
-    assert.ok(sp.wariness >= 0.1 && sp.wariness <= 0.95, `${sp.id} wariness out of bounds`);
-    assert.ok(sp.groundbaitAffinity >= 0 && sp.groundbaitAffinity <= 1.5, `${sp.id} groundbaitAffinity invalid`);
-  }
   for (const water of WATER_BODIES) {
     assert.ok(water.featureTitle.length > 3);
     assert.ok(water.speciesIds.length >= 5);
@@ -54,7 +52,22 @@ test('catalog has 10 unique water bodies, 20 regular fish, 10 primary + 5 rare r
     rareIds.add(water.rareSpeciesId);
     for (const spId of water.speciesIds) {
       assert.ok(FISH_BY_ID[spId], `Unknown species ${spId} in ${water.id}`);
+      speciesInWaters.add(spId);
     }
+  }
+  for (const sp of FISH_CATALOG) {
+    assert.ok(!seenIds.has(sp.id), `Duplicate species id ${sp.id}`);
+    seenIds.add(sp.id);
+    assert.ok(sp.optimalWaterTempMin < sp.optimalWaterTempMax, `${sp.id} water temp range invalid`);
+    assert.ok(sp.wariness >= 0.1 && sp.wariness <= 0.95, `${sp.id} wariness out of bounds`);
+    assert.ok(sp.groundbaitAffinity >= 0 && sp.groundbaitAffinity <= 1.5, `${sp.id} groundbaitAffinity invalid`);
+    assert.ok(sp.minWeightKg < sp.avgWeightKg && sp.avgWeightKg < sp.trophyWeightKg && sp.trophyWeightKg < sp.maxWeightKg, `${sp.id} weight progression invalid`);
+    assert.ok(sp.minDepthM < sp.maxDepthM, `${sp.id} depth range invalid`);
+    assert.ok(sp.preferredBaits.length >= 1, `${sp.id} must have preferredBaits`);
+    for (const baitId of sp.preferredBaits) {
+      assert.ok(validBaitIds.has(baitId), `${sp.id} references unknown bait ${baitId}`);
+    }
+    assert.ok(speciesInWaters.has(sp.id), `Species ${sp.id} is not placed in any water body`);
   }
   assert.equal(rareIds.size, 10, 'Every water body must have its own distinct rare fish');
 });
