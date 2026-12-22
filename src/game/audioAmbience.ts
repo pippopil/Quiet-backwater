@@ -1302,7 +1302,7 @@ export class NatureAmbienceController {
         flt.frequency.value = kind === 'exert' ? 270 : kind === 'escaped' ? 350 : 320;
         flt.Q.value = 2.2;
         gain.gain.setValueAtTime(0.0005, now);
-        gain.gain.linearRampToValueAtTime(kind === 'snap' ? 0.082 : 0.062, now + 0.035);
+        gain.gain.linearRampToValueAtTime(kind === 'snap' ? 0.125 : 0.095, now + 0.035);
         gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
         osc.connect(flt);
         flt.connect(gain);
@@ -1319,7 +1319,7 @@ export class NatureAmbienceController {
         rFlt.Q.value = 3.2;
         const rGain = ctx.createGain();
         rGain.gain.setValueAtTime(0.0004, now);
-        rGain.gain.linearRampToValueAtTime(0.024, now + 0.03);
+        rGain.gain.linearRampToValueAtTime(0.038, now + 0.03);
         rGain.gain.exponentialRampToValueAtTime(0.0004, now + dur * 0.9);
         rasp.connect(rFlt);
         rFlt.connect(rGain);
@@ -1340,7 +1340,7 @@ export class NatureAmbienceController {
         flt.frequency.setValueAtTime(kind === 'trophy' ? 430 : 360, now);
         flt.Q.value = 2.5;
         gain.gain.setValueAtTime(0.0005, now);
-        gain.gain.linearRampToValueAtTime(kind === 'trophy' ? 0.072 : 0.055, now + 0.025);
+        gain.gain.linearRampToValueAtTime(kind === 'trophy' ? 0.11 : 0.088, now + 0.025);
         gain.gain.exponentialRampToValueAtTime(0.0005, now + dur);
         osc.connect(flt);
         flt.connect(gain);
@@ -1356,7 +1356,7 @@ export class NatureAmbienceController {
         rFlt.Q.value = 3.0;
         const rGain = ctx.createGain();
         rGain.gain.setValueAtTime(0.0004, now);
-        rGain.gain.linearRampToValueAtTime(0.018, now + 0.022);
+        rGain.gain.linearRampToValueAtTime(0.032, now + 0.022);
         rGain.gain.exponentialRampToValueAtTime(0.0004, now + dur * 0.85);
         rasp.connect(rFlt);
         rFlt.connect(rGain);
@@ -1375,55 +1375,75 @@ export class NatureAmbienceController {
     this.lastPhraseByKind[kind] = phrase;
     this.onPhraseCallback?.(phrase, kind);
 
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        const synth = window.speechSynthesis;
-        if (synth.paused) synth.resume();
-        const shouldInterrupt = isPriority || kind === 'bite';
-        if (!shouldInterrupt && (synth.speaking || synth.pending)) {
+    if (typeof window !== 'undefined') {
+      const voiceCfg = getAnglerVoiceSettings(kind);
+      const shouldInterrupt = isPriority || kind === 'bite';
+      const nativeTts = (
+        window as unknown as {
+          AndroidNativeTTS?: {
+            speak?: (text: string, pitch: number, rate: number, volume: number, interrupt: boolean) => void;
+          };
+        }
+      ).AndroidNativeTTS;
+
+      // Primary path for Android Capacitor APK: native android.speech.tts.TextToSpeech bridge
+      if (nativeTts && typeof nativeTts.speak === 'function') {
+        try {
+          nativeTts.speak(phrase, voiceCfg.pitch, voiceCfg.rate, voiceCfg.volume, shouldInterrupt);
           return phrase;
+        } catch {
+          // Fall through to web speechSynthesis if bridge throws
         }
-        if (this.speakTimerId !== null) {
-          window.clearTimeout(this.speakTimerId);
-          this.speakTimerId = null;
-        }
-        const needCancel = shouldInterrupt && (synth.speaking || synth.pending);
-        if (needCancel) {
-          synth.cancel();
-        }
-        const launchUtterance = () => {
-          this.speakTimerId = null;
-          try {
-            if (synth.paused) synth.resume();
-            const utter = new SpeechSynthesisUtterance(phrase);
-            utter.lang = 'ru-RU';
-            const voiceCfg = getAnglerVoiceSettings(kind);
-            utter.rate = voiceCfg.rate;
-            utter.pitch = voiceCfg.pitch;
-            utter.volume = voiceCfg.volume;
-            const ruVoice = this.resolveRuVoice();
-            if (ruVoice) utter.voice = ruVoice;
-            // Retain ref until finished so Chromium/Android WebView won't GC mid-utterance
-            this.activeUtterance = utter;
-            utter.onend = () => {
-              if (this.activeUtterance === utter) this.activeUtterance = null;
-            };
-            utter.onerror = () => {
-              if (this.activeUtterance === utter) this.activeUtterance = null;
-            };
-            synth.speak(utter);
-          } catch {
-            // ignore TTS launch failure
+      }
+
+      if ('speechSynthesis' in window) {
+        try {
+          const synth = window.speechSynthesis;
+          if (synth.paused) synth.resume();
+          if (!shouldInterrupt && (synth.speaking || synth.pending)) {
+            return phrase;
           }
-        };
-        // Defer speak after cancel so Chromium/Android WebView does not silently drop the new utterance
-        if (needCancel) {
-          this.speakTimerId = window.setTimeout(launchUtterance, 75);
-        } else {
-          launchUtterance();
+          if (this.speakTimerId !== null) {
+            window.clearTimeout(this.speakTimerId);
+            this.speakTimerId = null;
+          }
+          const needCancel = shouldInterrupt && (synth.speaking || synth.pending);
+          if (needCancel) {
+            synth.cancel();
+          }
+          const launchUtterance = () => {
+            this.speakTimerId = null;
+            try {
+              if (synth.paused) synth.resume();
+              const utter = new SpeechSynthesisUtterance(phrase);
+              utter.lang = 'ru-RU';
+              utter.rate = voiceCfg.rate;
+              utter.pitch = voiceCfg.pitch;
+              utter.volume = voiceCfg.volume;
+              const ruVoice = this.resolveRuVoice();
+              if (ruVoice) utter.voice = ruVoice;
+              // Retain ref until finished so Chromium/Android WebView won't GC mid-utterance
+              this.activeUtterance = utter;
+              utter.onend = () => {
+                if (this.activeUtterance === utter) this.activeUtterance = null;
+              };
+              utter.onerror = () => {
+                if (this.activeUtterance === utter) this.activeUtterance = null;
+              };
+              synth.speak(utter);
+            } catch {
+              // ignore TTS launch failure
+            }
+          };
+          // Defer speak after cancel so Chromium/Android WebView does not silently drop the new utterance
+          if (needCancel) {
+            this.speakTimerId = window.setTimeout(launchUtterance, 75);
+          } else {
+            launchUtterance();
+          }
+        } catch {
+          // ignore speech synthesis restrictions
         }
-      } catch {
-        // ignore speech synthesis restrictions
       }
     }
     return phrase;

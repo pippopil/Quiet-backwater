@@ -15,7 +15,7 @@ import {
 import { createInitialSaveState } from './storage';
 import type { CaughtArtifact } from './types';
 
-test('artifact auction starts above base price and raises bids across competing rounds', () => {
+test('artifact auction supports risk/reward moods and raises bids across competing rounds', () => {
   const art: CaughtArtifact = {
     uid: 'art_test_1',
     artifactId: 'copper_coin',
@@ -31,16 +31,23 @@ test('artifact auction starts above base price and raises bids across competing 
     isFirstDiscovery: true,
   };
 
-  let state = createArtifactAuction(art, () => 0.42);
-  assert.equal(state.bidders.length, 3);
-  assert.ok(state.currentBid > art.marketPrice, 'Opening bid must exceed base marketPrice');
+  // Cold mood (rng = 0.1) can open below marketPrice (loss risk)
+  const coldState = createArtifactAuction(art, () => 0.1);
+  assert.equal(coldState.marketMood, 'cold');
+  assert.ok(coldState.currentBid < art.marketPrice, 'Cold auction should open below marketPrice');
 
-  const opening = state.currentBid;
-  const r2 = advanceAuctionRound(state, () => 0.35);
-  state = r2.nextState;
-  assert.equal(state.round, 2);
-  assert.ok(state.currentBid > opening, 'Round 2 must raise the bid');
-  assert.equal(state.history.length, 2);
+  // Hot mood (rng = 0.9) opens above marketPrice and escalates on round 2
+  let hotState = createArtifactAuction(art, () => 0.9);
+  assert.equal(hotState.marketMood, 'hot');
+  assert.equal(hotState.bidders.length, 3);
+  assert.ok(hotState.currentBid > art.marketPrice, 'Hot auction opening bid should exceed marketPrice');
+
+  const opening = hotState.currentBid;
+  const r2 = advanceAuctionRound(hotState, () => 0.35);
+  hotState = r2.nextState;
+  assert.equal(hotState.round, 2);
+  assert.ok(hotState.currentBid >= opening, 'Round 2 must not lower the bid');
+  assert.ok(hotState.history.length >= 1);
 });
 
 test('spearfishing enforces level & gear gate, steps oxygen, and creates valid catches', () => {

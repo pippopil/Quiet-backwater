@@ -421,7 +421,8 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
         float shoreDist = lakeWaterDist(wp);
         if (shoreDist < -0.45) discard;
 
-        // Keep boat interior 100% dry: discard water strictly inside the tapered wooden hull footprint
+        // Keep boat interior dry without carving a hole in the surrounding water:
+        // only discard strictly inside the narrow inner bilge hull floor at the waterline.
         if (uBoatActive > 0.5) {
           vec2 dBoat = wp - uBoatPos;
           float cb = cos(uBoatYaw);
@@ -429,7 +430,7 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
           float blx = dBoat.x * cb - dBoat.y * sb;
           float blz = dBoat.x * sb + dBoat.y * cb;
           const float halfLen = 1.925;
-          if (blz > -halfLen + 0.06 && blz < halfLen - 0.16) {
+          if (blz > -halfLen + 0.20 && blz < halfLen - 0.52) {
             float t = (blz + halfLen) / (halfLen * 2.0);
             float hw;
             if (t < 0.15) {
@@ -440,8 +441,8 @@ export function createRealisticWaterMaterial(waterNormalMap: THREE.Texture): THR
               float bowT = (t - 0.62) / 0.38;
               hw = 0.78 * pow(max(0.0, 1.0 - bowT), 1.35) + 0.02;
             }
-            // Inset inside the outer plank wall so water stays flush against outer hull with zero gaps
-            if (abs(blx) < hw * 0.82) {
+            // Strictly smaller than the waterline outer hull width (~0.62*hw) so water touches outer planks flush
+            if (abs(blx) < hw * 0.44) {
               discard;
             }
           }

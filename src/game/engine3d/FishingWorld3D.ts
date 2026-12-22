@@ -32,6 +32,11 @@ import {
   type SpearfishingTargetSpec,
 } from '../spearfishing';
 import {
+  createRodPhysicsState,
+  stepRodPhysics,
+  type RodPhysicsState,
+} from '../rodPhysics';
+import {
   createAnglerRig,
   createDetailedUnderwaterFishGroup,
   createLakesideCabin,
@@ -467,7 +472,7 @@ export class FishingWorld3D {
   }> = [];
   private spearKelpClusters: Array<{ mesh: THREE.Object3D; phase: number; baseZ: number }> = [];
   private spearPlankton: THREE.Points | null = null;
-  private readonly _boatSeatLocal = new THREE.Vector3(0, 0.28, -0.05);
+  private readonly _boatSeatLocal = new THREE.Vector3(0, 0.095, -0.72);
   private readonly _boatSeatWorld = new THREE.Vector3();
   private lastSpearEmitTime = 0;
   private spearGearStats: SpearfishingGearBonuses = {
@@ -695,6 +700,7 @@ export class FishingWorld3D {
   };
   private lurePos = new THREE.Vector3(0, 0.05, -20);
   private castAnimT = 0;
+  private rodPhysics: RodPhysicsState = createRodPhysicsState();
 
   // Driving state
   private drivePos = new THREE.Vector3(0, 0, 0);
@@ -2496,8 +2502,8 @@ export class FishingWorld3D {
       // Board moored boat right beside the pier
       this.boatSpeed = 0;
       this.boatHeading = Math.PI;
-      this.mooredBoat.position.set(this.mooredBoat.position.x, 0.04, Math.min(-14.5, this.mooredBoat.position.z));
-      this.anglerPos.set(this.mooredBoat.position.x, 0.36, this.mooredBoat.position.z);
+      this.mooredBoat.position.set(this.mooredBoat.position.x, -0.03, Math.min(-14.5, this.mooredBoat.position.z));
+      this.anglerPos.set(this.mooredBoat.position.x, 0.065, this.mooredBoat.position.z);
       this.anglerYaw = Math.PI;
       this.anglerVelX = 0;
       this.anglerVelZ = 0;
@@ -4937,13 +4943,14 @@ export class FishingWorld3D {
     const plusXY = sampleYAtLocal(0.62, 0);
     const minusXY = sampleYAtLocal(-0.62, 0);
     const avgWaterY = (centerY * 2 + bowY + sternY + plusXY + minusXY) / 6;
-    const targetBoatY = avgWaterY + 0.1;
-    const targetPitch = THREE.MathUtils.clamp(-Math.atan2(bowY - sternY, 3.1) * 0.85, -0.14, 0.14);
-    const targetRoll = THREE.MathUtils.clamp(Math.atan2(plusXY - minusXY, 1.24) * 0.82, -0.16, 0.16);
+    const targetBoatY = avgWaterY - 0.03;
+    const targetPitch = THREE.MathUtils.clamp(-Math.atan2(bowY - sternY, 3.1) * 0.78, -0.11, 0.11);
+    const targetRoll = THREE.MathUtils.clamp(Math.atan2(plusXY - minusXY, 1.24) * 0.72, -0.12, 0.12);
 
-    this.mooredBoat.position.y = THREE.MathUtils.damp(this.mooredBoat.position.y, targetBoatY, 6.5, dt);
-    this.mooredBoat.rotation.x = THREE.MathUtils.damp(this.mooredBoat.rotation.x, targetPitch, 5.5, dt);
-    this.mooredBoat.rotation.z = THREE.MathUtils.damp(this.mooredBoat.rotation.z, targetRoll, 5.5, dt);
+    this.mooredBoat.position.y = THREE.MathUtils.damp(this.mooredBoat.position.y, targetBoatY, 7.2, dt);
+    this.mooredBoat.rotation.x = THREE.MathUtils.damp(this.mooredBoat.rotation.x, targetPitch, 6.2, dt);
+    this.mooredBoat.rotation.z = THREE.MathUtils.damp(this.mooredBoat.rotation.z, targetRoll, 6.2, dt);
+    this.mooredBoat.updateMatrixWorld(true);
 
     // Sync exact boat footprint mask so water shader never bleeds into the wooden bilge interior
     this.waterMat.uniforms.uBoatPos.value.set(bx, bz);
@@ -5280,14 +5287,20 @@ export class FishingWorld3D {
     this.angler.root.position.copy(this.anglerPos);
     this.angler.root.rotation.y = this.anglerYaw;
     if (this.inBoat) {
-      // Gently align angler posture with the boat deck pitch/roll so limbs never pass through the hull
+      // Lock angler strictly to the rocking hull plane (exact local deck normal!) so boots NEVER clip through floorboards or benches
+      this.mooredBoat.updateMatrixWorld(true);
+      this._boatSeatWorld.copy(this._boatSeatLocal);
+      this.mooredBoat.localToWorld(this._boatSeatWorld);
+      this.anglerPos.copy(this._boatSeatWorld);
+      this.angler.root.position.copy(this.anglerPos);
+
       const yawDiff = this.anglerYaw - this.mooredBoat.rotation.y;
       const cosD = Math.cos(yawDiff);
       const sinD = Math.sin(yawDiff);
       const localBoatPitch = this.mooredBoat.rotation.x * cosD - this.mooredBoat.rotation.z * sinD;
       const localBoatRoll = this.mooredBoat.rotation.x * sinD + this.mooredBoat.rotation.z * cosD;
-      this.angler.root.rotation.x = THREE.MathUtils.damp(this.angler.root.rotation.x, localBoatPitch * 0.85, 8, dt);
-      this.angler.root.rotation.z = THREE.MathUtils.damp(this.angler.root.rotation.z, localBoatRoll * 0.85, 8, dt);
+      this.angler.root.rotation.x = localBoatPitch;
+      this.angler.root.rotation.z = localBoatRoll;
     } else {
       this.angler.root.rotation.x = THREE.MathUtils.damp(this.angler.root.rotation.x, 0, 10, dt);
       this.angler.root.rotation.z = THREE.MathUtils.damp(this.angler.root.rotation.z, 0, 10, dt);
@@ -5326,62 +5339,64 @@ export class FishingWorld3D {
     this.cameraShake *= Math.exp(-6.2 * dt);
 
     let rodPitch = -0.3;
-    let rodBend = 0.08;
-    let sidePull = 0;
 
     if (sync.phase === 'charging') {
       rodPitch = -0.35 - sync.castPower * 0.72;
-      rodBend = -sync.castPower * 0.35;
     } else if (sync.phase === 'casting') {
       this.castAnimT = Math.min(1, this.castAnimT + dt * 2.4);
-      rodPitch = -1.05 + this.castAnimT * 1.1;
-      rodBend = 0.15;
+      // Fast snap-through curve so the rod accelerates cleanly into the cast follow-through
+      const castEase = this.castAnimT < 0.5
+        ? 2 * this.castAnimT * this.castAnimT
+        : 1 - Math.pow(-2 * this.castAnimT + 2, 2) / 2;
+      rodPitch = -1.08 + castEase * 1.18;
     } else if (sync.phase === 'waiting') {
-      rodPitch = -0.22 + Math.sin(this.elapsed * 1.6) * 0.02;
-      rodBend = sync.rigType === 'feeder' ? 0.18 : 0.09;
+      rodPitch = -0.22 + Math.sin(this.elapsed * 1.6) * 0.018;
       if (this.input.reeling) {
         this.angler.reelHandle.rotation.x += dt * 11;
       }
     } else if (sync.phase === 'biting') {
       if (sync.rigType === 'feeder') {
-        // Distinct feeder quiver-tip pulsing & sideways shake
-        rodPitch = -0.15 + Math.sin(this.elapsed * 26) * 0.075;
-        rodBend = 0.36 + Math.sin(this.elapsed * 28) * 0.22;
-        sidePull = Math.sin(this.elapsed * 21) * 0.26;
+        const knock = Math.exp(-Math.pow((((this.elapsed * 0.92) % 1) - 0.34) * 14, 2));
+        rodPitch = -0.16 + knock * 0.065 + Math.sin(this.elapsed * 27.3) * 0.035;
       } else if (sync.rigType === 'spinning') {
-        // Sharp predatory strike tug felt through rod tip while retrieving
-        rodPitch = -0.06 + Math.sin(this.elapsed * 30) * 0.095;
-        rodBend = 0.48 + Math.sin(this.elapsed * 32) * 0.24;
-        sidePull = Math.sin(this.elapsed * 24) * 0.3;
+        rodPitch = -0.07 + Math.sin(this.elapsed * 33.1) * 0.072;
         if (this.input.reeling) {
           this.angler.reelHandle.rotation.x += dt * 7;
         }
       } else {
-        rodPitch = -0.19 + Math.sin(this.elapsed * 20) * 0.045;
-        rodBend = 0.24 + Math.sin(this.elapsed * 24) * 0.12;
+        rodPitch = -0.19 + Math.sin(this.elapsed * 14.5) * 0.035;
       }
     } else if (sync.phase === 'fighting' && sync.fight) {
-      rodPitch = -0.58 + fightTensionNorm * 0.25;
-      rodBend = 0.35 + fightTensionNorm * 1.15;
-      sidePull = sync.fight.fishDirection * 0.85;
+      const weightLoad = Math.min(1.0, Math.log10(Math.max(0.2, sync.fight.weightKg) + 1) / Math.log10(28));
+      rodPitch = -0.62 + fightTensionNorm * 0.24 - weightLoad * 0.08 + (sync.fight.isJumping ? -0.12 : 0);
       if (this.input.reeling) {
         this.angler.reelHandle.rotation.x += dt * 15;
       }
     }
 
-    // Apply snappy rod kick impulses (spinning bite strike or early false hook-set twitch)
-    rodPitch += this.strikeKick * 0.24 - this.falseStrikeKick * 0.42;
-    rodBend += this.strikeKick * 0.48 + this.falseStrikeKick * 0.22;
-    sidePull += this.strikeKick * Math.sin(this.elapsed * 42) * 0.28;
+    stepRodPhysics(this.rodPhysics, {
+      phase: sync.phase,
+      rigType: sync.rigType,
+      castPower: sync.castPower,
+      castAnimT: this.castAnimT,
+      reeling: this.input.reeling,
+      fight: sync.fight,
+      windSpeedMs: this.currentWeather.windSpeedMs,
+      strikeKick: this.strikeKick,
+      falseStrikeKick: this.falseStrikeKick,
+      elapsed: this.elapsed,
+      dt,
+    });
+
+    // Apply snappy rod kick impulses & elastic tip recoil into wrist pitch
+    rodPitch += this.strikeKick * 0.24 - this.falseStrikeKick * 0.42 + this.rodPhysics.tipOsc * 0.08;
 
     const biteWristImpulse =
       sync.phase === 'biting'
-        ? sync.rigType === 'feeder'
-          ? Math.sin(this.elapsed * 26) * 0.075
-          : sync.rigType === 'spinning'
-            ? Math.sin(this.elapsed * 30) * 0.095
-            : Math.sin(this.elapsed * 20) * 0.045
-        : 0;
+        ? this.rodPhysics.tipOsc * 0.28
+        : sync.phase === 'fighting' && sync.fight?.fishRunning
+          ? this.rodPhysics.tipOsc * 0.14
+          : 0;
     const extraWristPitch =
       biteWristImpulse + this.strikeKick * 0.24 - this.falseStrikeKick * 0.42;
 
@@ -5403,7 +5418,13 @@ export class FishingWorld3D {
       );
       this.angler.syncRodToHand(false, 0, nextFpPitch);
     }
-    this.angler.setRodBend(rodBend, sidePull);
+    this.angler.setRodBend(
+      this.rodPhysics.bend,
+      this.rodPhysics.side,
+      this.rodPhysics.tipOsc,
+      sync.rigType,
+      this.rodPhysics.tipSide,
+    );
 
     this.angler.root.updateMatrixWorld(true);
     this.angler.rodTipMarker.getWorldPosition(_v1);
@@ -6478,20 +6499,37 @@ export class FishingWorld3D {
     this.secondaryFeederGroup.visible = showSecRod;
     this.secondaryLine.visible = showSecRod;
     if (showSecRod) {
+      if (this.inBoat) {
+        const rightX = Math.cos(this.mooredBoat.rotation.y);
+        const rightZ = -Math.sin(this.mooredBoat.rotation.y);
+        this.secondaryFeederGroup.position.set(
+          this.mooredBoat.position.x + rightX * 0.62,
+          this.mooredBoat.position.y + 0.14,
+          this.mooredBoat.position.z + rightZ * 0.62,
+        );
+        this.secondaryFeederGroup.rotation.y = this.mooredBoat.rotation.y + Math.PI;
+      } else {
+        this.secondaryFeederGroup.position.set(2.35, 0.92, -0.55);
+        this.secondaryFeederGroup.rotation.y = 0;
+      }
       const biting = this.secondaryRodState.phase === 'biting';
+      const secCycle = (this.elapsed * 0.95) % 1;
+      const secKnock =
+        Math.exp(-Math.pow((secCycle - 0.16) * 15, 2)) * 0.11 +
+        Math.exp(-Math.pow((secCycle - 0.36) * 14, 2)) * 0.16;
       const tipNod = biting
-        ? Math.sin(this.elapsed * 22) * 0.11 - 0.08
-        : Math.sin(this.elapsed * 1.6) * 0.008;
+        ? -(secKnock + Math.sin(this.elapsed * 27.5) * 0.055 + Math.sin(this.elapsed * 41.2) * 0.025)
+        : Math.sin(this.elapsed * 1.6) * 0.009 + Math.sin(this.elapsed * 4.3) * 0.004;
       this.secondaryRodPivot.rotation.x = 0.34 + tipNod;
       this.secondaryBellPivot.rotation.z = biting
-        ? Math.sin(this.elapsed * 26) * 0.65
+        ? Math.sin(this.elapsed * 28.4) * 0.78 + Math.sin(this.elapsed * 17.1) * 0.25
         : Math.sin(this.elapsed * 2.1) * 0.04;
       const hr = ((this.timeHours % 24) + 24) % 24;
       const isDark = hr >= 19.2 || hr <= 6.2;
       this.secondaryBellLedMat.color.setHex(biting ? 0xff9f1c : 0x7eff4b);
       this.secondaryBellLedMat.emissive.setHex(biting ? 0xff7b00 : 0x52ff1f);
       this.secondaryBellLedMat.emissiveIntensity = biting
-        ? 1.5 + 0.9 * Math.abs(Math.sin(this.elapsed * 14))
+        ? 1.8 + 1.0 * Math.abs(Math.sin(this.elapsed * 14))
         : isDark
           ? 0.95
           : 0.2;

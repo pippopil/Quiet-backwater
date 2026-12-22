@@ -260,6 +260,8 @@ export function EchoSounderWidget({ sonar, profile, embedded = false }: EchoSoun
     return () => cancelAnimationFrame(raf);
   }, [collapsed, embedded]);
 
+  const [showHelp, setShowHelp] = useState(false);
+
   const handlePing = () => {
     soundEngine.playSonarPing(profile.currentDepthM, profile.fishBlips.length > 0);
     setPingPulse(true);
@@ -296,19 +298,34 @@ export function EchoSounderWidget({ sonar, profile, embedded = false }: EchoSoun
             {sonar.tier === 1 ? 'Звуковой' : sonar.tier === 2 ? 'Монохром' : 'Цветной HD'}
           </span>
         )}
-        <button
-          type="button"
-          onClick={handlePing}
-          title="Звуковой импульс эхолота"
-          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border cursor-pointer transition-colors ${
-            pingPulse
-              ? 'border-[#7ff0c2] bg-[#1e5a49] text-[#caffea]'
-              : 'border-white/10 bg-black/30 hover:bg-white/10 text-[#9ad6c4]'
-          }`}
-        >
-          <Volume2 className="w-2.5 h-2.5" />
-          <span>Пинг</span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-testid="sonar-help-toggle"
+            onClick={() => setShowHelp((v) => !v)}
+            title="Как читать эхолот"
+            className={`px-1.5 py-0.5 rounded border cursor-pointer font-bold transition-colors ${
+              showHelp
+                ? 'border-[#e8bc5c]/70 bg-[#3a2d15] text-[#ffe08a]'
+                : 'border-white/10 bg-black/30 hover:bg-white/10 text-[#9ebfb4]'
+            }`}
+          >
+            ?
+          </button>
+          <button
+            type="button"
+            onClick={handlePing}
+            title="Звуковой импульс эхолота"
+            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border cursor-pointer transition-colors ${
+              pingPulse
+                ? 'border-[#7ff0c2] bg-[#1e5a49] text-[#caffea]'
+                : 'border-white/10 bg-black/30 hover:bg-white/10 text-[#9ad6c4]'
+            }`}
+          >
+            <Volume2 className="w-2.5 h-2.5" />
+            <span>Пинг</span>
+          </button>
+        </div>
       </div>
 
       <canvas
@@ -340,6 +357,31 @@ export function EchoSounderWidget({ sonar, profile, embedded = false }: EchoSoun
       {profile.inPit && sonar.showDeepPits && profile.pitName && (
         <div className="text-[9px] text-[#f5c469] font-semibold px-0.5 truncate">
           {profile.pitName}
+        </div>
+      )}
+      <div className="text-[9px] leading-tight text-[#a9c7bc] px-0.5">
+        {profile.hasCatfishSignal
+          ? 'Ловите у дна — высокий шанс сома и трофея!'
+          : profile.inPit && sonar.showDeepPits
+            ? 'Вы над ямой: выше шанс крупной донной рыбы.'
+            : profile.fishBlips.length >= 3
+              ? `Рыба найдена (${profile.fishBlips.length} метки) — ставьте глубину по дугам.`
+              : 'Ищите жёлтые ямы и дуги рыбы — там лучший клёв.'}
+      </div>
+
+      {showHelp && (
+        <div
+          data-testid="sonar-help-legend"
+          className="rounded-md bg-black/55 border border-white/10 p-1.5 text-[9px] leading-snug text-[#cde2da] space-y-0.5"
+        >
+          <div className="font-bold text-[#ffe08a]">Польза эхолота:</div>
+          <div>• <span className="text-[#f5b84b] font-semibold">Жёлтое дно</span> — глубокая яма (бонус к сому и трофею ×1.4–2.4).</div>
+          <div>• <span className="text-[#8ff2b4] font-semibold">Зелёные / оранж. дуги</span> — косяк и донный хищник; выставляйте спуск на их глубину.</div>
+          <div>• <span className="text-[#f5c85a] font-semibold">Пунктир</span> — термоклин (граница тёплой и холодной воды).</div>
+          <div>• <span className="text-[#aef0ff] font-semibold">Пинг</span> — звуковой сигнал: двойной эхо-отклик подтверждает рыбу под точкой.</div>
+          {sonar.showSideScan && (
+            <div>• <span className="text-[#ffd27a] font-semibold">SideScan</span> — обзор дна на 25 м влево и вправо, чтобы находить ямы с лодки.</div>
+          )}
         </div>
       )}
     </div>

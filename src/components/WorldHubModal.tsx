@@ -1763,9 +1763,17 @@ export function WorldHubModal({
                         <Anchor className="w-4 h-4" />
                         <span>Раколовки и приманки на раков</span>
                       </h4>
-                      <p className="text-xs text-[#d6c2ae] mt-0.5">
-                        Ставьте раколовки прямо на водоёме через меню «Действия» → «Раколовки». Лучше всего раки идут в заводях, затонах и у течения рек.
-                      </p>
+                      <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[11px] text-[#e0ccb6]">
+                        <div className="rounded-lg bg-black/25 border border-white/10 px-2.5 py-1.5">
+                          <span className="font-bold text-[#ffcb96]">1. Снасть:</span> купите раколовку и хотя бы 1 приманку ниже.
+                        </div>
+                        <div className="rounded-lg bg-black/25 border border-white/10 px-2.5 py-1.5">
+                          <span className="font-bold text-[#ffcb96]">2. Установка:</span> на водоёме откройте «Действия» → «Раколовки».
+                        </div>
+                        <div className="rounded-lg bg-black/25 border border-white/10 px-2.5 py-1.5">
+                          <span className="font-bold text-[#ffcb96]">3. Улов:</span> ловите рыбу дальше — через 15–30 сек нажмите «РАКОЛОВКА! Вынуть».
+                        </div>
+                      </div>
                     </div>
                   </div>
 

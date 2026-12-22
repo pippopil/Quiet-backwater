@@ -359,16 +359,29 @@ export function calculateBiteScore(
   if (bait.isLure && !species.predator && !explicitlyPreferred) {
     return 0;
   }
-  if ((bait.id === 'minnow' || bait.id === 'frog') && !species.predator && !explicitlyPreferred) {
+  if ((bait.id === 'minnow' || bait.id === 'frog' || bait.isLiveBait) && !species.predator && !explicitlyPreferred) {
     return 0;
   }
   // 2) Strict predators never eat plant/dough baits (bread, corn, barley, dough, boilies) unless explicitly listed (e.g. chub on corn, beluga/catfish on boilie).
   if (PEACEFUL_PLANT_BAITS.has(bait.id) && species.predator && !explicitlyPreferred) {
     return 0;
   }
-  // 3) Non-predator species cannot be hooked on a spinning rod unless they explicitly take that spinning lure (e.g. ide).
-  if (rod.rigType === 'spinning' && !species.preferredRigs.includes('spinning') && !species.predator) {
+  // 3) Artificial spinning lures are rejected by any species that doesn't hunt on spinning (e.g. peaceful fish, ruffe, smelt, burbot, lamprey, eel).
+  if (rod.rigType === 'spinning' && !species.preferredRigs.includes('spinning') && (!species.predator || bait.isLure)) {
     return 0;
+  }
+  // 4) Unlisted lures are gated by realistic mouth/prey size: small fish (< 1.8 kg) skip #3 spinner / 22g spoon / 110mm wobbler / 75mm rattlin,
+  //    and small predators (< 1.0 kg) skip large ice spoons/balancers/rattlins.
+  if (bait.isLure && !explicitlyPreferred) {
+    if (rod.rigType === 'spinning' && species.maxWeightKg < 1.8) {
+      return 0;
+    }
+    if (rod.rigType === 'ice' && bait.id !== 'ice_mormyshka' && species.maxWeightKg < 1.0) {
+      return 0;
+    }
+    if (species.id === 'rare_beluga' && (bait.id === 'spinner' || bait.id === 'crankbait')) {
+      return 0;
+    }
   }
 
   let score = 1.0;
@@ -378,8 +391,14 @@ export function calculateBiteScore(
   else if (baitIdx === 1) score *= 1.9;
   else if (baitIdx >= 2) score *= 1.55;
   else if (species.predator && bait.isLure) {
-    // Small ambush predators (sleeper/grayling) rarely hit oversized deep-water lures not in their preferred list
-    score *= species.maxWeightKg < 4.0 && (bait.id === 'rattlin' || bait.id === 'wobbler') ? 0.28 : 0.9;
+    // Small ambush predators rarely hit oversized deep-water lures, and giant catfish rarely chase tiny #3 spinners / chub cranks
+    if ((species.id === 'catfish' || species.id === 'rare_albino_catfish') && (bait.id === 'spinner' || bait.id === 'crankbait')) {
+      score *= 0.12;
+    } else if (species.maxWeightKg < 4.0 && (bait.id === 'rattlin' || bait.id === 'wobbler' || bait.id === 'spoon')) {
+      score *= 0.28;
+    } else {
+      score *= 0.85;
+    }
   } else if (!species.predator && !bait.isLure) {
     score *= 0.58;
   } else if (species.predator && !bait.isLure) {

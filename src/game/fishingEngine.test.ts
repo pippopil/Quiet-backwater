@@ -772,6 +772,17 @@ test('strict ichthyology gating prevents peaceful fish like roach from biting sp
   const bream = FISH_BY_ID['bream'];
   const pike = FISH_BY_ID['pike'];
 
+  const rudd = FISH_BY_ID['rudd'];
+  const shemaya = FISH_BY_ID['rare_caspian_shemaya'];
+  const ruffe = FISH_BY_ID['ruffe'];
+  const smelt = FISH_BY_ID['smelt'];
+  const burbot = FISH_BY_ID['burbot'];
+  const lamprey = FISH_BY_ID['rare_river_lamprey'];
+  const eel = FISH_BY_ID['rare_peat_eel'];
+  const sleeper = FISH_BY_ID['sleeper'];
+  const sabrefish = FISH_BY_ID['sabrefish'];
+  const beluga = FISH_BY_ID['rare_beluga'];
+
   for (const lureId of ['spinner', 'wobbler', 'jig', 'spoon', 'crankbait', 'rattlin']) {
     const spinSetup: EquippedSetup = {
       rodId: 'rod_spin_start',
@@ -794,9 +805,92 @@ test('strict ichthyology gating prevents peaceful fish like roach from biting sp
       0,
       `Peaceful bream must have 0 score on ${lureId}`,
     );
+    assert.equal(
+      calculateBiteScore(rudd, pond, weather, spinSetup, null, 1.5, 'steady', 0.6),
+      0,
+      `Rudd must have 0 score on ${lureId}`,
+    );
+    assert.equal(
+      calculateBiteScore(shemaya, WATER_BY_ID['caspian_delta'], weather, spinSetup, null, 2.0, 'steady', 0.6),
+      0,
+      `Shemaya must have 0 score on ${lureId}`,
+    );
+    assert.equal(
+      calculateBiteScore(ruffe, pond, weather, spinSetup, null, 2.5, 'jig', 2.2),
+      0,
+      `Ruffe must have 0 score on ${lureId}`,
+    );
+    assert.equal(
+      calculateBiteScore(smelt, WATER_BY_ID['karelian_skalistaya'], weather, spinSetup, null, 4.0, 'steady', 1.5),
+      0,
+      `Smelt must have 0 score on ${lureId}`,
+    );
+    assert.equal(
+      calculateBiteScore(burbot, WATER_BY_ID['mokhovoe_swamp'], weather, spinSetup, null, 5.0, 'jig', 4.5),
+      0,
+      `Burbot must have 0 score on spinning lure ${lureId}`,
+    );
+    assert.equal(
+      calculateBiteScore(lamprey, WATER_BY_ID['svetlaya_river'], weather, spinSetup, null, 3.0, 'jig', 2.8),
+      0,
+      `Lamprey must have 0 score on spinning lure ${lureId}`,
+    );
+    assert.equal(
+      calculateBiteScore(eel, WATER_BY_ID['glukhoe_peat'], weather, spinSetup, null, 3.5, 'jig', 3.0),
+      0,
+      `Peat eel must have 0 score on spinning lure ${lureId}`,
+    );
+    if (lureId !== 'jig') {
+      assert.equal(
+        calculateBiteScore(sleeper, pond, weather, spinSetup, null, 1.5, 'steady', 0.8),
+        0,
+        `Small sleeper must have 0 score on ${lureId}`,
+      );
+    }
+    if (lureId !== 'spinner') {
+      assert.equal(
+        calculateBiteScore(sabrefish, WATER_BY_ID['volga_ilmen'], weather, spinSetup, null, 3.0, 'steady', 0.7),
+        0,
+        `Sabrefish must have 0 score on ${lureId}`,
+      );
+    }
+    if (lureId === 'spinner' || lureId === 'crankbait') {
+      assert.equal(
+        calculateBiteScore(beluga, WATER_BY_ID['caspian_delta'], weather, spinSetup, null, 8.0, 'steady', 2.0),
+        0,
+        `Beluga must have 0 score on small ${lureId}`,
+      );
+    }
   }
 
-  // Casting a spinner 100 times on zarechye_pond must NEVER select roach or crucian
+  // Sabrefish does not eat bread crumbs on float
+  assert.equal(
+    calculateBiteScore(
+      sabrefish,
+      WATER_BY_ID['volga_ilmen'],
+      weather,
+      { rodId: 'rod_float_bolognese', reelId: 'reel_classic', lineId: 'line_fluoro_12', baitId: 'bread' },
+      null,
+      2.5,
+      'steady',
+      0.7,
+    ),
+    0,
+  );
+
+  // Small ruffe and smelt must not strike large ice predator lures
+  for (const iceLure of ['ice_balancer', 'ice_spoon', 'rattlin']) {
+    const iceSetup: EquippedSetup = {
+      rodId: 'rod_ice_spinner',
+      reelId: 'reel_classic',
+      lineId: 'line_fluoro_12',
+      baitId: iceLure,
+    };
+    assert.equal(calculateBiteScore(ruffe, pond, weather, iceSetup, null, 3.0), 0);
+    assert.equal(calculateBiteScore(smelt, WATER_BY_ID['karelian_skalistaya'], weather, iceSetup, null, 4.0), 0);
+  }
+
+  // Casting a spinner 100 times on zarechye_pond must NEVER select roach, crucian, rudd, sleeper, bleak, gudgeon, or ruffe
   let seed = 17;
   const rng = () => {
     seed = (seed * 9301 + 49297) % 233280;
@@ -809,11 +903,11 @@ test('strict ichthyology gating prevents peaceful fish like roach from biting sp
     baitId: 'spinner',
   };
   assert.ok(calculateBiteScore(pike, pond, weather, spinSetup, null, 2.0, 'steady', 1.2) > 0);
+  const banned = new Set(['roach', 'crucian', 'crucian_silver', 'rudd', 'sleeper', 'bleak', 'gudgeon', 'ruffe']);
   for (let i = 0; i < 100; i++) {
     const hooked = selectHookedFish(pond, weather, spinSetup, null, 2.0, rng, 'steady', 1.2);
     assert.ok(hooked);
-    assert.notEqual(hooked.species.id, 'roach');
-    assert.notEqual(hooked.species.id, 'crucian');
+    assert.ok(!banned.has(hooked.species.id), `Unexpected ${hooked.species.id} on spinner #3`);
   }
 });
 

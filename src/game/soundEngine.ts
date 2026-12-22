@@ -6,6 +6,7 @@ import {
   type FishSplashSize,
   type FootstepSurface,
 } from './audioAmbience';
+import { computeDragScreamParams, getReelSoundProfile } from './reelAudio';
 
 export type { AnglerCueContext, AnglerCueKind, FishSplashSize };
 
@@ -29,6 +30,7 @@ class ProceduralSoundEngine {
   private roadNoiseFilter: BiquadFilterNode | null = null;
   private roadNoiseGain: GainNode | null = null;
   private lastReelClickMs = 0;
+  private lastDragScreamMs = 0;
   private reelClickBuffer: AudioBuffer | null = null;
   private ambience = new NatureAmbienceController();
 
@@ -61,11 +63,21 @@ class ProceduralSoundEngine {
     this.voiceEnabled = enabled;
     if (enabled) {
       this.ambience.unlockSpeech();
-    } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore
+    } else {
+      if (typeof window !== 'undefined') {
+        const nativeTts = (window as unknown as { AndroidNativeTTS?: { stop?: () => void } }).AndroidNativeTTS;
+        try {
+          nativeTts?.stop?.();
+        } catch {
+          // ignore
+        }
+        if ('speechSynthesis' in window) {
+          try {
+            window.speechSynthesis.cancel();
+          } catch {
+            // ignore
+          }
+        }
       }
     }
   }
@@ -211,30 +223,30 @@ class ProceduralSoundEngine {
     });
   }
 
-  public playFeederBell(pan = 0.55): void {
+  public playFeederBell(pan = 0.25): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    // Authentic clip-on twin brass feeder bell («колокольчик») jingle
-    const strikes = [0, 0.075, 0.16, 0.245, 0.34];
+    // Clear, loud clip-on twin brass feeder bell («колокольчик») jingle audible over water/wind on phones
+    const strikes = [0, 0.08, 0.165, 0.255, 0.36, 0.455];
     strikes.forEach((offset, idx) => {
       const t = now + offset;
-      const amp = idx === 0 || idx === 3 ? 0.14 : 0.095;
-      [2520, 3260, 4420].forEach((freq, partial) => {
+      const amp = idx === 0 || idx === 3 || idx === 5 ? 0.26 : 0.18;
+      [1480, 2240, 3180].forEach((freq, partial) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = partial === 0 ? 'sine' : 'triangle';
-        const detune = (Math.random() - 0.5) * 40;
+        osc.type = partial === 0 ? 'triangle' : 'sine';
+        const detune = (Math.random() - 0.5) * 32;
         osc.frequency.setValueAtTime(freq + detune, t);
-        const pAmp = amp * (partial === 0 ? 1 : partial === 1 ? 0.5 : 0.25);
-        const decay = partial === 0 ? 0.32 : 0.2;
+        const pAmp = amp * (partial === 0 ? 1 : partial === 1 ? 0.62 : 0.34);
+        const decay = partial === 0 ? 0.38 : 0.26;
         gain.gain.setValueAtTime(0.0004, t);
-        gain.gain.linearRampToValueAtTime(pAmp, t + 0.004);
+        gain.gain.linearRampToValueAtTime(pAmp, t + 0.005);
         gain.gain.exponentialRampToValueAtTime(0.0004, t + decay);
         osc.connect(gain);
         this.connectToOutput(ctx, gain, pan);
         osc.start(t);
-        osc.stop(t + decay + 0.02);
+        osc.stop(t + decay + 0.03);
       });
     });
   }
@@ -254,13 +266,14 @@ class ProceduralSoundEngine {
     return buf;
   }
 
-  public playReelTick(tension: number, isFighting = false): void {
+  public playReelTick(tension: number, isFighting = false, reelId?: string): void {
+    const profile = getReelSoundProfile(reelId);
     const clampedT = Math.max(0, Math.min(100, tension));
     const perfNow = performance.now();
-    // Gentle spacing: unhurried greased bearing turn when retrieving, crisper clutch pawl ticks under fish load
+    // Each reel family has its own retrieve cadence, pawl timbre, and spool cavity tone
     const interval = isFighting
-      ? Math.max(85, 195 - clampedT * 0.95)
-      : Math.max(135, 175 - clampedT * 0.5);
+      ? Math.max(58, profile.fightIntervalMs - clampedT * 0.42)
+      : Math.max(96, profile.retrieveIntervalMs - clampedT * 0.35);
     if (perfNow - this.lastReelClickMs < interval) return;
     this.lastReelClickMs = perfNow;
 
@@ -268,38 +281,155 @@ class ProceduralSoundEngine {
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // 1. Soft dampened mechanical gear/pawl transient (zero harsh square-wave buzz)
+    // 1. Individual mechanical gear/pawl click tailored to this reel model
     const noise = ctx.createBufferSource();
     noise.buffer = this.getReelClickBuffer(ctx);
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
     bp.frequency.setValueAtTime(
-      isFighting ? 1150 + clampedT * 6.5 : 880 + (Math.random() - 0.5) * 90,
+      profile.pawlFreqHz + (isFighting ? clampedT * 5.2 : 0) + (Math.random() - 0.5) * 85,
       now,
     );
-    bp.Q.value = isFighting ? 3.2 : 2.2;
+    bp.Q.value = isFighting ? profile.pawlQ * 1.15 : profile.pawlQ * 0.85;
     const nGain = ctx.createGain();
-    const clickVol = isFighting ? 0.018 + clampedT * 0.00018 : 0.014;
+    const clickVol = (isFighting ? 0.02 + clampedT * 0.00022 : 0.015) * profile.volumeScale;
     nGain.gain.setValueAtTime(clickVol, now);
-    nGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.015);
+    nGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.016);
     noise.connect(bp);
     bp.connect(nGain);
     nGain.connect(ctx.destination);
     noise.start(now);
 
-    // 2. Warm low-mid rotor thump / soft clutch ping (sine/triangle, low volume)
+    // 2. Spool/rotor body tone matching centerpin, ultralight, baitrunner, heavy winch, or multiplier
     const osc = ctx.createOscillator();
     const oGain = ctx.createGain();
-    osc.type = isFighting && clampedT >= 52 ? 'triangle' : 'sine';
-    const baseHz = isFighting
-      ? 290 + clampedT * 2.2 + (Math.random() - 0.5) * 28
-      : 195 + (Math.random() - 0.5) * 18;
+    osc.type = isFighting && profile.bodyWave === 'sawtooth' ? 'sawtooth' : isFighting && clampedT >= 52 ? 'triangle' : profile.bodyWave;
+    const baseHz =
+      profile.bodyFreqHz +
+      (isFighting ? clampedT * 1.35 : 0) +
+      (Math.random() - 0.5) * 18;
     osc.frequency.setValueAtTime(baseHz, now);
-    osc.frequency.exponentialRampToValueAtTime(baseHz * 0.68, now + 0.022);
-    oGain.gain.setValueAtTime(isFighting ? 0.024 : 0.015, now);
-    oGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.024);
+    osc.frequency.exponentialRampToValueAtTime(baseHz * 0.68, now + (profile.family === 'baitrunner' ? 0.028 : 0.022));
+    const bodyAmp = (isFighting ? 0.026 : 0.016) * profile.volumeScale;
+    oGain.gain.setValueAtTime(bodyAmp, now);
+    oGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.03);
     osc.connect(oGain);
     oGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.032);
+  }
+
+  /**
+   * Plays an unmistakable per-reel drag ratchet scream («фрикцион») when a fish runs
+   * or strains the line, scaling intensity and spool ring with fish weight and tension.
+   */
+  public playDragScream(
+    tension: number,
+    fishWeightKg: number,
+    isRunning: boolean,
+    reelId?: string,
+    dragSetting = 0.65,
+  ): void {
+    const params = computeDragScreamParams(reelId, tension, fishWeightKg, isRunning, dragSetting);
+    if (!params) return;
+
+    const perfNow = performance.now();
+    if (perfNow - this.lastDragScreamMs < params.intervalMs) return;
+    this.lastDragScreamMs = perfNow;
+
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const profile = getReelSoundProfile(reelId);
+
+    for (let i = 0; i < params.pulseCount; i++) {
+      const t = now + i * params.pulseSpacingSec;
+      const jitter = 0.94 + Math.random() * 0.12;
+
+      // Crisp ratchet tooth transient (distinct per reel family)
+      const nSrc = ctx.createBufferSource();
+      nSrc.buffer = this.getReelClickBuffer(ctx);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(params.clickFreqHz * jitter, t);
+      bp.Q.value = params.clickQ;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(params.gain * (0.85 + Math.random() * 0.25), t);
+      nGain.gain.exponentialRampToValueAtTime(0.0005, t + Math.min(0.022, params.pulseSpacingSec * 0.85));
+      nSrc.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(ctx.destination);
+      nSrc.start(t);
+
+      // Resonant spool ping / multiplier gear growl
+      const osc = ctx.createOscillator();
+      const oGain = ctx.createGain();
+      osc.type = params.spoolWave;
+      const startHz = params.clickFreqHz * (profile.family === 'multiplier' ? 0.52 : 0.72) * jitter;
+      osc.frequency.setValueAtTime(startHz, t);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(120, startHz * 0.62), t + 0.024);
+      oGain.gain.setValueAtTime(params.gain * params.harmonicMix, t);
+      oGain.gain.exponentialRampToValueAtTime(0.0004, t + 0.026);
+      osc.connect(oGain);
+      oGain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.028);
+    }
+
+    // Deep spool body resonance when a heavy trophy fish strips line
+    if (params.sizeFactor >= 0.45 && (isRunning || tension >= 60)) {
+      const bodyOsc = ctx.createOscillator();
+      const bGain = ctx.createGain();
+      bodyOsc.type = profile.family === 'multiplier' ? 'sawtooth' : 'triangle';
+      const dur = params.pulseCount * params.pulseSpacingSec;
+      bodyOsc.frequency.setValueAtTime(params.spoolRingHz, now);
+      bodyOsc.frequency.linearRampToValueAtTime(params.spoolRingHz * (isRunning ? 1.09 : 1.02), now + dur);
+      bGain.gain.setValueAtTime(0.0004, now);
+      bGain.gain.linearRampToValueAtTime(params.gain * 0.24 * params.sizeFactor, now + 0.015);
+      bGain.gain.exponentialRampToValueAtTime(0.0004, now + dur + 0.03);
+      bodyOsc.connect(bGain);
+      bGain.connect(ctx.destination);
+      bodyOsc.start(now);
+      bodyOsc.stop(now + dur + 0.035);
+    }
+
+    // Taut singing braid/mono harmonic («поющая леска») near overload tension
+    if (params.lineSingGain > 0.001) {
+      const sing = ctx.createOscillator();
+      const sGain = ctx.createGain();
+      sing.type = 'sine';
+      const dur = params.pulseCount * params.pulseSpacingSec + 0.04;
+      sing.frequency.setValueAtTime(params.lineSingFreqHz, now);
+      sing.frequency.linearRampToValueAtTime(params.lineSingFreqHz * 1.06, now + dur);
+      sGain.gain.setValueAtTime(0.0003, now);
+      sGain.gain.linearRampToValueAtTime(params.lineSingGain, now + 0.02);
+      sGain.gain.exponentialRampToValueAtTime(0.0003, now + dur);
+      sing.connect(sGain);
+      sGain.connect(ctx.destination);
+      sing.start(now);
+      sing.stop(now + dur + 0.02);
+    }
+  }
+
+  /**
+   * Short crisp detent click when adjusting the reel's drag knob during a fight.
+   */
+  public playDragAdjustClick(reelId: string | undefined, dragSetting: number): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const profile = getReelSoundProfile(reelId);
+    const freq = profile.pawlFreqHz * (0.85 + Math.max(0.1, Math.min(1, dragSetting)) * 0.5);
+
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = profile.family === 'baitrunner' ? 'sine' : 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + 0.022);
+    g.gain.setValueAtTime(0.042 * profile.volumeScale, now);
+    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.024);
+    osc.connect(g);
+    g.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.026);
   }

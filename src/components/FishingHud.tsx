@@ -398,6 +398,7 @@ interface FishingHudProps {
   crayfishTrapCapacity?: number;
   readyCrayfishTrapCount?: number;
   crayfishBaits?: Array<{ id: string; name: string; count: number }>;
+  crayfishTrapsSummary?: Array<{ id: string; status: 'soaking' | 'ready'; remainingSec: number }>;
   currentZoneLabel?: string;
   currentSpeed?: number;
   headlampMode?: 'off' | 'flood' | 'beam';
@@ -487,6 +488,7 @@ export function FishingHud({
   crayfishTrapCapacity = 0,
   readyCrayfishTrapCount = 0,
   crayfishBaits = [],
+  crayfishTrapsSummary = [],
   currentZoneLabel = '',
   currentSpeed = 0,
   headlampMode = 'off',
@@ -1489,7 +1491,11 @@ export function FishingHud({
                             type="button"
                             data-testid="place-crayfish-trap-btn"
                             onClick={() => {
-                              if (crayfishBaits.length === 1 && crayfishTrapCapacity > crayfishTrapCount) {
+                              if (
+                                crayfishBaits.length === 1 &&
+                                crayfishTrapCapacity > crayfishTrapCount &&
+                                crayfishTrapCount === 0
+                              ) {
                                 onPlaceCrayfishTrap(crayfishBaits[0].id);
                                 setActionsOpen(false);
                               } else {
@@ -1497,14 +1503,18 @@ export function FishingHud({
                               }
                             }}
                             className={`w-full rounded-lg px-2.5 py-2 text-[11px] font-semibold flex items-center gap-2 cursor-pointer bg-white/5 hover:bg-white/10 ${
-                              crayfishTrapCapacity > 0 && crayfishTrapCount < crayfishTrapCapacity
-                                ? 'text-[#ffd0a1]'
-                                : 'text-[#b7c4be]'
+                              readyCrayfishTrapCount > 0
+                                ? 'text-[#a6f0b9]'
+                                : crayfishTrapCapacity > 0 && crayfishTrapCount < crayfishTrapCapacity
+                                  ? 'text-[#ffd0a1]'
+                                  : 'text-[#b7c4be]'
                             }`}
                           >
                             <Anchor className="w-3.5 h-3.5 shrink-0 text-[#f2a359]" />
-                            <span>
-                              Раколовки {crayfishTrapCount}/{crayfishTrapCapacity}
+                            <span className="truncate">
+                              {crayfishTrapCapacity <= 0
+                                ? 'Раколовки (купить в Магазине)'
+                                : `Раколовки ${crayfishTrapCount}/${crayfishTrapCapacity}`}
                             </span>
                           </button>
 
@@ -1514,37 +1524,94 @@ export function FishingHud({
                               className="mt-1.5 hud-panel-warm rounded-xl p-2 border border-[#e39b56]/55 space-y-1.5"
                             >
                               <div className="text-[11px] font-bold text-[#ffd2a6]">
-                                Поставить раколовку
+                                Как работают раколовки
                               </div>
+                              <p className="text-[10.5px] leading-snug text-[#d9c7b4]">
+                                1. Купите раколовку и приманку. 2. Поставьте здесь. 3. Ловите рыбу — через 15–30 сек появится кнопка «РАКОЛОВКА! Вынуть».
+                              </p>
+
+                              {crayfishTrapsSummary.length > 0 && (
+                                <div className="space-y-1 pt-1 border-t border-white/10">
+                                  {crayfishTrapsSummary.map((tr, idx) => {
+                                    const pct =
+                                      tr.status === 'ready'
+                                        ? 100
+                                        : Math.max(6, Math.min(96, Math.round(((30 - tr.remainingSec) / 30) * 100)));
+                                    return (
+                                      <div
+                                        key={tr.id}
+                                        className="rounded-lg bg-black/25 border border-white/10 px-2 py-1.5 space-y-1"
+                                      >
+                                        <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                                          <span className="font-semibold text-[#edf3ee]">
+                                            Раколовка #{idx + 1}
+                                          </span>
+                                          {tr.status === 'ready' ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                onCheckReadyCrayfishTrap?.();
+                                                setCrayfishPickerOpen(false);
+                                                setActionsOpen(false);
+                                              }}
+                                              className="px-1.5 py-0.5 rounded bg-[#4c9a63] hover:bg-[#5eb376] text-[#0f1c13] font-bold cursor-pointer"
+                                            >
+                                              ГОТОВА! Вынуть
+                                            </button>
+                                          ) : (
+                                            <span className="font-mono-num text-[#f2c464]">
+                                              ~{Math.max(1, tr.remainingSec)} сек
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                                          <div
+                                            className={`h-full rounded-full transition-all duration-300 ${
+                                              tr.status === 'ready' ? 'bg-[#7ce098]' : 'bg-[#e39b56]'
+                                            }`}
+                                            style={{ width: `${pct}%` }}
+                                          />
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
                               {crayfishTrapCapacity <= 0 ? (
-                                <p className="text-[11px] text-[#c4b5a6]">
-                                  Купите раколовку в Магазине → «Раколовки».
+                                <p className="text-[11px] text-[#c4b5a6] pt-0.5">
+                                  Снасти ещё нет — откройте Магазин → «Раколовки».
                                 </p>
                               ) : crayfishTrapCount >= crayfishTrapCapacity ? (
-                                <p className="text-[11px] text-[#c4b5a6]">
+                                <p className="text-[11px] text-[#c4b5a6] pt-0.5">
                                   Все {crayfishTrapCapacity} раколовки уже стоят в воде.
                                 </p>
                               ) : crayfishBaits.length === 0 ? (
-                                <p className="text-[11px] text-[#c4b5a6]">
+                                <p className="text-[11px] text-[#c4b5a6] pt-0.5">
                                   Нет приманки! Купите в Магазине → «Раколовки».
                                 </p>
                               ) : (
-                                crayfishBaits.map((cb) => (
-                                  <button
-                                    key={cb.id}
-                                    type="button"
-                                    data-testid={`place-crayfish-with-${cb.id}`}
-                                    onClick={() => {
-                                      onPlaceCrayfishTrap(cb.id);
-                                      setCrayfishPickerOpen(false);
-                                      setActionsOpen(false);
-                                    }}
-                                    className="w-full px-2 py-1.5 rounded-lg bg-[#1c2620] hover:bg-[#2a3b30] border border-white/10 text-left text-[11px] font-semibold text-[#edf3ee] flex items-center justify-between cursor-pointer"
-                                  >
-                                    <span className="truncate">{cb.name}</span>
-                                    <span className="font-mono-num text-[#e8bc5c] ml-1.5">{cb.count}</span>
-                                  </button>
-                                ))
+                                <div className="space-y-1 pt-0.5">
+                                  <div className="text-[10.5px] font-semibold text-[#ffd2a6]">
+                                    Выберите приманку для установки:
+                                  </div>
+                                  {crayfishBaits.map((cb) => (
+                                    <button
+                                      key={cb.id}
+                                      type="button"
+                                      data-testid={`place-crayfish-with-${cb.id}`}
+                                      onClick={() => {
+                                        onPlaceCrayfishTrap(cb.id);
+                                        setCrayfishPickerOpen(false);
+                                        setActionsOpen(false);
+                                      }}
+                                      className="w-full px-2 py-1.5 rounded-lg bg-[#1c2620] hover:bg-[#2a3b30] border border-white/10 text-left text-[11px] font-semibold text-[#edf3ee] flex items-center justify-between cursor-pointer"
+                                    >
+                                      <span className="truncate">{cb.name}</span>
+                                      <span className="font-mono-num text-[#e8bc5c] ml-1.5">{cb.count}</span>
+                                    </button>
+                                  ))}
+                                </div>
                               )}
                             </div>
                           )}

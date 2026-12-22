@@ -29,6 +29,28 @@ import fishPhotoPike from '../assets/images/fish_photo_pike_1797593443432.jpg';
 import fishPhotoSturgeon from '../assets/images/fish_photo_sturgeon_1797593433574.jpg';
 import fishPhotoTaimen from '../assets/images/fish_photo_taimen_1797597335117.jpg';
 import fishPhotoTrout from '../assets/images/fish_photo_trout_1797593435517.jpg';
+import fishPhotoRareRiverLamprey from '../assets/images/fish_rare_river_lamprey_1797958448796.jpg';
+import fishPhotoRareVolgaVyrezub from '../assets/images/fish_rare_volga_vyrezub_1797958450519.jpg';
+import fishPhotoRareLenokRuby from '../assets/images/fish_rare_lenok_ruby_1797958449901.jpg';
+import fishPhotoRareSiberianMuksun from '../assets/images/fish_rare_siberian_muksun_1797958449292.jpg';
+import fishPhotoRareCaspianShemaya from '../assets/images/fish_rare_caspian_shemaya_1797958451564.jpg';
+import fishPhotoRudd from '../assets/images/fish_rudd_1797958450651.jpg';
+import fishPhotoBleak from '../assets/images/fish_bleak_1797958473105.jpg';
+import fishPhotoGudgeon from '../assets/images/fish_gudgeon_1797958473942.jpg';
+import fishPhotoRuffe from '../assets/images/fish_ruffe_1797958473226.jpg';
+import fishPhotoCrucianSilver from '../assets/images/fish_crucian_silver_1797958477221.jpg';
+import fishPhotoSilverBream from '../assets/images/fish_silver_bream_1797958474356.jpg';
+import fishPhotoBlueBream from '../assets/images/fish_blue_bream_1797958474112.jpg';
+import fishPhotoSabrefish from '../assets/images/fish_sabrefish_1797958478179.jpg';
+import fishPhotoNase from '../assets/images/fish_nase_1797958477027.jpg';
+import fishPhotoBarbel from '../assets/images/fish_barbel_1797958537201.jpg';
+import fishPhotoGrassCarp from '../assets/images/fish_grass_carp_1797958539233.jpg';
+import fishPhotoSilverCarp from '../assets/images/fish_silver_carp_1797958536061.jpg';
+import fishPhotoVobla from '../assets/images/fish_vobla_1797958537740.jpg';
+import fishPhotoWhitefish from '../assets/images/fish_whitefish_1797958537675.jpg';
+import fishPhotoVendace from '../assets/images/fish_vendace_1797958537518.jpg';
+import fishPhotoOmul from '../assets/images/fish_omul_1797958538306.jpg';
+import fishPhotoSmelt from '../assets/images/fish_smelt_1797958539608.jpg';
 import type { FishSpecies } from '../game/types';
 
 interface FishIllustrationProps {
@@ -38,22 +60,39 @@ interface FishIllustrationProps {
 
 const REAL_FISH_PHOTOS: Record<string, string> = {
   crucian: fishPhotoCrucian,
+  crucian_silver: fishPhotoCrucianSilver,
   sleeper: fishPhotoSleeper,
   roach: fishPhotoRoach,
+  rudd: fishPhotoRudd,
+  bleak: fishPhotoBleak,
+  gudgeon: fishPhotoGudgeon,
+  ruffe: fishPhotoRuffe,
   perch: fishPhotoPerch,
   chub: fishPhotoChub,
   dace: fishPhotoDace,
   tench: fishPhotoTench,
   pike: fishPhotoPike,
   bream: fishPhotoBream,
+  silver_bream: fishPhotoSilverBream,
+  blue_bream: fishPhotoBlueBream,
+  sabrefish: fishPhotoSabrefish,
+  nase: fishPhotoNase,
+  barbel: fishPhotoBarbel,
+  vobla: fishPhotoVobla,
   zander: fishPhotoZander,
   carp: fishPhotoCarp,
+  grass_carp: fishPhotoGrassCarp,
+  silver_carp: fishPhotoSilverCarp,
   catfish: fishPhotoCatfish,
   asp: fishPhotoAsp,
   ide: fishPhotoIde,
   burbot: fishPhotoBurbot,
   trout: fishPhotoTrout,
   grayling: fishPhotoGrayling,
+  whitefish: fishPhotoWhitefish,
+  vendace: fishPhotoVendace,
+  omul: fishPhotoOmul,
+  smelt: fishPhotoSmelt,
   taimen: fishPhotoTaimen,
   sturgeon: fishPhotoSturgeon,
   arctic_char: fishPhotoArcticChar,
@@ -67,6 +106,11 @@ const REAL_FISH_PHOTOS: Record<string, string> = {
   rare_nelma: fishPhotoNelma,
   rare_beluga: fishPhotoRareBeluga,
   rare_polar_salmon: fishPhotoRarePolarSalmon,
+  rare_river_lamprey: fishPhotoRareRiverLamprey,
+  rare_volga_vyrezub: fishPhotoRareVolgaVyrezub,
+  rare_lenok_ruby: fishPhotoRareLenokRuby,
+  rare_siberian_muksun: fishPhotoRareSiberianMuksun,
+  rare_caspian_shemaya: fishPhotoRareCaspianShemaya,
 };
 
 function hexToRgba(hex: string, alpha: number): string {

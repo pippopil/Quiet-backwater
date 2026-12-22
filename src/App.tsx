@@ -1807,7 +1807,7 @@ export default function App() {
           }
         }
         if (rigType === 'spinning' && primaryHeldRef.current) {
-          soundEngine.playReelTick(18, false);
+          soundEngine.playReelTick(18, false, saveRef.current.equipped.reelId);
           const styleRate =
             spinningStyleRef.current === 'steady'
               ? 1.8
@@ -1922,8 +1922,9 @@ export default function App() {
         }
       } else if (p === 'fighting' && fightRef.current && !nettingInProgressRef.current) {
         const reeling = primaryHeldRef.current;
+        const equippedReelId = saveRef.current.equipped.reelId;
         if (reeling) {
-          soundEngine.playReelTick(fightRef.current.lineTension, true);
+          soundEngine.playReelTick(fightRef.current.lineTension, true, equippedReelId);
         }
         const prevNeededNet = Boolean(fightRef.current.needsLandingNetNow);
         const fightCurr = worldRef.current?.getCurrentSampleAtLure();
@@ -1935,6 +1936,13 @@ export default function App() {
           dt,
           Math.random,
           fightCurr?.speed ?? 0,
+        );
+        soundEngine.playDragScream(
+          nextFight.lineTension,
+          nextFight.weightKg,
+          nextFight.fishRunning,
+          equippedReelId,
+          nextFight.dragSetting,
         );
         haptics.pulseHighTension(nextFight.lineTension);
 
@@ -3527,6 +3535,11 @@ export default function App() {
             name: entry.item.name,
             count: entry.count,
           }))}
+          crayfishTrapsSummary={activeCrayfishTraps.map((t) => ({
+            id: t.id,
+            status: t.status,
+            remainingSec: Math.ceil(Math.max(0, t.timerSec)),
+          }))}
           currentZoneLabel={currentZoneLabel}
           currentSpeed={currentSpeed}
           headlampMode={headlampMode}
@@ -3577,7 +3590,10 @@ export default function App() {
           onPrimaryActionUp={handlePrimaryActionUp}
           onUseLandingNet={handleUseLandingNet}
           onRetrieveLine={handleRetrieveLine}
-          onChangeDrag={(drag) => setFight((prev) => (prev ? { ...prev, dragSetting: drag } : null))}
+          onChangeDrag={(drag) => {
+            soundEngine.playDragAdjustClick(saveRef.current.equipped.reelId, drag);
+            setFight((prev) => (prev ? { ...prev, dragSetting: drag } : null));
+          }}
           onChangeFloatDepth={setFloatDepthM}
           onChangeSpinningStyle={setSpinningStyle}
           onConfirmTackle={handleConfirmTackle}

@@ -3,6 +3,7 @@ import type { FishingPhase, RigType } from '../types';
 import type { TextureBundle } from './textures';
 import { PIER_DECK_Y, shoreHeightAt } from './worldPhysics';
 import { computeHumanGaitPose } from './gaitMath';
+import { computeSegmentBendWeight } from '../rodPhysics';
 import {
   createBootSoleGeometry,
   createCurvedCapVisor,
@@ -37,7 +38,13 @@ export interface AnglerRig {
   fishTail: THREE.Object3D;
   landingNetGroup: THREE.Group;
   setRigVisual: (rigType: RigType) => void;
-  setRodBend: (bendAmount: number, sidePull: number) => void;
+  setRodBend: (
+    bendAmount: number,
+    sidePull: number,
+    tipOsc?: number,
+    rigType?: RigType,
+    tipSide?: number,
+  ) => void;
   setFishColors: (backHex: string, flankHex: string, finHex: string, scale: number) => void;
   updateHumanPose: (
     dt: number,
@@ -1326,11 +1333,20 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     feederMesh.visible = rigType === 'feeder';
   };
 
-  const setRodBend = (bendAmount: number, sidePull: number) => {
-    const weights = [0.06, 0.14, 0.22, 0.3, 0.38];
+  const setRodBend = (
+    bendAmount: number,
+    sidePull: number,
+    tipOsc = 0,
+    rigType: RigType = 'float',
+    tipSide = 0,
+  ) => {
+    const loadNorm = Math.max(0, Math.min(1, Math.abs(bendAmount) / 1.45));
     for (let i = 0; i < rodSegments.length; i++) {
-      rodSegments[i].rotation.x = bendAmount * weights[i] * 0.95;
-      rodSegments[i].rotation.y = sidePull * weights[i] * 0.55;
+      const w = computeSegmentBendWeight(rigType, i, loadNorm);
+      // Independent tip whip loads primarily the final two flexible segments (quiver tip + upper-mid)
+      const tipFactor = i === 4 ? 1.0 : i === 3 ? 0.36 : i === 2 ? 0.09 : 0;
+      rodSegments[i].rotation.x = bendAmount * w * 1.05 + tipOsc * tipFactor;
+      rodSegments[i].rotation.y = sidePull * w * 0.62 + tipSide * tipFactor;
     }
   };
 
@@ -2588,33 +2604,90 @@ export function createMooredRowboat(
   hullMesh.receiveShadow = true;
   boat.add(hullMesh);
 
-  // Dark tarred waterproof keel strip + transom board at stern
-  const keel = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, hullLen * 0.92), tarHullMat);
-  keel.position.set(0, -0.07, -0.06);
-  const transom = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.48, 0.06), trimGreenMat);
+  // Dark tarred waterproof keel strip + transom board cleanly fitted inside stern
+  const keel = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, hullLen * 0.9), tarHullMat);
+  keel.position.set(0, -0.07, -0.08);
+  const transom = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.46, 0.06), trimGreenMat);
   transom.position.set(0, 0.24, -hullLen * 0.49);
   boat.add(keel, transom);
 
-  // 3 Wooden Bench Thwarts (bow deck, middle rowing seat, stern seat)
-  [
-    { z: -1.45, w: 1.05, d: 0.34, y: 0.34 },
-    { z: -0.1, w: 1.38, d: 0.3, y: 0.33 },
-    { z: 1.05, w: 0.92, d: 0.42, y: 0.38 },
-  ].forEach((b) => {
-    const bench = new THREE.Mesh(new THREE.BoxGeometry(b.w, 0.045, b.d), trimGreenMat);
-    bench.position.set(0, b.y, b.z);
-    bench.castShadow = true;
-    bench.receiveShadow = true;
-    boat.add(bench);
+  // Helper computing inner hull half-width at (z, y) so seats NEVER poke through curved planks
+  const innerHalfWidthAt = (z: number, y: number): number => {
+    const t = THREE.MathUtils.clamp(z / hullLen + 0.5, 0, 1);
+    const hw = halfWidthAt(t);
+    const frac = y <= 0.18
+      ? THREE.MathUtils.lerp(0.45, 0.78, THREE.MathUtils.clamp((y - 0.01) / 0.17, 0, 1))
+      : THREE.MathUtils.lerp(0.78, 0.92, THREE.MathUtils.clamp((y - 0.18) / 0.32, 0, 1));
+    return hw * frac;
+  };
+
+  // Sculpted fitted bench thwarts (extruded trapezoids matching exact hull taper)
+  const buildFittedBench = (zBack: number, zFront: number, y: number, thickness = 0.046) => {
+    const margin = 0.025;
+    const hwBack = Math.max(0.14, innerHalfWidthAt(zBack, y) - margin);
+    const hwFront = Math.max(0.14, innerHalfWidthAt(zFront, y) - margin);
+    const shape = new THREE.Shape();
+    shape.moveTo(-hwBack, zBack);
+    shape.lineTo(hwBack, zBack);
+    shape.lineTo(hwFront, zFront);
+    shape.lineTo(-hwFront, zFront);
+    shape.closePath();
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: thickness,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.008,
+      bevelSegments: 2,
+    });
+    geo.rotateX(Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, trimGreenMat);
+    mesh.position.y = y + thickness;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    boat.add(mesh);
+
+    // Subtle transverse timber support cleats under each bench
+    const cleatW = Math.min(hwBack, hwFront) * 1.65;
+    const cleat = new THREE.Mesh(new THREE.BoxGeometry(cleatW, 0.036, 0.045), hullWoodMat);
+    cleat.position.set(0, y - 0.016, (zBack + zFront) * 0.5);
+    boat.add(cleat);
+  };
+
+  // Stern seat, wide middle rowing seat, and tapered bow thwart (100% flush inside hull!)
+  buildFittedBench(-1.62, -1.28, 0.32);
+  buildFittedBench(-0.26, 0.08, 0.31);
+  buildFittedBench(0.84, 1.32, 0.35);
+
+  // Curved wooden inner gunwale rails following the sheer line on both sides
+  [-1, 1].forEach((side) => {
+    const railPts: THREE.Vector3[] = [];
+    for (let s = 0; s <= 12; s++) {
+      const t = s / 12;
+      const z = (t - 0.5) * hullLen;
+      const hw = halfWidthAt(t) * 0.96;
+      const sheer = sheerRiseAt(t);
+      railPts.push(new THREE.Vector3(side * hw, 0.495 + sheer, z));
+    }
+    const railCurve = new THREE.CatmullRomCurve3(railPts);
+    const railGeo = new THREE.TubeGeometry(railCurve, 20, 0.026, 6, false);
+    const railMesh = new THREE.Mesh(railGeo, trimGreenMat);
+    railMesh.castShadow = true;
+    boat.add(railMesh);
   });
 
-  // Slatted wooden floorboards («слани») along the bilge bottom
+  // Slatted wooden floorboards («слани») along the bilge bottom with raised frame ribs
   for (let i = -2; i <= 2; i++) {
-    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.025, 2.45), hullWoodMat);
-    slat.position.set(i * 0.145, 0.06, -0.08);
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.032, 2.38), hullWoodMat);
+    slat.position.set(i * 0.142, 0.068, -0.1);
     slat.receiveShadow = true;
     boat.add(slat);
   }
+  [-1.0, -0.45, 0.1, 0.65].forEach((rz) => {
+    const ribW = innerHalfWidthAt(rz, 0.07) * 1.72;
+    const rib = new THREE.Mesh(new THREE.BoxGeometry(ribW, 0.04, 0.045), tarHullMat);
+    rib.position.set(0, 0.042, rz);
+    boat.add(rib);
+  });
 
   // Painted gunwale rub-rail trim + brass oarlocks + pair of weathered wooden oars resting inside
   const brassMat = new THREE.MeshStandardMaterial({ color: 0xb69148, roughness: 0.3, metalness: 0.85 });
@@ -2694,44 +2767,132 @@ export function createNpcAnglerRig(
   phaseOffset = 0,
 ): NpcAnglerRig {
   const root = new THREE.Group();
+  const aTex = createAnglerTextures(12 + Math.round(phaseOffset * 5));
 
   const shadowDisc = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.1, 1.1),
+    new THREE.PlaneGeometry(1.16, 1.16),
     new THREE.MeshBasicMaterial({
       map: textures.contactShadowMap,
       transparent: true,
-      opacity: 0.44,
+      opacity: 0.45,
       depthWrite: false,
     }),
   );
   shadowDisc.rotation.x = -Math.PI / 2;
-  shadowDisc.position.y = 0.02;
+  shadowDisc.position.y = 0.018;
   root.add(shadowDisc);
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xdfb292, roughness: 0.62 });
-  const jacketMat = new THREE.MeshStandardMaterial({ color: jacketHex, roughness: 0.84 });
-  const trouserMat = new THREE.MeshStandardMaterial({ color: 0x2d3830, roughness: 0.88 });
-  const bootMat = new THREE.MeshStandardMaterial({ color: 0x1a1e1a, roughness: 0.72 });
-  const capMat = new THREE.MeshStandardMaterial({ color: capHex, roughness: 0.82 });
-  const blankMat = new THREE.MeshStandardMaterial({ color: 0x2b3626, roughness: 0.4, metalness: 0.28 });
+  const skinMat = new THREE.MeshPhysicalMaterial({
+    color: 0xd9a684,
+    roughness: 0.62,
+    metalness: 0.0,
+    sheen: 0.14,
+    sheenRoughness: 0.68,
+    sheenColor: new THREE.Color(0xf0c2a8),
+  });
+  const faceMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: aTex.faceMap,
+    roughness: 0.6,
+    metalness: 0.0,
+  });
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: phaseOffset > 3 ? 0x5c5347 : 0x3b3127,
+    roughness: 0.88,
+  });
+  const jacketMat = new THREE.MeshPhysicalMaterial({
+    color: jacketHex,
+    normalMap: aTex.jacketNormal,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughness: 0.82,
+    metalness: 0.02,
+    sheen: 0.38,
+    sheenRoughness: 0.74,
+    sheenColor: new THREE.Color(0xbac8b0),
+  });
+  const vestMat = new THREE.MeshPhysicalMaterial({
+    color: 0x6f654e,
+    normalMap: aTex.vestNormal,
+    normalScale: new THREE.Vector2(1.2, 1.2),
+    roughness: 0.88,
+    metalness: 0.02,
+    sheen: 0.28,
+    sheenRoughness: 0.8,
+  });
+  const trouserMat = new THREE.MeshPhysicalMaterial({
+    color: 0x343f37,
+    normalMap: aTex.pantsNormal,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughness: 0.88,
+    metalness: 0.01,
+    sheen: 0.24,
+    sheenRoughness: 0.82,
+  });
+  const bootMat = new THREE.MeshPhysicalMaterial({
+    color: 0x222623,
+    normalMap: aTex.bootNormal,
+    normalScale: new THREE.Vector2(1.1, 1.1),
+    roughness: 0.56,
+    metalness: 0.04,
+    clearcoat: 0.2,
+    clearcoatRoughness: 0.5,
+  });
+  const soleMat = new THREE.MeshStandardMaterial({ color: 0x141614, roughness: 0.94 });
+  const leatherMat = new THREE.MeshStandardMaterial({
+    color: 0x4b3523,
+    normalMap: aTex.leatherNormal,
+    roughness: 0.52,
+    metalness: 0.05,
+  });
+  const capMat = new THREE.MeshPhysicalMaterial({
+    color: capHex,
+    normalMap: aTex.jacketNormal,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.82,
+    sheen: 0.3,
+    sheenRoughness: 0.78,
+  });
+  const blankMat = new THREE.MeshStandardMaterial({ color: 0x273223, roughness: 0.36, metalness: 0.32 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xc9a14a, roughness: 0.28, metalness: 0.88 });
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0xbac6cc, roughness: 0.24, metalness: 0.9 });
 
-  // Grounded articulated legs + knee pivots + boots (animated smoothly while strolling along shoreline!)
+  // Shared sculpted limb geometries matching the player angler's realistic silhouette
+  const thighGeo = createSculptedLoft(
+    [
+      { y: -0.42, rx: 0.076, rz: 0.08, backScale: 1.04, wrinkleAmp: 0.025, wrinkleFreq: 5, wrinklePhase: 0.5 },
+      { y: -0.25, rx: 0.094, rz: 0.1, frontScale: 1.06, backScale: 1.1 },
+      { y: -0.06, rx: 0.108, rz: 0.114, backScale: 1.14, power: 2.15 },
+      { y: 0.08, rx: 0.085, rz: 0.09, power: 2.1 },
+    ],
+    { radialSegments: 16 },
+  );
+  const calfGeo = createSculptedLoft(
+    [
+      { y: -0.355, cz: -0.008, rx: 0.058, rz: 0.064, backScale: 1.05 },
+      { y: -0.22, cz: -0.012, rx: 0.068, rz: 0.077, backScale: 1.18 },
+      { y: -0.12, cz: -0.015, rx: 0.079, rz: 0.087, backScale: 1.22 },
+      { y: 0.015, cz: -0.006, rx: 0.084, rz: 0.088, power: 2.1 },
+    ],
+    { radialSegments: 16 },
+  );
+  const bootFootGeo = createSculptedBootFoot();
+  const bootSoleGeo = createBootSoleGeometry();
+
   const makeNpcLeg = (side: -1 | 1) => {
     const hip = new THREE.Group();
-    hip.position.set(side * 0.125, 0.88, 0);
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.086, 0.072, 0.4, 10), trouserMat);
-    thigh.position.set(0, -0.2, 0);
+    hip.position.set(side * 0.114, 0.88, 0);
+    const thigh = new THREE.Mesh(thighGeo, trouserMat);
     const knee = new THREE.Group();
-    knee.position.set(0, -0.4, 0.005);
-    const calf = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.06, 0.36, 10), bootMat);
-    calf.position.set(0, -0.18, -0.01);
-    const boot = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.12, 4, 8), bootMat);
-    boot.rotation.x = Math.PI / 2;
-    boot.scale.set(1.0, 1.0, 0.78);
-    boot.position.set(0, -0.42, 0.05);
-    knee.add(calf, boot);
+    knee.position.set(0, -0.41, 0.006);
+    const calf = new THREE.Mesh(calfGeo, bootMat);
+    const ankle = new THREE.Group();
+    ankle.position.set(0, -0.355, -0.008);
+    const foot = new THREE.Mesh(bootFootGeo, bootMat);
+    const sole = new THREE.Mesh(bootSoleGeo, soleMat);
+    ankle.add(foot, sole);
+    knee.add(calf, ankle);
     hip.add(thigh, knee);
-    return { hip, knee };
+    return { hip, knee, ankle };
   };
   const leftNpcLeg = makeNpcLeg(-1);
   const rightNpcLeg = makeNpcLeg(1);
@@ -2739,93 +2900,223 @@ export function createNpcAnglerRig(
   const rightLegPivot = rightNpcLeg.hip;
   const leftNpcKnee = leftNpcLeg.knee;
   const rightNpcKnee = rightNpcLeg.knee;
+  const leftNpcAnkle = leftNpcLeg.ankle;
+  const rightNpcAnkle = rightNpcLeg.ankle;
   root.add(leftLegPivot, rightLegPivot);
 
-  const torsoGroup = new THREE.Group();
-  torsoGroup.position.set(0, 0.9, 0);
-  root.add(torsoGroup);
+  const pelvisGroup = new THREE.Group();
+  pelvisGroup.position.set(0, 0.88, 0);
+  root.add(pelvisGroup);
 
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.19, 0.34, 6, 10), jacketMat);
-  torso.position.y = 0.24;
-  torso.scale.set(1.16, 1.0, 0.78);
-  torsoGroup.add(torso);
-
-  // Subtle utility vest collar
-  const vestBand = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.215, 0.215, 0.22, 10),
-    new THREE.MeshStandardMaterial({ color: 0x7c7056, roughness: 0.9 }),
+  const pelvisMesh = new THREE.Mesh(
+    createSculptedLoft(
+      [
+        { y: -0.075, rx: 0.16, rz: 0.116, backScale: 1.18, power: 2.2 },
+        { y: 0.01, rx: 0.2, rz: 0.13, backScale: 1.2, power: 2.3 },
+        { y: 0.12, rx: 0.184, rz: 0.122, power: 2.25 },
+      ],
+      { radialSegments: 18 },
+    ),
+    trouserMat,
   );
-  vestBand.scale.set(1.12, 1.0, 0.8);
-  vestBand.position.y = 0.26;
-  torsoGroup.add(vestBand);
+  pelvisGroup.add(pelvisMesh);
 
+  const torsoGroup = new THREE.Group();
+  torsoGroup.position.set(0, 0.02, 0);
+  pelvisGroup.add(torsoGroup);
+
+  // Sculpted outdoor parka torso with waist gather, chest volume, broad shoulders & collar slope
+  const torsoMesh = new THREE.Mesh(
+    createSculptedLoft(
+      [
+        { y: 0.0, rx: 0.222, rz: 0.142, backScale: 1.2, power: 2.32, wrinkleAmp: 0.022, wrinkleFreq: 6 },
+        { y: 0.14, rx: 0.194, rz: 0.132, backScale: 1.08, power: 2.25, wrinkleAmp: 0.02, wrinkleFreq: 6 },
+        { y: 0.29, rx: 0.21, rz: 0.14, frontScale: 1.05, backScale: 1.08, power: 2.3 },
+        { y: 0.44, rx: 0.236, rz: 0.15, frontScale: 1.08, backScale: 1.12, power: 2.4 },
+        { y: 0.545, rx: 0.24, rz: 0.14, frontScale: 1.02, backScale: 1.1, power: 2.5 },
+        { y: 0.625, rx: 0.168, rz: 0.114, backScale: 1.08, power: 2.2 },
+        { y: 0.67, rx: 0.098, rz: 0.09, power: 2.0 },
+      ],
+      { radialSegments: 22 },
+    ),
+    jacketMat,
+  );
+  torsoGroup.add(torsoMesh);
+
+  // Leather belt + brass buckle + utility vest flaps
+  const belt = new THREE.Mesh(
+    createSculptedLoft(
+      [
+        { y: 0.085, rx: 0.218, rz: 0.14, backScale: 1.14, power: 2.3 },
+        { y: 0.128, rx: 0.21, rz: 0.137, backScale: 1.12, power: 2.3 },
+      ],
+      { radialSegments: 18 },
+    ),
+    leatherMat,
+  );
+  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.04, 0.014), brassMat);
+  buckle.position.set(0, 0.106, 0.142);
+  torsoGroup.add(belt, buckle);
+
+  [-1, 1].forEach((side) => {
+    const vestPanel = new THREE.Mesh(new THREE.BoxGeometry(0.145, 0.34, 0.048), vestMat);
+    vestPanel.position.set(side * 0.105, 0.33, 0.132);
+    vestPanel.rotation.y = side * -0.18;
+    const pocket = new THREE.Mesh(new THREE.BoxGeometry(0.088, 0.092, 0.024), leatherMat);
+    pocket.position.set(side * 0.112, 0.24, 0.156);
+    pocket.rotation.y = side * -0.18;
+    torsoGroup.add(vestPanel, pocket);
+  });
+  // High folded parka collar
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.106, 0.024, 8, 18), jacketMat);
+  collar.rotation.x = Math.PI / 2 - 0.12;
+  collar.position.set(0, 0.635, -0.004);
+  torsoGroup.add(collar);
+
+  // Small weathered canvas daypack on back
+  const daypack = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.36, 0.12), vestMat);
+  daypack.position.set(0, 0.34, -0.185);
+  torsoGroup.add(daypack);
+
+  // Sculpted neck, detailed head with face texture, hair tufts, ears, peaked cap
   const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.6, 0.01);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 14, 12), skinMat);
-  head.scale.set(0.92, 1.08, 0.96);
-  const cap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.134, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+  headGroup.position.set(0, 0.64, 0.01);
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.068, 0.11, 12), skinMat);
+  neck.position.set(0, 0.035, -0.005);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.112, 18, 16), faceMat);
+  head.scale.set(0.9, 1.08, 0.98);
+  head.position.set(0, 0.155, 0.004);
+  head.rotation.y = -Math.PI / 2;
+  const hairBack = new THREE.Mesh(
+    new THREE.SphereGeometry(0.108, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.68),
+    hairMat,
+  );
+  hairBack.scale.set(0.92, 1.04, 0.96);
+  hairBack.position.set(0, 0.165, -0.016);
+  hairBack.rotation.x = -0.35;
+  [-1, 1].forEach((side) => {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), skinMat);
+    ear.scale.set(0.55, 1.15, 0.78);
+    ear.position.set(side * 0.098, 0.155, -0.008);
+    headGroup.add(ear);
+  });
+  const capCrown = new THREE.Mesh(
+    new THREE.SphereGeometry(0.118, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
     capMat,
   );
-  cap.position.y = 0.025;
-  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.14, 0.02, 10, 1, false, -0.7, 1.4), capMat);
-  brim.rotation.x = 0.12;
-  brim.position.set(0, 0.04, 0.09);
-  headGroup.add(head, cap, brim);
+  capCrown.scale.set(0.95, 0.92, 1.04);
+  capCrown.position.set(0, 0.186, -0.002);
+  const brimShape = new THREE.Shape();
+  brimShape.moveTo(-0.088, 0);
+  brimShape.quadraticCurveTo(0, 0.105, 0.088, 0);
+  brimShape.quadraticCurveTo(0, 0.02, -0.088, 0);
+  const brimGeo = new THREE.ExtrudeGeometry(brimShape, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.003, bevelSize: 0.003, bevelSegments: 1 });
+  brimGeo.rotateX(Math.PI / 2);
+  const brim = new THREE.Mesh(brimGeo, capMat);
+  brim.position.set(0, 0.194, 0.088);
+  brim.rotation.x = 0.1;
+  headGroup.add(neck, head, hairBack, capCrown, brim);
   torsoGroup.add(headGroup);
 
-  // Arms holding fishing rod forward (+Z)
-  const rightArm = new THREE.Group();
-  rightArm.position.set(0.24, 0.44, 0.02);
-  const rArmMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.42, 4, 8), jacketMat);
-  rArmMesh.rotation.x = -1.08;
-  rArmMesh.position.set(-0.04, -0.1, 0.2);
-  rightArm.add(rArmMesh);
-
-  const leftArm = new THREE.Group();
-  leftArm.position.set(-0.24, 0.44, 0.02);
-  const lArmMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.42, 4, 8), jacketMat);
-  lArmMesh.rotation.x = -1.16;
-  lArmMesh.position.set(0.14, -0.12, 0.2);
-  leftArm.add(lArmMesh);
+  // Articulated upper arms, elbows, forearms & hands
+  const upperArmGeo = createSculptedLoft(
+    [
+      { y: -0.27, rx: 0.048, rz: 0.05 },
+      { y: -0.14, rx: 0.056, rz: 0.06 },
+      { y: 0.0, rx: 0.064, rz: 0.066 },
+      { y: 0.045, rx: 0.046, rz: 0.048 },
+    ],
+    { radialSegments: 12 },
+  );
+  const forearmGeo = createSculptedLoft(
+    [
+      { y: -0.24, rx: 0.036, rz: 0.038 },
+      { y: -0.11, rx: 0.046, rz: 0.048 },
+      { y: 0.01, rx: 0.05, rz: 0.052 },
+    ],
+    { radialSegments: 12 },
+  );
+  const buildNpcArm = (side: -1 | 1) => {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(side * 0.248, 0.515, 0.0);
+    const upper = new THREE.Mesh(upperArmGeo, jacketMat);
+    const elbow = new THREE.Group();
+    elbow.position.set(0, -0.265, 0);
+    const forearm = new THREE.Mesh(forearmGeo, jacketMat);
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.041, 0.043, 0.03, 10), leatherMat);
+    cuff.position.set(0, -0.23, 0);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.036, 10, 8), skinMat);
+    hand.scale.set(0.85, 1.15, 0.72);
+    hand.position.set(0, -0.27, 0.008);
+    elbow.add(forearm, cuff, hand);
+    shoulder.add(upper, elbow);
+    return { shoulder, elbow };
+  };
+  const rightNpcArm = buildNpcArm(1);
+  const leftNpcArm = buildNpcArm(-1);
+  const rightArm = rightNpcArm.shoulder;
+  const leftArm = leftNpcArm.shoulder;
+  const rightElbow = rightNpcArm.elbow;
+  const leftElbow = leftNpcArm.elbow;
   torsoGroup.add(rightArm, leftArm);
 
+  // Detailed 3.3m fishing rod with cork handle, spinning reel & brass guides
   const rodAnchor = new THREE.Group();
-  rodAnchor.position.set(0.14, 0.28, 0.34);
+  rodAnchor.position.set(0.18, 0.26, 0.28);
   rodAnchor.rotation.x = -0.34;
-  const rodShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.018, 3.25, 8), blankMat);
+  const rodShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.017, 3.35, 8), blankMat);
   rodShaft.rotation.x = Math.PI / 2;
-  rodShaft.position.set(0, 0, 1.6);
+  rodShaft.position.set(0, 0, 1.65);
   const corkGrip = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.024, 0.024, 0.44, 8),
+    new THREE.CylinderGeometry(0.022, 0.024, 0.46, 10),
     new THREE.MeshStandardMaterial({ color: 0xb9925a, roughness: 0.85 }),
   );
   corkGrip.rotation.x = Math.PI / 2;
   corkGrip.position.set(0, 0, 0.14);
-  rodAnchor.add(rodShaft, corkGrip);
+  const reelSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.08, 8), steelMat);
+  reelSeat.rotation.x = Math.PI / 2;
+  reelSeat.position.set(0, 0, 0.25);
+  const reelSpool = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.052, 12), brassMat);
+  reelSpool.rotation.z = Math.PI / 2;
+  reelSpool.position.set(0, -0.068, 0.28);
+  const reelCrank = new THREE.Group();
+  reelCrank.position.set(-0.045, -0.068, 0.28);
+  const crankArm = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.055, 0.01), steelMat);
+  crankArm.position.y = 0.025;
+  reelCrank.add(crankArm);
+  rodAnchor.add(rodShaft, corkGrip, reelSeat, reelSpool, reelCrank);
   torsoGroup.add(rodAnchor);
 
   const rodTipMarker = new THREE.Object3D();
-  rodTipMarker.position.set(0, 0, 3.22);
+  rodTipMarker.position.set(0, 0, 3.32);
   rodAnchor.add(rodTipMarker);
 
-  // Small tackle bucket next to NPC angler
-  const bucket = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.18, 0.14, 0.32, 10),
-    new THREE.MeshStandardMaterial({ color: 0x3b6e57, roughness: 0.65 }),
+  // Tapered tackle bucket with handle resting on the bank
+  const bucket = new THREE.Group();
+  bucket.position.set(-0.62, 0.0, 0.15);
+  const bucketBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.175, 0.135, 0.31, 14),
+    new THREE.MeshStandardMaterial({ color: 0x3b6e57, roughness: 0.62 }),
   );
-  bucket.position.set(-0.62, 0.16, 0.15);
+  bucketBody.position.y = 0.155;
+  const bucketRim = new THREE.Mesh(
+    new THREE.TorusGeometry(0.175, 0.012, 6, 16),
+    new THREE.MeshStandardMaterial({ color: 0x264436, roughness: 0.5 }),
+  );
+  bucketRim.rotation.x = Math.PI / 2;
+  bucketRim.position.y = 0.31;
+  bucket.add(bucketBody, bucketRim);
   root.add(bucket);
 
   // Floating bobber + line out in front of the NPC (+Z local)
   const bobberWorldOffset = new THREE.Vector3(0, 0.06, 9.5);
   const bobber = new THREE.Group();
   const bBody = new THREE.Mesh(
-    new THREE.SphereGeometry(0.065, 8, 8),
+    new THREE.SphereGeometry(0.065, 10, 8),
     new THREE.MeshStandardMaterial({ color: 0xe33a27, roughness: 0.25 }),
   );
   const bTip = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.012, 0.014, 0.22, 6),
+    new THREE.CylinderGeometry(0.011, 0.014, 0.22, 6),
     new THREE.MeshStandardMaterial({ color: 0xffd242, emissive: 0x4a3400, roughness: 0.28 }),
   );
   bTip.position.y = 0.12;
@@ -2843,13 +3134,21 @@ export function createNpcAnglerRig(
   line.frustumCulled = false;
   root.add(line);
 
-  // Simple caught fish prop held briefly when NPC lands a fish
-  const heldFish = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.055, 0.24, 4, 8),
-    new THREE.MeshStandardMaterial({ color: 0x8fb5a3, roughness: 0.28, metalness: 0.25 }),
+  // Sculpted caught fish prop held briefly when NPC lands a fish
+  const heldFish = new THREE.Group();
+  const hfBody = new THREE.Mesh(
+    new THREE.SphereGeometry(0.075, 10, 8),
+    new THREE.MeshStandardMaterial({ color: 0x8fb5a3, roughness: 0.26, metalness: 0.32 }),
   );
-  heldFish.position.set(0.05, 0.26, 0.58);
-  heldFish.rotation.z = Math.PI / 2;
+  hfBody.scale.set(0.45, 0.85, 2.2);
+  const hfTail = new THREE.Mesh(
+    new THREE.ConeGeometry(0.065, 0.11, 4),
+    new THREE.MeshStandardMaterial({ color: 0x6f8f7e, roughness: 0.4 }),
+  );
+  hfTail.rotation.x = Math.PI / 2;
+  hfTail.position.z = -0.19;
+  heldFish.add(hfBody, hfTail);
+  heldFish.position.set(0.06, 0.32, 0.54);
   heldFish.visible = false;
   torsoGroup.add(heldFish);
 
@@ -2862,17 +3161,24 @@ export function createNpcAnglerRig(
   const basePos = new THREE.Vector3();
   let basePosCaptured = false;
   let baseRotY = 0;
+  let currentYaw = 0;
   let talkTarget: THREE.Vector3 | null = null;
 
   const setTalkingTarget = (playerPos: THREE.Vector3 | null) => {
-    talkTarget = playerPos ? playerPos.clone() : null;
+    if (playerPos) {
+      if (!talkTarget) talkTarget = playerPos.clone();
+      else talkTarget.copy(playerPos);
+    } else {
+      talkTarget = null;
+    }
   };
 
-  // 28-second living angler cycle with smooth knee flexion & natural conversation turn
+  // Living angler physics: breathing, weight shifting, knee flexion, articulated reeling & head gaze
   const update = (elapsed: number, waterSurfaceY: number) => {
     if (!basePosCaptured) {
       basePos.copy(root.position);
       baseRotY = root.rotation.y;
+      currentYaw = baseRotY;
       basePosCaptured = true;
     }
 
@@ -2884,22 +3190,37 @@ export function createNpcAnglerRig(
     const isWalking = !isTalking && cycle >= 16 && cycle < 20;
     const isCasting = !isTalking && cycle >= 20 && cycle < 22;
 
+    const breathe = Math.sin(t * 1.75);
+    const weightShift = Math.sin(t * 0.42);
+
     if (isTalking && talkTarget) {
       const dx = talkTarget.x - root.position.x;
       const dz = talkTarget.z - root.position.z;
       const faceYaw = Math.atan2(dx, dz);
-      root.rotation.y = faceYaw;
+      let dYaw = faceYaw - currentYaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      currentYaw += dYaw * 0.14;
+      root.rotation.y = currentYaw;
+
       leftLegPivot.rotation.x *= 0.85;
       rightLegPivot.rotation.x *= 0.85;
       leftNpcKnee.rotation.x = 0.06;
       rightNpcKnee.rotation.x = 0.06;
-      torsoGroup.position.y = 0.9 + Math.sin(t * 1.9) * 0.012;
-      torsoGroup.rotation.x = 0.05;
-      torsoGroup.rotation.y = Math.sin(t * 2.2) * 0.08;
-      leftArm.rotation.x = -0.35 + Math.sin(t * 4.5) * 0.14;
-      rightArm.rotation.x = -0.15 + Math.cos(t * 3.1) * 0.08;
-      headGroup.rotation.y = Math.sin(t * 1.6) * 0.08;
-      rodAnchor.rotation.x = -0.68;
+      leftNpcAnkle.rotation.x = -0.04;
+      rightNpcAnkle.rotation.x = -0.04;
+      pelvisGroup.position.y = 0.88 + breathe * 0.008;
+      pelvisGroup.position.x = weightShift * 0.02;
+      torsoGroup.rotation.x = 0.04 + breathe * 0.015;
+      torsoGroup.rotation.y = Math.sin(t * 1.4) * 0.07;
+      torsoGroup.rotation.z = -weightShift * 0.03;
+      leftArm.rotation.x = -0.34 + Math.sin(t * 3.6) * 0.12;
+      leftElbow.rotation.x = -0.65 - Math.sin(t * 3.6) * 0.1;
+      rightArm.rotation.x = -0.28 + Math.cos(t * 2.4) * 0.06;
+      rightElbow.rotation.x = -0.78;
+      headGroup.rotation.y = Math.sin(t * 1.5) * 0.09;
+      headGroup.rotation.x = breathe * 0.025;
+      rodAnchor.rotation.x = -0.66;
       bobber.visible = false;
       line.visible = false;
       heldFish.visible = false;
@@ -2907,8 +3228,8 @@ export function createNpcAnglerRig(
       return;
     }
 
-    // Gentle shoreline stroll offset so NPCs genuinely relocate along the bank
-    const strollOffset = Math.sin(t * 0.14) * 1.9;
+    // Gentle shoreline stroll offset
+    const strollOffset = Math.sin(t * 0.14) * 1.85;
     const walkingSpeed = isWalking ? Math.cos(t * 0.14) : 0;
     const rightX = Math.cos(baseRotY);
     const rightZ = -Math.sin(baseRotY);
@@ -2916,62 +3237,91 @@ export function createNpcAnglerRig(
     root.position.z = basePos.z + rightZ * strollOffset;
 
     if (isWalking) {
-      const phase = t * 5.6;
-      const stride = Math.sin(phase) * 0.36;
+      const phase = t * 5.2;
+      const stride = Math.sin(phase) * 0.34;
       leftLegPivot.rotation.x = stride;
       rightLegPivot.rotation.x = -stride;
-      leftNpcKnee.rotation.x = Math.max(0, Math.sin(phase + 0.9)) * 0.58;
-      rightNpcKnee.rotation.x = Math.max(0, Math.sin(phase + Math.PI + 0.9)) * 0.58;
-      torsoGroup.position.y = 0.9 + Math.abs(Math.sin(phase)) * 0.028;
-      torsoGroup.rotation.y = -Math.sin(phase) * 0.1 + walkingSpeed * 0.18;
-      leftArm.rotation.x = stride * 0.65;
-      rightArm.rotation.x = -stride * 0.25;
-      root.rotation.y = baseRotY + walkingSpeed * 0.35;
-      rodAnchor.rotation.x = -0.62;
+      leftNpcKnee.rotation.x = Math.max(0.04, Math.sin(phase + 0.85)) * 0.56;
+      rightNpcKnee.rotation.x = Math.max(0.04, Math.sin(phase + Math.PI + 0.85)) * 0.56;
+      leftNpcAnkle.rotation.x = -stride * 0.32;
+      rightNpcAnkle.rotation.x = stride * 0.32;
+      pelvisGroup.position.y = 0.88 + Math.abs(Math.sin(phase)) * 0.028;
+      pelvisGroup.position.x = Math.sin(phase) * 0.018;
+      torsoGroup.rotation.y = -Math.sin(phase) * 0.12;
+      torsoGroup.rotation.z = -Math.sin(phase) * 0.04;
+      leftArm.rotation.x = stride * 0.55;
+      leftElbow.rotation.x = -0.22 - Math.abs(stride) * 0.3;
+      rightArm.rotation.x = -0.45 - stride * 0.12;
+      rightElbow.rotation.x = -0.78;
+      const targetYaw = baseRotY + walkingSpeed * 0.35;
+      currentYaw += (targetYaw - currentYaw) * 0.12;
+      root.rotation.y = currentYaw;
+      rodAnchor.rotation.x = -0.58;
       bobber.visible = false;
       line.visible = false;
       heldFish.visible = false;
       bucket.visible = false;
     } else {
-      leftLegPivot.rotation.x *= 0.85;
-      rightLegPivot.rotation.x *= 0.85;
-      leftNpcKnee.rotation.x = 0.05;
-      rightNpcKnee.rotation.x = 0.05;
-      leftArm.rotation.x *= 0.88;
-      root.rotation.y = baseRotY + Math.sin(t * 0.22) * 0.12;
-      torsoGroup.rotation.y = Math.sin(t * 0.48) * 0.12;
-      torsoGroup.position.y = 0.9 + Math.sin(t * 1.9) * 0.012;
+      leftLegPivot.rotation.x *= 0.86;
+      rightLegPivot.rotation.x *= 0.86;
+      leftNpcKnee.rotation.x = 0.05 + Math.max(0, weightShift) * 0.04;
+      rightNpcKnee.rotation.x = 0.05 + Math.max(0, -weightShift) * 0.04;
+      leftNpcAnkle.rotation.x = -0.02;
+      rightNpcAnkle.rotation.x = -0.02;
+      pelvisGroup.position.x = weightShift * 0.026;
+      pelvisGroup.position.y = 0.88 + breathe * 0.009 - Math.abs(weightShift) * 0.008;
+      const targetYaw = baseRotY + Math.sin(t * 0.22) * 0.11;
+      currentYaw += (targetYaw - currentYaw) * 0.1;
+      root.rotation.y = currentYaw;
+      torsoGroup.rotation.y = Math.sin(t * 0.44) * 0.11;
+      torsoGroup.rotation.z = -weightShift * 0.032;
       bucket.visible = true;
     }
 
     if (isCasting) {
       const castT = (cycle - 20) / 2;
-      const whip = castT < 0.45 ? -0.95 : -0.95 + (castT - 0.45) * 1.3;
+      const whip = castT < 0.42 ? -0.98 - Math.sin(castT * 3) * 0.1 : -0.98 + (castT - 0.42) * 1.3;
       rodAnchor.rotation.x = whip;
-      torsoGroup.rotation.x = castT < 0.45 ? -0.14 : 0.12;
+      torsoGroup.rotation.x = castT < 0.42 ? -0.16 : 0.14;
+      rightArm.rotation.x = castT < 0.42 ? -1.15 : -0.45;
+      rightElbow.rotation.x = castT < 0.42 ? -0.95 : -0.42;
+      leftArm.rotation.x = -0.42;
+      leftElbow.rotation.x = -0.6;
       bobber.visible = castT > 0.65;
       line.visible = bobber.visible;
       heldFish.visible = false;
     } else if (isReeling) {
-      torsoGroup.rotation.x = -0.06 + Math.sin(t * 8.5) * 0.04;
-      rodAnchor.rotation.x = -0.58 + Math.sin(t * 10.0) * 0.08;
-      rightArm.rotation.x = Math.sin(t * 11.0) * 0.18;
+      torsoGroup.rotation.x = -0.05 + Math.sin(t * 7.5) * 0.035;
+      rodAnchor.rotation.x = -0.56 + Math.sin(t * 9.5) * 0.075;
+      rightArm.rotation.x = -0.52;
+      rightElbow.rotation.x = -0.78;
+      leftArm.rotation.x = -0.58 + Math.sin(t * 10.5) * 0.1;
+      leftElbow.rotation.x = -0.95 + Math.cos(t * 10.5) * 0.16;
+      reelCrank.rotation.x = t * 11.0;
       bobber.visible = true;
       line.visible = true;
       heldFish.visible = false;
     } else if (isLifting) {
-      torsoGroup.rotation.x = -0.1;
-      rodAnchor.rotation.x = -0.92;
+      torsoGroup.rotation.x = -0.08 + breathe * 0.02;
+      rodAnchor.rotation.x = -0.88;
+      rightArm.rotation.x = -0.72;
+      rightElbow.rotation.x = -0.62;
+      leftArm.rotation.x = -0.62;
+      leftElbow.rotation.x = -0.78;
       heldFish.visible = true;
-      heldFish.rotation.y = Math.sin(t * 9.0) * 0.25;
+      heldFish.rotation.y = Math.sin(t * 8.0) * 0.28;
       bobber.visible = false;
       line.visible = false;
     } else if (!isWalking) {
       const nibble = Math.sin(t * 0.42) > 0.86 ? Math.sin(t * 14) * 0.065 : 0;
-      torsoGroup.rotation.x = 0.04 + Math.sin(t * 1.45) * 0.022;
-      headGroup.rotation.y = Math.sin(t * 0.55) * 0.28;
-      rightArm.rotation.x = Math.sin(t * 0.9) * 0.05;
-      rodAnchor.rotation.x = -0.34 + Math.sin(t * 1.3) * 0.02 + nibble * 0.45;
+      torsoGroup.rotation.x = 0.035 + breathe * 0.018;
+      headGroup.rotation.y = Math.sin(t * 0.52) * 0.3;
+      headGroup.rotation.x = Math.sin(t * 0.38) * 0.05 + breathe * 0.015;
+      rightArm.rotation.x = -0.48 + breathe * 0.025;
+      rightElbow.rotation.x = -0.84;
+      leftArm.rotation.x = -0.46 - weightShift * 0.03;
+      leftElbow.rotation.x = -0.78;
+      rodAnchor.rotation.x = -0.34 + breathe * 0.018 + nibble * 0.45;
       bobber.visible = true;
       line.visible = true;
       heldFish.visible = false;

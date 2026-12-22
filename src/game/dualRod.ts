@@ -80,7 +80,7 @@ export function deploySecondaryFeeder(
   const castZ = -Math.max(11, Math.min(28, distanceM));
   const baseDepth = Math.min(water.maxDepthM * 0.72, Math.max(1.8, Math.abs(castZ) * 0.22));
   const depthM = Math.max(1.2, evaluateDepthAtPoint(water, castX, castZ, baseDepth).depthM);
-  const biteCountdownSec = 10 + rng() * 14;
+  const biteCountdownSec = 8 + rng() * 8;
 
   return {
     deployed: true,
@@ -98,6 +98,33 @@ export function deploySecondaryFeeder(
     bellRingTimerSec: 0,
     bellRingCount: 0,
   };
+}
+
+function pickFallbackBottomFish(
+  water: WaterBody,
+  rng: () => number,
+): {
+  speciesId: string;
+  weightKg: number;
+  lengthCm: number;
+  trophyRank: 'common' | 'large' | 'trophy';
+} | null {
+  const candidates = water.speciesIds
+    .map((id) => FISH_BY_ID[id])
+    .filter((s): s is NonNullable<typeof s> => Boolean(s && !s.isRareSpecial))
+    .sort((a, b) => (b.feedingLayer === 'bottom' ? 1 : 0) - (a.feedingLayer === 'bottom' ? 1 : 0));
+  if (candidates.length === 0) return null;
+  const bottomPool = candidates.filter((s) => s.feedingLayer === 'bottom');
+  const pool = bottomPool.length > 0 ? bottomPool : candidates;
+  const sp = pool[Math.floor(rng() * pool.length)] ?? pool[0];
+  const frac = rng();
+  const weightKg =
+    Math.round((sp.minWeightKg + (sp.avgWeightKg - sp.minWeightKg) * (0.35 + frac * 1.15)) * 100) / 100;
+  const clampedW = Math.min(sp.maxWeightKg, Math.max(sp.minWeightKg, weightKg));
+  const lengthCm = Math.round(22 + Math.pow(clampedW, 0.36) * 28);
+  const trophyRank: 'common' | 'large' | 'trophy' =
+    clampedW >= sp.trophyWeightKg ? 'trophy' : clampedW >= sp.avgWeightKg * 1.35 ? 'large' : 'common';
+  return { speciesId: sp.id, weightKg: clampedW, lengthCm, trophyRank };
 }
 
 export function stepSecondaryRod(
@@ -140,13 +167,13 @@ export function stepSecondaryRod(
         rng,
         'steady',
         next.depthM,
-        1.0,
+        1.25,
         water.currentStrength,
       );
       if (picked) {
         next.phase = 'biting';
-        next.biteWindowSec = 9.5;
-        next.bellRingTimerSec = 1.65;
+        next.biteWindowSec = 14.0;
+        next.bellRingTimerSec = 1.35;
         next.bellRingCount = 1;
         next.hookedSpeciesId = picked.species.id;
         next.hookedWeightKg = picked.weightKg;
@@ -155,21 +182,34 @@ export function stepSecondaryRod(
         ringBell = true;
         biteStarted = true;
       } else {
-        // Fallback retry wait if conditions momentarily yielded nothing
-        next.biteCountdownSec = 8 + rng() * 10;
+        const fb = pickFallbackBottomFish(water, rng);
+        if (fb) {
+          next.phase = 'biting';
+          next.biteWindowSec = 14.0;
+          next.bellRingTimerSec = 1.35;
+          next.bellRingCount = 1;
+          next.hookedSpeciesId = fb.speciesId;
+          next.hookedWeightKg = fb.weightKg;
+          next.hookedLengthCm = fb.lengthCm;
+          next.hookedTrophyRank = fb.trophyRank;
+          ringBell = true;
+          biteStarted = true;
+        } else {
+          next.biteCountdownSec = 6 + rng() * 6;
+        }
       }
     }
   } else if (next.phase === 'biting') {
     next.biteWindowSec -= dt;
     next.bellRingTimerSec -= dt;
     if (next.bellRingTimerSec <= 0) {
-      next.bellRingTimerSec = 1.65;
+      next.bellRingTimerSec = 1.35;
       next.bellRingCount += 1;
       ringBell = true;
     }
     if (next.biteWindowSec <= 0) {
       next.phase = 'waiting';
-      next.biteCountdownSec = 10 + rng() * 12;
+      next.biteCountdownSec = 9 + rng() * 9;
       next.hookedSpeciesId = undefined;
       next.hookedWeightKg = undefined;
       next.hookedLengthCm = undefined;
