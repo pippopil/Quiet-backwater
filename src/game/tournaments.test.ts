@@ -21,7 +21,7 @@ test('weekly tournament produces deterministic bots, timer, and format', () => {
 
   const save = createInitialSaveState();
   const ov = evaluateTournament(save, now);
-  assert.equal(ov.standings.length, 8); // 7 bots + player
+  assert.equal(ov.standings.length, 10); // 9 bots + player
   assert.equal(ov.claimableMoney, 0);
   assert.ok(ov.remainingMs > 0);
 });
@@ -33,11 +33,11 @@ test('catching qualifying fish updates rank and progressive prize claiming preve
   const waterName = WATER_BODIES.find((w) => w.id === waterId)!.name;
   let save = createInitialSaveState();
 
-  const catchBig: CaughtFish = {
-    uid: 't1',
+  const makeCatch = (idx: number, weightKg: number): CaughtFish => ({
+    uid: `t${idx}`,
     speciesId: 'pike',
     speciesName: 'Щука',
-    weightKg: 35.0,
+    weightKg,
     lengthCm: 145,
     trophyRank: 'legendary',
     waterId,
@@ -46,11 +46,15 @@ test('catching qualifying fish updates rank and progressive prize claiming preve
     marketPrice: 5000,
     xpEarned: 400,
     isNewRecord: true,
-  };
-  save = advanceTournamentOnCatch(save, catchBig, now);
+  });
+
+  // Catch 5 strong fish to qualify cleanly even under harder tournament scaling
+  for (let i = 1; i <= 5; i++) {
+    save = advanceTournamentOnCatch(save, makeCatch(i, 35.0), now);
+  }
   const after = evaluateTournament(save, now);
-  assert.ok(after.state.fishCount === 1);
-  assert.ok(after.claimableMoney >= 1200);
+  assert.equal(after.state.fishCount, 5);
+  assert.ok(after.claimableMoney >= 1500);
 
   const startMoney = save.money;
   const first = claimTournamentPrize(save, now);

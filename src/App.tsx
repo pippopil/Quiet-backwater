@@ -51,6 +51,7 @@ import {
   CRAYFISH_BAIT_BY_ID,
   CRAYFISH_TRAP_BY_ID,
   ECHO_SOUNDER_BY_ID,
+  FLOAT_BY_ID,
   ICE_GEAR_BY_ID,
   INGREDIENT_BY_ID,
   KEEPNET_BY_ID,
@@ -395,6 +396,7 @@ export default function App() {
   const selectedAugerDiameterRef = useRef<AugerDiameterMm>(130);
   const nodderRodRef = useRef<ActiveNodderRod | null>(null);
   const activeCrayfishTrapsRef = useRef<ActiveCrayfishTrap[]>([]);
+  const lastCrayfishUiMsRef = useRef(0);
   const secondaryRodRef = useRef<SecondaryRodState>(createIdleSecondaryRod());
   const currentZoneLabelRef = useRef('');
   const currentSpeedRef = useRef(0);
@@ -1128,6 +1130,18 @@ export default function App() {
       return;
     }
 
+    if (!st.equipped.lineId || !LINE_BY_ID[st.equipped.lineId]) {
+      showToast('Нет лески! После обрыва купите новую леску в Магазине → «Лески и поплавки».', 3000);
+      setPhase('idle');
+      return;
+    }
+
+    if (rod.rigType === 'float' && (!st.equipped.floatId || !FLOAT_BY_ID[st.equipped.floatId])) {
+      showToast('Нет поплавка! После обрыва купите новый поплавок в Магазине → «Лески и поплавки».', 3000);
+      setPhase('idle');
+      return;
+    }
+
     if (!bait.rigTypes.includes(rod.rigType)) {
       showToast(`Наживка «${bait.name}» не подходит для этой снасти — смените наживку внизу слева.`);
       setPhase('idle');
@@ -1688,15 +1702,17 @@ export default function App() {
       // Step active crayfish traps («раколовки») waiting for crayfish
       if (activeCrayfishTrapsRef.current.length > 0) {
         const cfStep = stepCrayfishTraps(activeCrayfishTrapsRef.current, dt);
+        activeCrayfishTrapsRef.current = cfStep.nextTraps;
         if (cfStep.readyIds.length > 0) {
-          activeCrayfishTrapsRef.current = cfStep.nextTraps;
+          lastCrayfishUiMsRef.current = now;
           setActiveCrayfishTraps(cfStep.nextTraps);
           worldRef.current?.syncCrayfishTraps(cfStep.nextTraps);
           soundEngine.playPlop(0);
           haptics.pulseBite();
-          showToast('РАКОЛОВКА ГОТОВА! Пора доставать улов!', 3400);
-        } else {
-          activeCrayfishTrapsRef.current = cfStep.nextTraps;
+          showToast('РАКОЛОВКА ГОТОВА! Пора доставать улов!', 3600);
+        } else if (now - lastCrayfishUiMsRef.current >= 950) {
+          lastCrayfishUiMsRef.current = now;
+          setActiveCrayfishTraps(cfStep.nextTraps);
         }
       }
 
@@ -1952,14 +1968,49 @@ export default function App() {
           const snappedSpecies = FISH_BY_ID[fightRef.current.speciesId]?.name;
           primaryHeldRef.current = false;
           worldRef.current?.setInputState({ reeling: false });
+          let lostSummary: string[] = [];
+          const snapPrev = saveRef.current;
+          const snapRod = ROD_BY_ID[snapPrev.equipped.rodId];
+          const lostLineId = snapPrev.equipped.lineId;
+          const lostLineName = lostLineId ? LINE_BY_ID[lostLineId]?.name : null;
+          if (lostLineName) lostSummary.push('леска');
+          const lostFloatId = snapRod?.rigType === 'float' ? snapPrev.equipped.floatId : undefined;
+          const lostFloatName = lostFloatId ? FLOAT_BY_ID[lostFloatId]?.name : null;
+          if (lostFloatName) lostSummary.push('поплавок');
+          const curSnapBait = BAIT_BY_ID[snapPrev.equipped.baitId];
+          if (curSnapBait) lostSummary.push(curSnapBait.isLure ? 'приманка' : 'наживка');
+
           setSave((prev) => {
             const curBait = BAIT_BY_ID[prev.equipped.baitId];
-            if (!curBait || curBait.isLure) return prev;
+            const nextBaitInventory = curBait
+              ? {
+                  ...prev.baitInventory,
+                  [curBait.id]: Math.max(0, (prev.baitInventory[curBait.id] ?? 0) - 1),
+                }
+              : prev.baitInventory;
+
+            const remainingLines = prev.ownedLineIds.filter((id) => id !== prev.equipped.lineId);
+            const nextLineId = remainingLines[0] ?? '';
+
+            const isFloatRig = ROD_BY_ID[prev.equipped.rodId]?.rigType === 'float';
+            const prevFloats = prev.ownedFloatIds ?? [];
+            const remainingFloats =
+              isFloatRig && prev.equipped.floatId
+                ? prevFloats.filter((id) => id !== prev.equipped.floatId)
+                : prevFloats;
+            const nextFloatId = isFloatRig
+              ? (remainingFloats[0] ?? '')
+              : prev.equipped.floatId;
+
             return {
               ...prev,
-              baitInventory: {
-                ...prev.baitInventory,
-                [curBait.id]: Math.max(0, (prev.baitInventory[curBait.id] ?? 0) - 1),
+              ownedLineIds: remainingLines,
+              ownedFloatIds: remainingFloats,
+              baitInventory: nextBaitInventory,
+              equipped: {
+                ...prev.equipped,
+                lineId: nextLineId,
+                floatId: nextFloatId,
               },
             };
           });
@@ -1969,7 +2020,8 @@ export default function App() {
           haptics.pulseSnap();
           setFight(null);
           setPhase('idle');
-          showToast('Обрыв лески! Слишком сильное натяжение — ослабляйте фрикцион или поставьте шнур прочнее.', 3600);
+          const lostTxt = lostSummary.length > 0 ? ` Потеряно: ${lostSummary.join(', ')} — купите заново в Магазине.` : '';
+          showToast(`Обрыв снасти!${lostTxt}`, 4400);
         } else if (nextFight.status === 'escaped') {
           const escapedSpecies = FISH_BY_ID[fightRef.current.speciesId]?.name;
           primaryHeldRef.current = false;
@@ -2217,10 +2269,18 @@ export default function App() {
         reelId: payload.reelId,
         lineId: payload.lineId,
         baitId: payload.baitId,
+        floatId:
+          payload.floatId !== undefined ? payload.floatId : prev.equipped.floatId,
       };
       const newRod = ROD_BY_ID[nextEq.rodId];
       const currBait = BAIT_BY_ID[nextEq.baitId];
-      if (newRod && (!currBait || !currBait.rigTypes.includes(newRod.rigType))) {
+      const currBaitQty = Number(prev.baitInventory[nextEq.baitId] ?? 0);
+      if (
+        newRod &&
+        (!currBait ||
+          !currBait.rigTypes.includes(newRod.rigType) ||
+          (!currBait.isLure && currBaitQty <= 0))
+      ) {
         const match = Object.entries(prev.baitInventory).find(
           ([bId, qty]) => qty > 0 && BAIT_BY_ID[bId]?.rigTypes.includes(newRod.rigType),
         );
@@ -2578,18 +2638,50 @@ export default function App() {
     }));
   };
 
+  const handleBuyFloat = (floatId: string) => {
+    const flt = FLOAT_BY_ID[floatId];
+    const owned = save.ownedFloatIds ?? [];
+    if (!flt || save.money < flt.price || owned.includes(floatId)) return;
+    soundEngine.playCoin();
+    setSave((prev) => ({
+      ...prev,
+      money: prev.money - flt.price,
+      ownedFloatIds: [...(prev.ownedFloatIds ?? []), floatId],
+      equipped: { ...prev.equipped, floatId },
+    }));
+    showToast(`Куплен и установлен: ${flt.name}!`, 2200);
+  };
+
+  const handleEquipFloat = (floatId: string) => {
+    const flt = FLOAT_BY_ID[floatId];
+    if (!flt) return;
+    setSave((prev) => ({
+      ...prev,
+      equipped: { ...prev.equipped, floatId },
+    }));
+    showToast(`Установлен поплавок: ${flt.name}.`, 1600);
+  };
+
   const handleBuyBait = (baitId: string) => {
     const bait = BAIT_BY_ID[baitId];
     if (!bait || save.money < bait.price) return;
     soundEngine.playCoin();
-    setSave((prev) => ({
-      ...prev,
-      money: prev.money - bait.price,
-      baitInventory: {
-        ...prev.baitInventory,
-        [baitId]: (prev.baitInventory[baitId] ?? 0) + bait.packSize,
-      },
-    }));
+    setSave((prev) => {
+      const nextCount = (prev.baitInventory[baitId] ?? 0) + bait.packSize;
+      const curRod = ROD_BY_ID[prev.equipped.rodId];
+      const curBait = BAIT_BY_ID[prev.equipped.baitId];
+      const curEmpty = !curBait || (!curBait.isLure && (prev.baitInventory[curBait.id] ?? 0) <= 0);
+      const canAutoEquip = curEmpty && curRod && bait.rigTypes.includes(curRod.rigType);
+      return {
+        ...prev,
+        money: prev.money - bait.price,
+        baitInventory: {
+          ...prev.baitInventory,
+          [baitId]: nextCount,
+        },
+        equipped: canAutoEquip ? { ...prev.equipped, baitId } : prev.equipped,
+      };
+    });
   };
 
   const handleBuyKeepnet = (keepnetId: string) => {
@@ -3316,6 +3408,7 @@ export default function App() {
       artifacts: prev.artifacts.filter((a) => a.uid !== artifactUid),
     }));
     setAuctionArtifact(null);
+    setHubTab('market');
     showToast(`Продано на аукционе! Покупатель ${buyerName}: +${finalPrice.toLocaleString('ru-RU')} ₽.`, 3400);
   };
 
@@ -3714,6 +3807,8 @@ export default function App() {
           onBuyRod={handleBuyRod}
           onBuyReel={handleBuyReel}
           onBuyLine={handleBuyLine}
+          onBuyFloat={handleBuyFloat}
+          onEquipFloat={handleEquipFloat}
           onBuyBait={handleBuyBait}
           onBuyKeepnet={handleBuyKeepnet}
           onEquipKeepnet={handleEquipKeepnet}
@@ -3799,6 +3894,7 @@ export default function App() {
           updateIsNativeApp={appUpdater.isNativeApp}
           updateRemoteVersion={appUpdater.remoteVersion}
           updateApkDownloadUrl={appUpdater.apkDownloadUrl}
+          updateHasPersistentKeystore={appUpdater.hasPersistentKeystore}
           updateErrorMessage={appUpdater.errorMessage}
           updateLastCheckLabel={appUpdater.lastCheckLabel}
           onCheckUpdates={appUpdater.checkForUpdates}

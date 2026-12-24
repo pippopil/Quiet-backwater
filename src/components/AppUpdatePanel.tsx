@@ -29,6 +29,7 @@ interface AppUpdatePanelProps {
   isNativeApp?: boolean;
   remoteVersion?: string | null;
   apkDownloadUrl?: string | null;
+  hasPersistentKeystore?: boolean | null;
   errorMessage?: string | null;
   lastCheckLabel: string | null;
   onCheckUpdates: () => Promise<UpdateCheckStatus>;
@@ -45,6 +46,7 @@ export function AppUpdatePanel({
   isNativeApp = false,
   remoteVersion = null,
   apkDownloadUrl = null,
+  hasPersistentKeystore = null,
   errorMessage = null,
   lastCheckLabel,
   onCheckUpdates,
@@ -251,6 +253,13 @@ export function AppUpdatePanel({
         </div>
       )}
 
+      {errorMessage && needRefresh && (
+        <div className="flex items-start gap-1.5 text-[11px] text-[#9ee0b8] leading-snug bg-[#10221a] rounded-lg p-2 border border-[#6ec494]/30">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#78d69c]" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
       {isNativeApp && (
         <div className="text-[11px] text-[#b9c8bc] bg-[#101c17] rounded-lg p-2 border border-white/10 leading-snug space-y-1">
           <p>
@@ -258,9 +267,29 @@ export function AppUpdatePanel({
               ? 'Установлена версия для разработчика (DEV) — её можно держать на телефоне одновременно с обычной версией.'
               : 'Перед установкой нового APK сохраните прогресс кнопкой «Копия» и при необходимости верните его через «Восст.».'}
           </p>
-          <p className="text-[#e6c47a]/90">
-            Если телефон пишет «Приложение не установлено» при обновлении поверх, значит релиз собран без постоянного ключа подписи (GitHub Secrets) — нужна одноразовая переустановка с переносом копии.
-          </p>
+          {hasPersistentKeystore === false ? (
+            <p className="text-[#ff9c7a] font-semibold">
+              ⚠️ Этот релиз собран с временным ключом подписи (не настроены GitHub Secrets). Android откажет в установке поверх старой версии — сохраните «Копию», удалите старую игру и установите новый APK.
+            </p>
+          ) : hasPersistentKeystore === true ? (
+            <p className="text-[#8be0ad] font-semibold">
+              ✓ Релиз подписан постоянным ключом — обновление должно установиться прямо поверх старой версии.
+            </p>
+          ) : (
+            <p className="text-[#e6c47a]/90">
+              Если телефон пишет «Приложение не установлено» при обновлении поверх, значит релиз собран без постоянного ключа подписи (GitHub Secrets) — нужна одноразовая переустановка с переносом копии.
+            </p>
+          )}
+          {needRefresh && apkDownloadUrl && (
+            <a
+              href={apkDownloadUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-block pt-0.5 text-[11px] font-semibold text-[#f0c774] underline underline-offset-2"
+            >
+              Открыть прямую ссылку APK в браузере
+            </a>
+          )}
         </div>
       )}
 

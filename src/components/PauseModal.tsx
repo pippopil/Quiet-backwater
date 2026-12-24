@@ -28,6 +28,7 @@ interface PauseModalProps {
   updateIsNativeApp?: boolean;
   updateRemoteVersion?: string | null;
   updateApkDownloadUrl?: string | null;
+  updateHasPersistentKeystore?: boolean | null;
   updateErrorMessage?: string | null;
   updateLastCheckLabel?: string | null;
   onCheckUpdates?: () => Promise<UpdateCheckStatus>;
@@ -63,6 +64,7 @@ export function PauseModal({
   updateIsNativeApp = false,
   updateRemoteVersion = null,
   updateApkDownloadUrl = null,
+  updateHasPersistentKeystore = null,
   updateErrorMessage = null,
   updateLastCheckLabel = null,
   onCheckUpdates,
@@ -256,6 +258,7 @@ export function PauseModal({
             isNativeApp={updateIsNativeApp}
             remoteVersion={updateRemoteVersion}
             apkDownloadUrl={updateApkDownloadUrl}
+            hasPersistentKeystore={updateHasPersistentKeystore}
             errorMessage={updateErrorMessage}
             lastCheckLabel={updateLastCheckLabel}
             onCheckUpdates={onCheckUpdates}

@@ -53,11 +53,11 @@ export interface TournamentOverview {
 }
 
 export const TOURNAMENT_PRIZE_TIERS: TournamentPrizeTier[] = [
-  { maxRank: 1, label: '1 место (Чемпион)', money: 18000, xp: 1600 },
-  { maxRank: 2, label: '2 место (Серебро)', money: 11000, xp: 1050 },
-  { maxRank: 3, label: '3 место (Бронза)', money: 6500, xp: 650 },
-  { maxRank: 5, label: '4–5 место (Призёр)', money: 3200, xp: 320 },
-  { maxRank: 99, label: 'Участник (от 1 рыбы)', money: 1200, xp: 150 },
+  { maxRank: 1, label: '1 место (Чемпион)', money: 24000, xp: 2200 },
+  { maxRank: 2, label: '2 место (Серебро)', money: 14000, xp: 1350 },
+  { maxRank: 3, label: '3 место (Бронза)', money: 8500, xp: 850 },
+  { maxRank: 5, label: '4–5 место (Призёр)', money: 4000, xp: 400 },
+  { maxRank: 99, label: 'Участник (от 5 рыб)', money: 1500, xp: 180 },
 ];
 
 const BOT_ROSTER: Array<{ name: string; region: string }> = [
@@ -272,7 +272,10 @@ function readPlayerScore(state: TournamentSaveState, format: TournamentFormat): 
 function getPrizeForRank(rank: number, fishCount: number): TournamentPrizeTier | null {
   if (fishCount <= 0) return null;
   for (const tier of TOURNAMENT_PRIZE_TIERS) {
-    if (rank <= tier.maxRank) return tier;
+    if (rank <= tier.maxRank) {
+      if (tier.maxRank === 99 && fishCount < 5) return null;
+      return tier;
+    }
   }
   return null;
 }
@@ -287,24 +290,25 @@ export function evaluateTournament(
   const playerScore = readPlayerScore(state, spec.format);
 
   const rng = seededRng(hashSeed(`bots:${spec.weekKey}:${spec.format}`));
-  const botCount = 7;
+  const botCount = 9;
   const shuffled = [...BOT_ROSTER].sort(() => rng() - 0.5).slice(0, botCount);
   const baseScale =
     spec.format === 'total_weight'
-      ? 24
+      ? 58
       : spec.format === 'biggest_fish'
-        ? 11.5
+        ? 19.5
         : spec.format === 'rare_score'
-          ? 260
+          ? 520
           : spec.format === 'predator_weight'
-            ? 15
-            : 8;
+            ? 34
+            : 12;
 
-  const progressBoost = 0.52 + bounds.progress * 0.48;
+  const progressBoost = 0.68 + bounds.progress * 0.38;
   const entries: Array<{ id: string; name: string; region: string; score: number; isPlayer: boolean }> =
     shuffled.map((bot, idx) => {
-      const rankSpread = 0.25 + (idx / botCount) * 0.78 + rng() * 0.22;
-      const raw = baseScale * rankSpread * progressBoost;
+      const rankSpread = 0.42 + (idx / Math.max(1, botCount - 1)) * 0.86 + rng() * 0.16;
+      const leaderBoost = idx === botCount - 1 ? 1.24 : idx === botCount - 2 ? 1.12 : 1.0;
+      const raw = baseScale * rankSpread * progressBoost * leaderBoost;
       const score =
         spec.format === 'rare_score' || spec.format === 'species_variety'
           ? Math.max(1, Math.round(raw))

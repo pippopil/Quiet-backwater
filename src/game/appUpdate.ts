@@ -68,8 +68,51 @@ export interface GitHubReleaseInfo {
   apkUrl: string | null;
   apkName: string | null;
   apkSizeBytes: number | null;
+  manifestUrl: string | null;
+  hasPersistentKeystore: boolean | null;
   publishedAt: string;
   notes: string;
+}
+
+export interface NativeAppUpdaterBridge {
+  getInstalledVersion?: () => string;
+  canInstallPackages?: () => boolean;
+  openInstallPermissionSettings?: () => void;
+  downloadAndInstallApk?: (url: string, filename: string) => boolean;
+  openExternalUrl?: (url: string) => boolean;
+}
+
+export function getNativeUpdaterBridge(): NativeAppUpdaterBridge | null {
+  if (typeof window === 'undefined') return null;
+  const b = (window as unknown as { AndroidAppUpdater?: NativeAppUpdaterBridge }).AndroidAppUpdater;
+  return b && typeof b === 'object' ? b : null;
+}
+
+export function readNativeInstalledVersion(): {
+  versionName: string;
+  versionCode: number;
+  packageName: string;
+} | null {
+  const bridge = getNativeUpdaterBridge();
+  if (!bridge?.getInstalledVersion) return null;
+  try {
+    const raw = bridge.getInstalledVersion();
+    const obj = JSON.parse(raw) as {
+      versionName?: unknown;
+      versionCode?: unknown;
+      packageName?: unknown;
+    };
+    const versionName = typeof obj.versionName === 'string' ? obj.versionName.trim() : '';
+    const versionCode =
+      typeof obj.versionCode === 'number' && Number.isFinite(obj.versionCode)
+        ? Math.max(0, Math.floor(obj.versionCode))
+        : 0;
+    const packageName = typeof obj.packageName === 'string' ? obj.packageName.trim() : '';
+    if (!versionName && versionCode <= 0) return null;
+    return { versionName, versionCode, packageName };
+  } catch {
+    return null;
+  }
 }
 
 export function compareSemver(a: string, b: string): number {
@@ -147,6 +190,17 @@ export function parseGitHubRelease(
     }))
     .filter((a) => a.name.toLowerCase().endsWith('.apk') && a.browser_download_url.startsWith('https://'));
 
+  const manifestAsset = assetsRaw
+    .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+    .map((a) => ({
+      name: typeof a.name === 'string' ? a.name : '',
+      url: typeof a.browser_download_url === 'string' ? a.browser_download_url : '',
+    }))
+    .find(
+      (a) =>
+        a.name.toLowerCase() === 'release-manifest.json' && a.url.startsWith('https://'),
+    );
+
   const isDevAsset = (name: string) => /[-_.]dev[-_.]/i.test(name);
   const matchingAsset =
     edition === 'dev'
@@ -161,6 +215,8 @@ export function parseGitHubRelease(
     apkUrl: matchingAsset?.browser_download_url ?? null,
     apkName: matchingAsset?.name ?? null,
     apkSizeBytes: matchingAsset?.size ?? null,
+    manifestUrl: manifestAsset?.url ?? null,
+    hasPersistentKeystore: null,
     publishedAt: typeof obj.published_at === 'string' ? obj.published_at : '',
     notes: typeof obj.body === 'string' ? obj.body : '',
   };

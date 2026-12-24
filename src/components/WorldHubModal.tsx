@@ -31,6 +31,7 @@ import {
   CRAYFISH_BAITS,
   CRAYFISH_TRAPS,
   ECHO_SOUNDERS,
+  FLOATS,
   GROUNDBAIT_INGREDIENTS,
   ICE_GEAR,
   KEEPNETS,
@@ -110,6 +111,8 @@ interface WorldHubModalProps {
   onBuyRod: (rodId: string) => void;
   onBuyReel: (reelId: string) => void;
   onBuyLine: (lineId: string) => void;
+  onBuyFloat: (floatId: string) => void;
+  onEquipFloat: (floatId: string) => void;
   onBuyBait: (baitId: string) => void;
   onBuyKeepnet: (keepnetId: string) => void;
   onEquipKeepnet: (keepnetId: string) => void;
@@ -147,7 +150,7 @@ interface WorldHubModalProps {
 const SHOP_CATEGORIES = [
   { id: 'rods', label: 'Удилища' },
   { id: 'reels', label: 'Катушки' },
-  { id: 'lines', label: 'Лески' },
+  { id: 'lines', label: 'Лески и поплавки' },
   { id: 'baits', label: 'Наживки' },
   { id: 'nets', label: 'Садки' },
   { id: 'sonar', label: 'Эхолоты' },
@@ -175,6 +178,8 @@ export function WorldHubModal({
   onBuyRod,
   onBuyReel,
   onBuyLine,
+  onBuyFloat,
+  onEquipFloat,
   onBuyBait,
   onBuyKeepnet,
   onEquipKeepnet,
@@ -1371,47 +1376,101 @@ export function WorldHubModal({
               )}
 
               {shopCat === 'lines' && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {LINES.filter(
-                    (line) => traitFilter === 'all' || line.specialization?.tags.includes(traitFilter),
-                  ).map((line) => {
-                    const owned = save.ownedLineIds.includes(line.id);
-                    return (
-                      <div key={line.id} className="bg-[#121f19] border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
-                        <div>
-                          <div className="text-[11px] text-[#87d1a5] font-semibold font-mono-num">
-                            Разрыв {line.strengthKg} кг · Заметность {Math.round(line.visibility * 100)}%
-                          </div>
-                          <div className="font-display text-lg font-bold text-white mt-0.5">{line.name}</div>
-                          {line.specialization && (
-                            <div className="text-[11px] text-[#dfb96c] mt-1 font-medium">
-                              Для рыбы: {line.specialization.targetSummary}
+                <div className="space-y-5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {LINES.filter(
+                      (line) => traitFilter === 'all' || line.specialization?.tags.includes(traitFilter),
+                    ).map((line) => {
+                      const owned = save.ownedLineIds.includes(line.id);
+                      return (
+                        <div key={line.id} className="bg-[#121f19] border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
+                          <div>
+                            <div className="text-[11px] text-[#87d1a5] font-semibold font-mono-num">
+                              Разрыв {line.strengthKg} кг · Заметность {Math.round(line.visibility * 100)}%
                             </div>
-                          )}
-                          <p className="text-xs text-[#adc0b0] mt-1">{line.description}</p>
-                        </div>
-                        <div className="flex items-center justify-between pt-2 border-t border-white/10">
-                          <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
-                            {line.price === 0 ? 'Базовая' : `${line.price.toLocaleString('ru-RU')} ₽`}
-                          </span>
-                          {owned ? (
-                            <span className="text-xs font-semibold text-[#7fd19f] flex items-center gap-1">
-                              <Check className="w-4 h-4" /> В наличии
+                            <div className="font-display text-lg font-bold text-white mt-0.5">{line.name}</div>
+                            {line.specialization && (
+                              <div className="text-[11px] text-[#dfb96c] mt-1 font-medium">
+                                Для рыбы: {line.specialization.targetSummary}
+                              </div>
+                            )}
+                            <p className="text-xs text-[#adc0b0] mt-1">{line.description}</p>
+                          </div>
+                          <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                            <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
+                              {`${line.price.toLocaleString('ru-RU')} ₽`}
                             </span>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={save.money < line.price}
-                              onClick={() => onBuyLine(line.id)}
-                              className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
-                            >
-                              Купить
-                            </button>
-                          )}
+                            {owned ? (
+                              <span className="text-xs font-semibold text-[#7fd19f] flex items-center gap-1">
+                                <Check className="w-4 h-4" /> В наличии
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={save.money < line.price}
+                                onClick={() => onBuyLine(line.id)}
+                                className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                              >
+                                Купить
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
+
+                  <div>
+                    <h4 className="font-display text-base font-bold text-[#f2d08b] mb-2">
+                      Поплавки (теряются при обрыве вместе с леской и наживкой)
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {FLOATS.map((flt) => {
+                        const owned = (save.ownedFloatIds ?? []).includes(flt.id);
+                        const equipped = save.equipped.floatId === flt.id;
+                        return (
+                          <div key={flt.id} className="bg-[#121f19] border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
+                            <div>
+                              <div className="text-[11px] text-[#87d1a5] font-semibold font-mono-num">
+                                Чувствит. ×{flt.sensitivity.toFixed(2)} · Устойчив. к ветру ×{flt.windStability.toFixed(2)}
+                              </div>
+                              <div className="font-display text-lg font-bold text-white mt-0.5">{flt.name}</div>
+                              <p className="text-xs text-[#adc0b0] mt-1">{flt.description}</p>
+                            </div>
+                            <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                              <span className="font-mono-num text-sm font-bold text-[#e8bc5c]">
+                                {`${flt.price.toLocaleString('ru-RU')} ₽`}
+                              </span>
+                              {owned ? (
+                                equipped ? (
+                                  <span className="text-xs font-semibold text-[#7fd19f] flex items-center gap-1">
+                                    <Check className="w-4 h-4" /> Установлен
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => onEquipFloat(flt.id)}
+                                    className="px-3 py-1.5 rounded-lg bg-[#234d39] hover:bg-[#2d6349] text-white font-semibold text-xs cursor-pointer"
+                                  >
+                                    Поставить
+                                  </button>
+                                )
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={save.money < flt.price}
+                                  onClick={() => onBuyFloat(flt.id)}
+                                  className="px-4 py-2 rounded-lg bg-[#d49a38] hover:bg-[#e5aa46] disabled:opacity-40 text-[#111914] font-bold text-xs cursor-pointer"
+                                >
+                                  Купить
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
 

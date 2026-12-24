@@ -21,6 +21,7 @@ export function createInitialSaveState(): PlayerSaveState {
     ownedRodIds: ['rod_float_bamboo'],
     ownedReelIds: ['reel_classic'],
     ownedLineIds: ['line_mono_4'],
+    ownedFloatIds: ['float_goose_quill'],
     ownedKeepnetIds: ['keepnet_starter'],
     ownedLandingNetIds: ['lnet_starter'],
     ownedVehicleIds: ['sedan'],
@@ -66,6 +67,7 @@ export function createInitialSaveState(): PlayerSaveState {
       reelId: 'reel_classic',
       lineId: 'line_mono_4',
       baitId: 'worm',
+      floatId: 'float_goose_quill',
       keepnetId: 'keepnet_starter',
       landingNetId: 'lnet_starter',
     },
@@ -175,9 +177,23 @@ export function normalizeSaveState(parsed: Partial<PlayerSaveState>): PlayerSave
         ? parsed.equippedEchoSounderId
         : undefined,
     anglerVoiceEnabled: parsed.anglerVoiceEnabled !== false,
-    baitInventory: { ...initial.baitInventory, ...(parsed.baitInventory ?? {}) },
+    baitInventory: (() => {
+      const merged: Record<string, number> = { ...initial.baitInventory, ...(parsed.baitInventory ?? {}) };
+      for (const key of Object.keys(merged)) {
+        const val = Number(merged[key]);
+        merged[key] = Number.isFinite(val) && val > 0 ? Math.floor(val) : 0;
+      }
+      return merged;
+    })(),
     ingredientInventory: { ...initial.ingredientInventory, ...(parsed.ingredientInventory ?? {}) },
-    equipped: { ...initial.equipped, ...(parsed.equipped ?? {}) },
+    equipped: {
+      ...initial.equipped,
+      ...(parsed.equipped ?? {}),
+      floatId:
+        parsed.equipped && 'floatId' in parsed.equipped
+          ? parsed.equipped.floatId
+          : initial.equipped.floatId,
+    },
     weather: { ...initial.weather, ...(parsed.weather ?? {}) },
     diary: parsed.diary ?? {},
     keepnet: Array.isArray(parsed.keepnet) ? parsed.keepnet : [],
@@ -202,10 +218,16 @@ export function normalizeSaveState(parsed: Partial<PlayerSaveState>): PlayerSave
       Array.isArray(parsed.ownedReelIds) && parsed.ownedReelIds.length > 0
         ? parsed.ownedReelIds
         : initial.ownedReelIds,
-    ownedLineIds:
-      Array.isArray(parsed.ownedLineIds) && parsed.ownedLineIds.length > 0
+    ownedLineIds: Array.isArray(parsed.ownedLineIds)
+      ? parsed.ownedLineIds.length > 0 || parsed.equipped?.lineId === ''
         ? parsed.ownedLineIds
-        : initial.ownedLineIds,
+        : initial.ownedLineIds
+      : initial.ownedLineIds,
+    ownedFloatIds: Array.isArray(parsed.ownedFloatIds)
+      ? parsed.ownedFloatIds.length > 0 || parsed.equipped?.floatId === ''
+        ? parsed.ownedFloatIds
+        : initial.ownedFloatIds
+      : initial.ownedFloatIds,
     ownedKeepnetIds:
       Array.isArray(parsed.ownedKeepnetIds) && parsed.ownedKeepnetIds.length > 0
         ? parsed.ownedKeepnetIds

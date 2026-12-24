@@ -169,16 +169,20 @@ jobs:
               console.log('Patched build.gradle: versionCode=' + vc + ', versionName=' + vn);
             " "$RUN_NUMBER" "$FULL_VERSION"
 
-            # 5. Ensure INTERNET permission is present so in-app GitHub Releases updater works
+            # 5. Ensure INTERNET and REQUEST_INSTALL_PACKAGES permissions are present for in-app GitHub Releases APK updater
             node -e "
               const fs = require('fs');
               const p = 'android/app/src/main/AndroidManifest.xml';
               let m = fs.readFileSync(p, 'utf8');
               if (!m.includes('android.permission.INTERNET')) {
                 m = m.replace('<application', '    <uses-permission android:name=\"android.permission.INTERNET\" />\n\n    <application');
-                fs.writeFileSync(p, m);
                 console.log('Added INTERNET permission to AndroidManifest.xml');
               }
+              if (!m.includes('android.permission.REQUEST_INSTALL_PACKAGES')) {
+                m = m.replace('<application', '    <uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\" />\n\n    <application');
+                console.log('Added REQUEST_INSTALL_PACKAGES permission to AndroidManifest.xml');
+              }
+              fs.writeFileSync(p, m);
             "
 
             # 5b. Inject native Android TextToSpeech bridge (window.AndroidNativeTTS) so gruff Russian voice speaks reliably offline in WebView
@@ -194,8 +198,18 @@ jobs:
 
           code = f"""package {app_id};
 
+          import android.app.DownloadManager;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.pm.PackageInfo;
           import android.media.AudioAttributes;
+          import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.Settings;
           import android.speech.tts.TextToSpeech;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebView;
@@ -205,6 +219,8 @@ jobs:
           public class MainActivity extends BridgeActivity implements TextToSpeech.OnInitListener {{
               private TextToSpeech tts;
               private volatile boolean ttsReady = false;
+              private volatile long pendingDownloadId = -1L;
+              private BroadcastReceiver apkDownloadReceiver;
 
               @Override
               public void onCreate(Bundle savedInstanceState) {{
@@ -216,21 +232,58 @@ jobs:
                           .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                           .build());
                   }} catch (Throwable ignored) {{}}
-                  attachTtsBridge();
+                  registerApkDownloadReceiver();
+                  attachJsBridges();
               }}
 
               @Override
               public void onStart() {{
                   super.onStart();
-                  attachTtsBridge();
+                  attachJsBridges();
               }}
 
-              private void attachTtsBridge() {{
+              private void attachJsBridges() {{
                   try {{
                       if (this.bridge != null && this.bridge.getWebView() != null) {{
                           WebView wv = this.bridge.getWebView();
                           wv.addJavascriptInterface(new NativeTtsBridge(), "AndroidNativeTTS");
+                          wv.addJavascriptInterface(new NativeAppUpdaterBridge(), "AndroidAppUpdater");
                       }}
+                  }} catch (Throwable ignored) {{}}
+              }}
+
+              private void registerApkDownloadReceiver() {{
+                  if (apkDownloadReceiver != null) return;
+                  apkDownloadReceiver = new BroadcastReceiver() {{
+                      @Override
+                      public void onReceive(Context context, Intent intent) {{
+                          long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
+                          if (id != -1L && id == pendingDownloadId) {{
+                              pendingDownloadId = -1L;
+                              launchApkInstaller(id);
+                          }}
+                      }}
+                  }};
+                  IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+                  try {{
+                      if (Build.VERSION.SDK_INT >= 33) {{
+                          registerReceiver(apkDownloadReceiver, filter, Context.RECEIVER_EXPORTED);
+                      }} else {{
+                          registerReceiver(apkDownloadReceiver, filter);
+                      }}
+                  }} catch (Throwable ignored) {{}}
+              }}
+
+              private void launchApkInstaller(long downloadId) {{
+                  try {{
+                      DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                      if (dm == null) return;
+                      Uri apkUri = dm.getUriForDownloadedFile(downloadId);
+                      if (apkUri == null) return;
+                      Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                      installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                      installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                      startActivity(installIntent);
                   }} catch (Throwable ignored) {{}}
               }}
 
@@ -249,6 +302,10 @@ jobs:
 
               @Override
               public void onDestroy() {{
+                  if (apkDownloadReceiver != null) {{
+                      try {{ unregisterReceiver(apkDownloadReceiver); }} catch (Throwable ignored) {{}}
+                      apkDownloadReceiver = null;
+                  }}
                   if (tts != null) {{
                       try {{
                           tts.stop();
@@ -257,6 +314,85 @@ jobs:
                       tts = null;
                   }}
                   super.onDestroy();
+              }}
+
+              public class NativeAppUpdaterBridge {{
+                  @JavascriptInterface
+                  public String getInstalledVersion() {{
+                      try {{
+                          PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                          long vc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
+                          String vn = pi.versionName != null ? pi.versionName.replace("\\"", "") : "";
+                          String pn = getPackageName().replace("\\"", "");
+                          return "{{\\"versionName\\":\\"" + vn + "\\",\\"versionCode\\":" + vc + ",\\"packageName\\":\\"" + pn + "\\"}}";
+                      }} catch (Throwable e) {{
+                          return "{{}}";
+                      }}
+                  }}
+
+                  @JavascriptInterface
+                  public boolean canInstallPackages() {{
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                          try {{
+                              return getPackageManager().canRequestPackageInstalls();
+                          }} catch (Throwable e) {{
+                              return true;
+                          }}
+                      }}
+                      return true;
+                  }}
+
+                  @JavascriptInterface
+                  public void openInstallPermissionSettings() {{
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
+                          try {{
+                              Intent intent = new Intent(
+                                  Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                  Uri.parse("package:" + getPackageName())
+                              );
+                              intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                              startActivity(intent);
+                          }} catch (Throwable ignored) {{}}
+                      }}
+                  }}
+
+                  @JavascriptInterface
+                  public boolean openExternalUrl(String url) {{
+                      if (url == null || !url.startsWith("https://")) return false;
+                      try {{
+                          Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          startActivity(i);
+                          return true;
+                      }} catch (Throwable e) {{
+                          return false;
+                      }}
+                  }}
+
+                  @JavascriptInterface
+                  public boolean downloadAndInstallApk(String url, String filename) {{
+                      if (url == null || !url.startsWith("https://")) return false;
+                      try {{
+                          String safeName = (filename == null || filename.trim().isEmpty())
+                              ? "Tikhaya-Zavod-3D-update.apk"
+                              : filename.replaceAll("[^A-Za-z0-9._-]", "_");
+                          if (!safeName.toLowerCase(Locale.ROOT).endsWith(".apk")) safeName += ".apk";
+                          DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                          req.setTitle("Тихая Заводь 3D — обновление");
+                          req.setDescription(safeName);
+                          req.setMimeType("application/vnd.android.package-archive");
+                          req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                          req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName);
+                          req.setAllowedOverMetered(true);
+                          req.setAllowedOverRoaming(true);
+                          DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                          if (dm == null) return openExternalUrl(url);
+                          pendingDownloadId = dm.enqueue(req);
+                          return true;
+                      }} catch (Throwable e) {{
+                          return openExternalUrl(url);
+                      }}
+                  }}
               }}
 
               public class NativeTtsBridge {{
@@ -292,7 +428,7 @@ jobs:
           """
           with open(main_act, "w", encoding="utf-8") as f:
             f.write(code)
-          print(f"Injected AndroidNativeTTS bridge into {main_act}")
+          print(f"Injected AndroidNativeTTS + AndroidAppUpdater bridges into {main_act}")
           PYTTS
 
             # 6. Apply original launcher icon (with amber DEV corner badge on developer edition)

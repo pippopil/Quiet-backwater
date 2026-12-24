@@ -11,11 +11,13 @@ import {
   type GitHubReleaseInfo,
   UPDATE_RELOAD_PARAM,
   buildCacheBustedReloadUrl,
+  getNativeUpdaterBridge,
   isGitHubReleaseNewer,
   isNativeCapacitorApp,
   isRemoteUpdateAvailable,
   parseGitHubRelease,
   parseVersionManifest,
+  readNativeInstalledVersion,
   recordUpdateApplied,
   writeLocalBackup,
 } from './appUpdate';
@@ -179,6 +181,26 @@ async function fetchLatestGitHubRelease(
     if (!release) {
       return { ok: false, error: 'Не удалось прочитать данные релиза GitHub.' };
     }
+    if (release.manifestUrl) {
+      try {
+        const mfRes = await fetch(release.manifestUrl, { cache: 'no-store', signal: controller.signal });
+        if (mfRes.ok) {
+          const mf = (await mfRes.json()) as { hasPersistentKeystore?: unknown };
+          if (typeof mf.hasPersistentKeystore === 'boolean') {
+            release.hasPersistentKeystore = mf.hasPersistentKeystore;
+          }
+        }
+      } catch {
+        // Optional metadata; ignore CORS/network hiccups on asset redirect
+      }
+    }
+    if (release.hasPersistentKeystore === null && release.notes) {
+      if (/Постоянный ключ подписи:\s*\*\*НЕТ/i.test(release.notes)) {
+        release.hasPersistentKeystore = false;
+      } else if (/Постоянный ключ подписи:\s*\*\*ДА/i.test(release.notes)) {
+        release.hasPersistentKeystore = true;
+      }
+    }
     return { ok: true, release };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -223,8 +245,14 @@ export function useAppUpdater(save: PlayerSaveState) {
   const applyingRef = useRef(false);
   const lastAutoCheckMsRef = useRef(0);
 
-  const displayVersion =
-    APP_BUILD_NUMBER > 0 ? `${APP_VERSION}.${APP_BUILD_NUMBER}` : APP_VERSION;
+  const nativeVersion = isNativeApp ? readNativeInstalledVersion() : null;
+  const effectiveBuildNumber =
+    nativeVersion && nativeVersion.versionCode > 0 ? nativeVersion.versionCode : APP_BUILD_NUMBER;
+  const displayVersion = nativeVersion?.versionName
+    ? nativeVersion.versionName
+    : effectiveBuildNumber > 0
+      ? `${APP_VERSION}.${effectiveBuildNumber}`
+      : APP_VERSION;
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -326,7 +354,7 @@ export function useAppUpdater(save: PlayerSaveState) {
           return 'error';
         }
         setGithubRelease(gh.release);
-        if (isGitHubReleaseNewer(gh.release, APP_VERSION, APP_BUILD_NUMBER)) {
+        if (isGitHubReleaseNewer(gh.release, APP_VERSION, effectiveBuildNumber)) {
           setNeedRefresh(true);
           setUpdateSource('github_release');
           setStatus('update_ready');
@@ -451,19 +479,37 @@ export function useAppUpdater(save: PlayerSaveState) {
       writeLocalBackup(currentSave);
       recordUpdateApplied(currentSave, targetVersion);
 
-      // Native APK path: navigate to direct APK download link (never window.open)
+      // Native APK path: use native DownloadManager + Package Installer bridge when available
       if (isNativeApp && !options?.forceResetSW && githubRelease) {
         const dlUrl = githubRelease.apkUrl ?? githubRelease.releaseUrl;
-        if (dlUrl && typeof document !== 'undefined') {
-          const link = document.createElement('a');
-          link.href = dlUrl;
-          link.rel = 'noopener noreferrer';
-          if (githubRelease.apkName) {
-            link.download = githubRelease.apkName;
+        const fileName = githubRelease.apkName ?? `Tikhaya-Zavod-3D-v${githubRelease.version}.apk`;
+        const bridge = getNativeUpdaterBridge();
+        let handled = false;
+        if (bridge && dlUrl) {
+          try {
+            if (githubRelease.apkUrl && bridge.canInstallPackages && !bridge.canInstallPackages()) {
+              setErrorMessage(
+                'Разрешите установку из неизвестных источников для «Тихая Заводь 3D» и нажмите «Скачать APK» ещё раз.',
+              );
+              bridge.openInstallPermissionSettings?.();
+              handled = true;
+            } else if (githubRelease.apkUrl && bridge.downloadAndInstallApk) {
+              handled = Boolean(bridge.downloadAndInstallApk(dlUrl, fileName));
+              if (handled) {
+                setErrorMessage(
+                  `Загрузка ${fileName} запущена в системном менеджере загрузок. После скачивания откроется установка Android.`,
+                );
+              }
+            }
+            if (!handled && bridge.openExternalUrl) {
+              handled = Boolean(bridge.openExternalUrl(dlUrl));
+            }
+          } catch {
+            handled = false;
           }
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
+        }
+        if (!handled && dlUrl && typeof window !== 'undefined') {
+          window.location.href = dlUrl;
         }
         window.setTimeout(() => {
           applyingRef.current = false;
@@ -541,6 +587,7 @@ export function useAppUpdater(save: PlayerSaveState) {
         : remoteManifest?.version ?? null,
     apkDownloadUrl: githubRelease?.apkUrl ?? githubRelease?.releaseUrl ?? null,
     apkAssetName: githubRelease?.apkName ?? null,
+    hasPersistentKeystore: githubRelease?.hasPersistentKeystore ?? null,
     status,
     needRefresh,
     isApplying,

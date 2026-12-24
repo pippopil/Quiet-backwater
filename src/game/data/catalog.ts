@@ -3,6 +3,7 @@ import type {
   CrayfishBaitItem,
   CrayfishTrapItem,
   EchoSounderItem,
+  FloatItem,
   GroundbaitIngredient,
   IceGearItem,
   JobSpec,
@@ -490,7 +491,7 @@ export const LINES: LineItem[] = [
     name: 'Монолеска 0.20 мм (4.5 кг)',
     strengthKg: 4.5,
     visibility: 0.22,
-    price: 0,
+    price: 120,
     description: 'Незаметная базовая леска для некрупной прудовой рыбы.',
     specialization: {
       tags: ['peaceful'],
@@ -1769,9 +1770,45 @@ for (const g of ICE_GEAR) g.price = scalePrice(g.price, 1.3, 50);
 for (const s of SPEARFISHING_GEAR) s.price = scalePrice(s.price, 1.32, 50);
 for (const v of VEHICLES) v.price = scalePrice(v.price, 1.35, 500);
 
+export const FLOATS: FloatItem[] = [
+  {
+    id: 'float_goose_quill',
+    name: 'Поплавок «Гусиное перо»',
+    sensitivity: 1.0,
+    windStability: 0.9,
+    price: 80,
+    description: 'Классический чувствительный поплавок для тихой воды, карася и плотвы.',
+  },
+  {
+    id: 'float_waggler_sport',
+    name: 'Спортивный ваглер 4 г',
+    sensitivity: 1.15,
+    windStability: 1.08,
+    price: 220,
+    description: 'Огруженный ваглер — дальше летит и уверенно держит небольшую волну.',
+  },
+  {
+    id: 'float_river_barrel',
+    name: 'Речной «Бочонок» 8 г',
+    sensitivity: 1.05,
+    windStability: 1.28,
+    price: 340,
+    description: 'Не заваливается на течении и ветре — подходит для язя, голавля и леща.',
+  },
+  {
+    id: 'float_carp_glow',
+    name: 'Светлячковый «Трофей-Night»',
+    sensitivity: 1.22,
+    windStability: 1.22,
+    price: 520,
+    description: 'Высокая чувствительность и яркая антеннка — отлично виден на закате и ночью.',
+  },
+];
+
 export const ROD_BY_ID = Object.fromEntries(RODS.map((r) => [r.id, r]));
 export const REEL_BY_ID = Object.fromEntries(REELS.map((r) => [r.id, r]));
 export const LINE_BY_ID = Object.fromEntries(LINES.map((l) => [l.id, l]));
+export const FLOAT_BY_ID = Object.fromEntries(FLOATS.map((f) => [f.id, f]));
 export const BAIT_BY_ID = Object.fromEntries(BAITS.map((b) => [b.id, b]));
 export const VEHICLE_BY_ID = Object.fromEntries(VEHICLES.map((v) => [v.id, v]));
 export const KEEPNET_BY_ID = Object.fromEntries(KEEPNETS.map((k) => [k.id, k]));

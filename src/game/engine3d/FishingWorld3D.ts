@@ -461,6 +461,7 @@ export class FishingWorld3D {
   private spearYaw = 0;
   private spearPitch = -0.05;
   private spearAimedTargetId: string | null = null;
+  private tmpSpearVec = new THREE.Vector3();
   private spearFishActors: Array<{
     spec: SpearfishingTargetSpec;
     mesh: THREE.Group;
@@ -517,7 +518,14 @@ export class FishingWorld3D {
   private crayfishTrapsGroup: THREE.Group;
   private crayfishTrapMeshes = new Map<
     string,
-    { group: THREE.Group; buoyMat: THREE.MeshStandardMaterial; status: 'soaking' | 'ready'; phase: number }
+    {
+      group: THREE.Group;
+      buoyMat: THREE.MeshStandardMaterial;
+      flagMesh: THREE.Mesh;
+      readyRing: THREE.Mesh;
+      status: 'soaking' | 'ready';
+      phase: number;
+    }
   >();
 
   // Direct touch/mouse swipe-to-turn state on WebGL canvas
@@ -552,6 +560,9 @@ export class FishingWorld3D {
   private secondaryRodPivot!: THREE.Group;
   private secondaryBellPivot!: THREE.Group;
   private secondaryBellLedMat!: THREE.MeshStandardMaterial;
+  private secondaryBiteHalo!: THREE.Mesh;
+  private secondaryBiteBeacon!: THREE.Mesh;
+  private secondaryLastSplashElapsed = -10;
   private secondaryLine!: THREE.Line;
   private secondaryLinePositions!: Float32Array;
   private secondaryTipWorld = new THREE.Vector3();
@@ -993,12 +1004,47 @@ export class FishingWorld3D {
     this.secondaryBellLedMat = new THREE.MeshStandardMaterial({
       color: 0x7eff4b,
       emissive: 0x52ff1f,
-      emissiveIntensity: 0.2,
-      roughness: 0.2,
+      emissiveIntensity: 0.25,
+      roughness: 0.16,
     });
-    const bellLed = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 8), this.secondaryBellLedMat);
-    bellLed.position.set(0, 0.032, 0);
-    this.secondaryBellPivot.add(bellSpring, bellCupL, bellCupR, bellLed);
+    const bellLed = new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 10), this.secondaryBellLedMat);
+    bellLed.position.set(0, 0.044, 0);
+
+    // High-visibility pulsing bite halo ring & vertical signal beacon above rod tip
+    this.secondaryBiteHalo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.16, 0.02, 8, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xff6b1a,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      }),
+    );
+    this.secondaryBiteHalo.position.set(0, 0.06, 0);
+    this.secondaryBiteHalo.visible = false;
+
+    this.secondaryBiteBeacon = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.055, 1.35, 10, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xff8c2b,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    this.secondaryBiteBeacon.position.set(0, 0.72, 0);
+    this.secondaryBiteBeacon.visible = false;
+
+    this.secondaryBellPivot.add(
+      bellSpring,
+      bellCupL,
+      bellCupR,
+      bellLed,
+      this.secondaryBiteHalo,
+      this.secondaryBiteBeacon,
+    );
 
     this.secondaryRodPivot.add(rodButt, rodShaft, rodReel, this.secondaryBellPivot);
     this.secondaryFeederGroup.add(frontStand, forkL, forkR, rearButtRest, this.secondaryRodPivot);
@@ -2723,8 +2769,13 @@ export class FishingWorld3D {
         color: spec.color,
         bellyColor: spec.bellyColor,
         finColor: spec.finColor,
-        sizeScale: spec.sizeScale * 1.15,
+        sizeScale: spec.sizeScale * 1.24,
         elongation,
+        bodyShape: spec.bodyShape,
+        pattern: spec.pattern,
+        hasBarbels: spec.hasBarbels,
+        hasAdiposeFin: spec.hasAdiposeFin,
+        predator: spec.predator,
       });
 
       const angle = (i / targets.length) * Math.PI * 2;
@@ -2784,6 +2835,10 @@ export class FishingWorld3D {
     });
     this.spearPlankton = new THREE.Points(pGeo, pMat);
     this.spearfishingGroup.add(this.spearPlankton);
+
+    // 6. Soft cyan/sandy underwater fill light so species stripes, spots & crimson fins pop clearly
+    const uwFill = new THREE.HemisphereLight(0x88f2fa, 0x2d4a3f, 1.35);
+    this.spearfishingGroup.add(uwFill);
   }
 
   public setSpearfishingGearStats(stats: SpearfishingGearBonuses): void {
@@ -3091,16 +3146,45 @@ export class FishingWorld3D {
       stripe.position.y = 0.13;
 
       const stick = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.014, 0.014, 0.42, 6),
+        new THREE.CylinderGeometry(0.014, 0.014, 0.56, 6),
         new THREE.MeshStandardMaterial({ color: 0x3b444b, roughness: 0.6 }),
       );
-      stick.position.y = 0.36;
+      stick.position.y = 0.42;
 
-      group.add(buoy, stripe, stick);
+      const flagMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.28, 0.16),
+        new THREE.MeshStandardMaterial({
+          color: 0xffc83b,
+          emissive: 0xff8c00,
+          emissiveIntensity: 0.9,
+          side: THREE.DoubleSide,
+          roughness: 0.35,
+        }),
+      );
+      flagMesh.position.set(0.14, 0.62, 0);
+      flagMesh.visible = tr.status === 'ready';
+
+      const readyRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.26, 0.35, 24),
+        new THREE.MeshBasicMaterial({
+          color: 0xffb830,
+          transparent: true,
+          opacity: 0.75,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      readyRing.rotation.x = -Math.PI / 2;
+      readyRing.position.y = 0.02;
+      readyRing.visible = tr.status === 'ready';
+
+      group.add(buoy, stripe, stick, flagMesh, readyRing);
       this.crayfishTrapsGroup.add(group);
       this.crayfishTrapMeshes.set(tr.id, {
         group,
         buoyMat,
+        flagMesh,
+        readyRing,
         status: tr.status,
         phase: i * 1.7,
       });
@@ -5034,16 +5118,26 @@ export class FishingWorld3D {
       }
     }
 
-    // Animate 3D floating crayfish trap buoys (calm bob when soaking, amber pulse when ready)
+    // Animate 3D floating crayfish trap buoys (calm bob when soaking, raised glowing flag & water ring when ready)
     if (this.crayfishTrapMeshes.size > 0) {
       for (const entry of this.crayfishTrapMeshes.values()) {
-        const bob = Math.sin(this.elapsed * (entry.status === 'ready' ? 4.2 : 1.8) + entry.phase) * 0.045;
+        const isReady = entry.status === 'ready';
+        const bob = Math.sin(this.elapsed * (isReady ? 5.2 : 1.8) + entry.phase) * (isReady ? 0.07 : 0.045);
         entry.group.position.y = 0.04 + bob;
-        entry.group.rotation.z = Math.sin(this.elapsed * 1.4 + entry.phase) * 0.1;
-        if (entry.status === 'ready') {
-          entry.buoyMat.color.setHex(0xf59e0b);
-          entry.buoyMat.emissive.setHex(0xd97706);
-          entry.buoyMat.emissiveIntensity = 0.65 + 0.45 * Math.sin(this.elapsed * 5.0 + entry.phase);
+        entry.group.rotation.z = Math.sin(this.elapsed * (isReady ? 3.2 : 1.4) + entry.phase) * (isReady ? 0.16 : 0.1);
+        entry.flagMesh.visible = isReady;
+        entry.readyRing.visible = isReady;
+        if (isReady) {
+          entry.buoyMat.color.setHex(0x63f092);
+          entry.buoyMat.emissive.setHex(0x28b85a);
+          entry.buoyMat.emissiveIntensity = 0.9 + 0.55 * Math.sin(this.elapsed * 6.5 + entry.phase);
+          entry.flagMesh.rotation.y = Math.sin(this.elapsed * 4.5 + entry.phase) * 0.35;
+          const ringScale = 1.0 + ((this.elapsed * 1.3 + entry.phase) % 1) * 2.2;
+          entry.readyRing.scale.setScalar(ringScale);
+          (entry.readyRing.material as THREE.MeshBasicMaterial).opacity = Math.max(
+            0,
+            0.85 * (1 - ((this.elapsed * 1.3 + entry.phase) % 1)),
+          );
         } else {
           entry.buoyMat.color.setHex(0xe0522b);
           entry.buoyMat.emissive.setHex(0x220c05);
@@ -6332,11 +6426,11 @@ export class FishingWorld3D {
         pecRight.rotation.y = 0.45 - row;
       }
 
-      const toFish = actor.mesh.position.clone().sub(this.camera.position);
-      const dFish = toFish.length();
-      if (dFish < 16) {
-        toFish.normalize();
-        const dot = toFish.dot(camDir);
+      this.tmpSpearVec.subVectors(actor.mesh.position, this.camera.position);
+      const dFish = this.tmpSpearVec.length();
+      if (dFish < 16 && dFish > 0.001) {
+        this.tmpSpearVec.multiplyScalar(1 / dFish);
+        const dot = this.tmpSpearVec.dot(camDir);
         if (dot > 0.965 && (!bestTarget || dot > bestTarget.dot)) {
           bestTarget = { id: actor.spec.id, name: actor.spec.name, dot };
         }
@@ -6526,13 +6620,33 @@ export class FishingWorld3D {
         : Math.sin(this.elapsed * 2.1) * 0.04;
       const hr = ((this.timeHours % 24) + 24) % 24;
       const isDark = hr >= 19.2 || hr <= 6.2;
-      this.secondaryBellLedMat.color.setHex(biting ? 0xff9f1c : 0x7eff4b);
-      this.secondaryBellLedMat.emissive.setHex(biting ? 0xff7b00 : 0x52ff1f);
+      this.secondaryBellLedMat.color.setHex(biting ? 0xff4d1c : 0x7eff4b);
+      this.secondaryBellLedMat.emissive.setHex(biting ? 0xff3b00 : 0x52ff1f);
       this.secondaryBellLedMat.emissiveIntensity = biting
-        ? 1.8 + 1.0 * Math.abs(Math.sin(this.elapsed * 14))
+        ? 2.4 + 1.4 * Math.abs(Math.sin(this.elapsed * 16))
         : isDark
           ? 0.95
-          : 0.2;
+          : 0.25;
+
+      this.secondaryBiteHalo.visible = biting;
+      this.secondaryBiteBeacon.visible = biting;
+      if (biting) {
+        const pulse = (this.elapsed * 2.2) % 1;
+        this.secondaryBiteHalo.scale.setScalar(0.85 + pulse * 1.9);
+        this.secondaryBiteHalo.lookAt(this.camera.position);
+        (this.secondaryBiteHalo.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - pulse);
+        (this.secondaryBiteBeacon.material as THREE.MeshBasicMaterial).opacity =
+          0.25 + 0.35 * Math.abs(Math.sin(this.elapsed * 12));
+        if (this.elapsed - this.secondaryLastSplashElapsed > 0.65) {
+          this.secondaryLastSplashElapsed = this.elapsed;
+          this.spawnSurfaceActivity(
+            'fish_ring',
+            this.secondaryRodState.castX,
+            this.secondaryRodState.castZ,
+            1.25,
+          );
+        }
+      }
 
       this.secondaryBellPivot.getWorldPosition(this.secondaryTipWorld);
       const sx = this.secondaryTipWorld.x;

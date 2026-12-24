@@ -252,6 +252,15 @@ export interface LineItem {
   specialization?: ItemFishSpecialization;
 }
 
+export interface FloatItem {
+  id: string;
+  name: string;
+  sensitivity: number; // 0.8..1.35 higher notices lighter bites
+  windStability: number; // 0.8..1.35
+  price: number;
+  description: string;
+}
+
 export interface BaitItem {
   id: string;
   name: string;
@@ -548,6 +557,7 @@ export interface EquippedSetup {
   reelId: string;
   lineId: string;
   baitId: string;
+  floatId?: string;
   keepnetId?: string;
   landingNetId?: string;
 }
@@ -733,6 +743,7 @@ export interface PlayerSaveState {
   ownedRodIds: string[];
   ownedReelIds: string[];
   ownedLineIds: string[];
+  ownedFloatIds?: string[];
   ownedKeepnetIds?: string[];
   ownedLandingNetIds?: string[];
   ownedVehicleIds: VehicleClass[];

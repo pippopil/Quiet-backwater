@@ -13,6 +13,10 @@ export interface SpearfishingTargetSpec {
   bellyColor: number;
   finColor?: number;
   bodyShape?: FishSpecies['bodyShape'];
+  pattern?: FishSpecies['pattern'];
+  hasBarbels?: boolean;
+  hasAdiposeFin?: boolean;
+  predator?: boolean;
   sizeScale: number;
   speed: number;
   depthM: number;
@@ -131,6 +135,10 @@ export function pickSpearfishingTargets(
       bellyColor: bellyHex,
       finColor: finHex,
       bodyShape: sp.bodyShape,
+      pattern: sp.pattern,
+      hasBarbels: sp.hasBarbels,
+      hasAdiposeFin: sp.hasAdiposeFin,
+      predator: sp.predator,
       sizeScale,
       speed: 1.4 + rng() * 2.1,
       depthM: 1.2 + rng() * Math.min(6.0, Math.max(2.2, water.maxDepthM * 0.7)),

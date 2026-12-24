@@ -3427,158 +3427,384 @@ export function createDetailedUnderwaterFishGroup(spec: {
   finColor?: number | string;
   sizeScale?: number;
   elongation?: number;
+  bodyShape?: 'fusiform' | 'deep' | 'elongated' | 'catfish' | 'perch' | 'sturgeon' | string;
+  pattern?: 'scales' | 'stripes' | 'spots' | 'marbled' | 'plates' | 'plain' | string;
+  hasBarbels?: boolean;
+  hasAdiposeFin?: boolean;
+  predator?: boolean;
 }): THREE.Group {
   const fish = new THREE.Group();
-  const stretch = spec.elongation ?? 1.0;
+  const shapeType = spec.bodyShape ?? 'fusiform';
+  const stretch =
+    spec.elongation ??
+    (shapeType === 'sturgeon'
+      ? 1.48
+      : shapeType === 'elongated'
+        ? 1.38
+        : shapeType === 'catfish'
+          ? 1.34
+          : shapeType === 'deep'
+            ? 0.84
+            : shapeType === 'perch'
+              ? 0.94
+              : 1.04);
+  const heightMult =
+    shapeType === 'deep'
+      ? 1.42
+      : shapeType === 'perch'
+        ? 1.18
+        : shapeType === 'elongated'
+          ? 0.78
+          : shapeType === 'sturgeon'
+            ? 0.72
+            : shapeType === 'catfish'
+              ? 0.82
+              : 1.0;
+  const widthMult =
+    shapeType === 'catfish'
+      ? 1.38
+      : shapeType === 'sturgeon'
+        ? 1.14
+        : shapeType === 'deep'
+          ? 0.74
+          : 1.0;
+
+  const baseColor = new THREE.Color(spec.color);
+  const bellyColorObj = new THREE.Color(spec.bellyColor);
+  const finColor = spec.finColor
+    ? new THREE.Color(spec.finColor)
+    : baseColor.clone().lerp(bellyColorObj, 0.36);
 
   const bodyMat = new THREE.MeshStandardMaterial({
-    color: spec.color,
+    color: baseColor,
     roughness: 0.24,
-    metalness: 0.34,
+    metalness: 0.36,
   });
   const backStripeMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(spec.color).multiplyScalar(0.62),
+    color: baseColor.clone().multiplyScalar(0.55),
+    roughness: 0.34,
+    metalness: 0.2,
+  });
+  const markDarkMat = new THREE.MeshStandardMaterial({
+    color: baseColor.clone().multiplyScalar(0.32),
+    roughness: 0.42,
+    metalness: 0.1,
+  });
+  const markLightMat = new THREE.MeshStandardMaterial({
+    color: bellyColorObj.clone().lerp(new THREE.Color(0xf4e8c0), 0.35),
+    roughness: 0.35,
+    metalness: 0.2,
+  });
+  const bellyMat = new THREE.MeshStandardMaterial({
+    color: bellyColorObj,
     roughness: 0.32,
     metalness: 0.22,
   });
-  const bellyMat = new THREE.MeshStandardMaterial({
-    color: spec.bellyColor,
-    roughness: 0.34,
-    metalness: 0.18,
-  });
-  const finColor = spec.finColor ?? new THREE.Color(spec.color).lerp(new THREE.Color(spec.bellyColor), 0.38);
   const finMat = new THREE.MeshStandardMaterial({
     color: finColor,
-    roughness: 0.48,
+    roughness: 0.44,
     metalness: 0.08,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.86,
     side: THREE.DoubleSide,
   });
-  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xe6c86e, roughness: 0.18, metalness: 0.2 });
-  const pupilMat = new THREE.MeshStandardMaterial({ color: 0x0b0d0f, roughness: 0.08, metalness: 0.3 });
+  const eyeWhiteMat = new THREE.MeshStandardMaterial({
+    color: shapeType === 'perch' || spec.predator ? 0xffcc4d : 0xe8e0ba,
+    roughness: 0.16,
+    metalness: 0.22,
+  });
+  const pupilMat = new THREE.MeshStandardMaterial({ color: 0x0a0d0f, roughness: 0.06, metalness: 0.35 });
 
-  // Sculpted side profile shape along local Z (nose = -Z, tail base = +Z) extruded laterally on X
+  // Sculpted side profile along local Z (nose = -Z, tail base = +Z), tailored per bodyShape
   const bodyShape = new THREE.Shape();
-  bodyShape.moveTo(0.42 * stretch, 0.02); // mouth tip
-  bodyShape.quadraticCurveTo(0.28 * stretch, 0.16, 0.02, 0.21); // brow -> dorsal arch
-  bodyShape.quadraticCurveTo(-0.24 * stretch, 0.18, -0.39 * stretch, 0.06); // back -> caudal peduncle
-  bodyShape.lineTo(-0.39 * stretch, -0.05);
-  bodyShape.quadraticCurveTo(-0.22 * stretch, -0.17, 0.04, -0.19); // ventral rear -> belly
-  bodyShape.quadraticCurveTo(0.27 * stretch, -0.15, 0.42 * stretch, 0.02); // chin -> mouth
+  const halfLen = 0.43 * stretch;
+  if (shapeType === 'sturgeon') {
+    bodyShape.moveTo(halfLen + 0.13, -0.02); // long pointed rostrum snout
+    bodyShape.quadraticCurveTo(halfLen * 0.68, 0.06, 0.04, 0.17 * heightMult);
+    bodyShape.quadraticCurveTo(-halfLen * 0.62, 0.14 * heightMult, -halfLen, 0.055);
+    bodyShape.lineTo(-halfLen, -0.045);
+    bodyShape.quadraticCurveTo(-halfLen * 0.45, -0.11 * heightMult, 0.1, -0.13 * heightMult);
+    bodyShape.quadraticCurveTo(halfLen * 0.62, -0.09, halfLen + 0.13, -0.02);
+  } else if (shapeType === 'catfish') {
+    bodyShape.moveTo(halfLen, -0.01); // wide flat spade head
+    bodyShape.quadraticCurveTo(halfLen * 0.72, 0.13 * heightMult, 0.16 * stretch, 0.19 * heightMult);
+    bodyShape.quadraticCurveTo(-halfLen * 0.52, 0.14 * heightMult, -halfLen, 0.05);
+    bodyShape.lineTo(-halfLen, -0.06);
+    bodyShape.quadraticCurveTo(-halfLen * 0.32, -0.17 * heightMult, 0.18 * stretch, -0.19 * heightMult);
+    bodyShape.quadraticCurveTo(halfLen * 0.72, -0.14 * heightMult, halfLen, -0.01);
+  } else if (shapeType === 'deep') {
+    bodyShape.moveTo(halfLen, 0.0); // small mouth into tall humped rhomboid back
+    bodyShape.quadraticCurveTo(halfLen * 0.55, 0.24 * heightMult, -0.02, 0.27 * heightMult);
+    bodyShape.quadraticCurveTo(-halfLen * 0.58, 0.22 * heightMult, -halfLen, 0.06);
+    bodyShape.lineTo(-halfLen, -0.055);
+    bodyShape.quadraticCurveTo(-halfLen * 0.52, -0.22 * heightMult, 0.05, -0.23 * heightMult);
+    bodyShape.quadraticCurveTo(halfLen * 0.62, -0.18 * heightMult, halfLen, 0.0);
+  } else if (shapeType === 'elongated') {
+    bodyShape.moveTo(halfLen + 0.05, -0.01); // duck-bill pike/zander jaw
+    bodyShape.lineTo(halfLen * 0.58, 0.095 * heightMult);
+    bodyShape.quadraticCurveTo(0.05, 0.175 * heightMult, -halfLen * 0.58, 0.145 * heightMult);
+    bodyShape.lineTo(-halfLen, 0.065);
+    bodyShape.lineTo(-halfLen, -0.055);
+    bodyShape.quadraticCurveTo(-halfLen * 0.52, -0.145 * heightMult, 0.1, -0.155 * heightMult);
+    bodyShape.quadraticCurveTo(halfLen * 0.65, -0.125 * heightMult, halfLen + 0.05, -0.01);
+  } else {
+    bodyShape.moveTo(halfLen, 0.02);
+    bodyShape.quadraticCurveTo(halfLen * 0.66, 0.17 * heightMult, 0.02, 0.215 * heightMult);
+    bodyShape.quadraticCurveTo(-halfLen * 0.58, 0.175 * heightMult, -halfLen, 0.06);
+    bodyShape.lineTo(-halfLen, -0.05);
+    bodyShape.quadraticCurveTo(-halfLen * 0.54, -0.17 * heightMult, 0.04, -0.195 * heightMult);
+    bodyShape.quadraticCurveTo(halfLen * 0.65, -0.15 * heightMult, halfLen, 0.02);
+  }
 
   const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, {
-    depth: 0.06,
+    depth: 0.065 * widthMult,
     bevelEnabled: true,
-    bevelThickness: 0.052,
-    bevelSize: 0.026,
+    bevelThickness: 0.055 * widthMult,
+    bevelSize: 0.024,
     bevelSegments: 4,
     curveSegments: 16,
   });
-  bodyGeo.translate(0, 0, -0.03);
-  bodyGeo.rotateY(Math.PI / 2); // Align fish nose toward -Z (matches swimming forward dir)
+  bodyGeo.translate(0, 0, -0.0325 * widthMult);
+  bodyGeo.rotateY(Math.PI / 2); // Align fish nose toward -Z
   const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
   fish.add(bodyMesh);
 
-  // Subtle dorsal crest shading strip
-  const dorsalBack = new THREE.Mesh(
-    new THREE.SphereGeometry(0.11, 12, 8),
-    backStripeMat,
-  );
-  dorsalBack.scale.set(0.55, 0.52, 3.2 * stretch);
-  dorsalBack.position.set(0, 0.125, -0.02);
+  // Dorsal crest shading strip & bright belly counter-shading
+  const dorsalBack = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 8), backStripeMat);
+  dorsalBack.scale.set(0.56 * widthMult, 0.48 * heightMult, 3.25 * stretch);
+  dorsalBack.position.set(0, 0.13 * heightMult, -0.02);
   fish.add(dorsalBack);
 
-  // Light silvery belly fullness
-  const belly = new THREE.Mesh(
-    new THREE.SphereGeometry(0.12, 12, 8),
-    bellyMat,
-  );
-  belly.scale.set(0.58, 0.48, 2.85 * stretch);
-  belly.position.set(0, -0.105, -0.04);
+  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8), bellyMat);
+  belly.scale.set(0.6 * widthMult, 0.45 * heightMult, 2.85 * stretch);
+  belly.position.set(0, -0.11 * heightMult, -0.04);
   fish.add(belly);
 
-  // Gill operculum plates & glossy eyes (both flanks)
+  const flankX = 0.072 * widthMult;
+
+  // Species-specific surface markings so fish read immediately underwater
+  if (spec.pattern === 'stripes' || shapeType === 'perch') {
+    for (let s = 0; s < 5; s++) {
+      const zPos = (-0.22 + s * 0.115) * stretch;
+      const stripeH = (0.19 - Math.abs(s - 2) * 0.022) * heightMult;
+      const stripe = new THREE.Mesh(
+        new THREE.BoxGeometry(0.012, stripeH, 0.038 * stretch),
+        markDarkMat,
+      );
+      stripe.position.set(flankX + 0.01, 0.04 * heightMult, zPos);
+      stripe.rotation.x = 0.14;
+      const stripeL = stripe.clone();
+      stripeL.position.x = -(flankX + 0.01);
+      fish.add(stripe, stripeL);
+    }
+  } else if (spec.pattern === 'spots' || spec.pattern === 'marbled' || shapeType === 'elongated') {
+    const spotCount = 6;
+    for (let s = 0; s < spotCount; s++) {
+      const zPos = (-0.24 + s * 0.095) * stretch;
+      const yPos = ((s % 2 === 0 ? 0.04 : -0.035) * heightMult);
+      const rSpot = 0.026 + (s % 3) * 0.008;
+      const spotR = new THREE.Mesh(new THREE.SphereGeometry(rSpot, 6, 6), markLightMat);
+      spotR.scale.set(0.28, 0.85, 1.45);
+      spotR.position.set(flankX + 0.008, yPos, zPos);
+      const spotL = spotR.clone();
+      spotL.position.x = -(flankX + 0.008);
+      fish.add(spotR, spotL);
+    }
+  } else if (shapeType === 'sturgeon' || spec.pattern === 'plates') {
+    // Iconic bony diamond scutes along dorsal ridge & both lateral rows
+    for (let s = 0; s < 6; s++) {
+      const zPos = (-0.26 + s * 0.105) * stretch;
+      const scuteTop = new THREE.Mesh(new THREE.ConeGeometry(0.024, 0.06, 4), markLightMat);
+      scuteTop.position.set(0, 0.165 * heightMult, zPos);
+      scuteTop.rotation.y = Math.PI / 4;
+      fish.add(scuteTop);
+
+      for (const side of [-1, 1] as const) {
+        const scuteSide = new THREE.Mesh(new THREE.OctahedronGeometry(0.022, 0), markLightMat);
+        scuteSide.scale.set(0.45, 0.8, 1.4);
+        scuteSide.position.set(side * (flankX + 0.014), 0.015, zPos);
+        fish.add(scuteSide);
+      }
+    }
+  } else {
+    // Subtle contrasting lateral shimmer line for fusiform/deep fish
+    for (const side of [-1, 1] as const) {
+      const latLine = new THREE.Mesh(
+        new THREE.BoxGeometry(0.008, 0.016, halfLen * 1.42),
+        markLightMat,
+      );
+      latLine.position.set(side * (flankX + 0.01), 0.025 * heightMult, 0.02);
+      fish.add(latLine);
+    }
+  }
+
+  // Gill plates, glossy eyes & optional whiskers/barbels
   for (const side of [-1, 1] as const) {
     const gill = new THREE.Mesh(
-      new THREE.TorusGeometry(0.085, 0.008, 6, 12, Math.PI * 0.72),
+      new THREE.TorusGeometry(0.08 * heightMult, 0.009, 6, 12, Math.PI * 0.72),
       backStripeMat,
     );
-    gill.position.set(side * 0.072, -0.005, -0.19 * stretch);
+    gill.position.set(side * (flankX + 0.002), -0.005, -0.19 * stretch);
     gill.rotation.y = side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
     gill.rotation.z = side > 0 ? 2.4 : 0.75;
     fish.add(gill);
 
-    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.026, 10, 8), eyeWhiteMat);
-    iris.position.set(side * 0.064, 0.055, -0.295 * stretch);
-    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.014, 8, 6), pupilMat);
-    pupil.position.set(side * 0.082, 0.055, -0.302 * stretch);
+    const eyeSize = shapeType === 'catfish' ? 0.022 : 0.029;
+    const iris = new THREE.Mesh(new THREE.SphereGeometry(eyeSize, 10, 8), eyeWhiteMat);
+    iris.position.set(side * (flankX * 0.9), 0.052 * heightMult, -0.295 * stretch);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(eyeSize * 0.55, 8, 6), pupilMat);
+    pupil.position.set(side * (flankX * 0.9 + 0.018), 0.052 * heightMult, -0.302 * stretch);
     fish.add(iris, pupil);
+
+    if (spec.hasBarbels || shapeType === 'catfish' || shapeType === 'sturgeon') {
+      const bLen = shapeType === 'catfish' ? 0.34 : 0.14;
+      const barbel = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.004, 0.009, bLen, 5),
+        markDarkMat,
+      );
+      barbel.position.set(
+        side * (shapeType === 'catfish' ? 0.12 : 0.045),
+        shapeType === 'catfish' ? -0.04 : -0.07,
+        -(halfLen + (shapeType === 'sturgeon' ? 0.01 : -0.06)),
+      );
+      barbel.rotation.z = side * (shapeType === 'catfish' ? 1.1 : 0.4);
+      barbel.rotation.x = 0.55;
+      fish.add(barbel);
+    }
   }
 
-  // Sculpted dorsal fin
-  const dorsalShape = new THREE.Shape();
-  dorsalShape.moveTo(0.14 * stretch, 0);
-  dorsalShape.quadraticCurveTo(0.02, 0.2, -0.19 * stretch, 0.14);
-  dorsalShape.lineTo(-0.22 * stretch, 0);
-  dorsalShape.closePath();
-  const dorsalGeo = new THREE.ShapeGeometry(dorsalShape, 8);
-  dorsalGeo.rotateY(Math.PI / 2);
-  const dorsalFin = new THREE.Mesh(dorsalGeo, finMat);
-  dorsalFin.position.set(0, 0.18, 0.04 * stretch);
-  fish.add(dorsalFin);
+  // Species-specific dorsal fin(s)
+  if (shapeType === 'perch') {
+    // Bold spiny front dorsal crest + soft rear dorsal fin
+    const spineShape = new THREE.Shape();
+    spineShape.moveTo(0.18 * stretch, 0);
+    spineShape.lineTo(0.12 * stretch, 0.21);
+    spineShape.lineTo(0.08 * stretch, 0.15);
+    spineShape.lineTo(0.04 * stretch, 0.23);
+    spineShape.lineTo(0.0, 0.14);
+    spineShape.lineTo(-0.04 * stretch, 0.19);
+    spineShape.lineTo(-0.08 * stretch, 0);
+    spineShape.closePath();
+    const spGeo = new THREE.ShapeGeometry(spineShape, 4);
+    spGeo.rotateY(Math.PI / 2);
+    const spFin = new THREE.Mesh(spGeo, backStripeMat);
+    spFin.position.set(0, 0.19 * heightMult, -0.03 * stretch);
+    fish.add(spFin);
 
-  // Anal fin
+    const rearShape = new THREE.Shape();
+    rearShape.moveTo(0.07 * stretch, 0);
+    rearShape.lineTo(0.02 * stretch, 0.16);
+    rearShape.lineTo(-0.12 * stretch, 0.11);
+    rearShape.lineTo(-0.14 * stretch, 0);
+    rearShape.closePath();
+    const rrGeo = new THREE.ShapeGeometry(rearShape, 6);
+    rrGeo.rotateY(Math.PI / 2);
+    const rrFin = new THREE.Mesh(rrGeo, finMat);
+    rrFin.position.set(0, 0.165 * heightMult, 0.17 * stretch);
+    fish.add(rrFin);
+  } else {
+    const dorsalShape = new THREE.Shape();
+    const dZ = shapeType === 'elongated' ? 0.21 * stretch : shapeType === 'sturgeon' ? 0.22 * stretch : 0.04 * stretch;
+    const dLen = shapeType === 'deep' ? 0.24 : shapeType === 'elongated' ? 0.15 : 0.17;
+    const dH = shapeType === 'deep' ? 0.25 : shapeType === 'catfish' ? 0.11 : 0.2;
+    dorsalShape.moveTo(dLen * stretch, 0);
+    dorsalShape.quadraticCurveTo(0.02, dH, -dLen * 1.15 * stretch, dH * 0.65);
+    dorsalShape.lineTo(-dLen * 1.25 * stretch, 0);
+    dorsalShape.closePath();
+    const dorsalGeo = new THREE.ShapeGeometry(dorsalShape, 8);
+    dorsalGeo.rotateY(Math.PI / 2);
+    const dorsalFin = new THREE.Mesh(dorsalGeo, finMat);
+    dorsalFin.position.set(0, 0.175 * heightMult, dZ);
+    fish.add(dorsalFin);
+  }
+
+  // Optional adipose fin for salmon/trout/grayling
+  if (spec.hasAdiposeFin) {
+    const adGeo = new THREE.ConeGeometry(0.022, 0.068, 4);
+    const adFin = new THREE.Mesh(adGeo, finMat);
+    adFin.position.set(0, 0.14 * heightMult, 0.28 * stretch);
+    adFin.rotation.x = -0.35;
+    fish.add(adFin);
+  }
+
+  // Anal fin (catfish has ultra-long ribbon anal fin along belly)
   const analShape = new THREE.Shape();
-  analShape.moveTo(0.07 * stretch, 0);
-  analShape.lineTo(-0.08 * stretch, -0.11);
-  analShape.lineTo(-0.14 * stretch, -0.01);
-  analShape.closePath();
+  if (shapeType === 'catfish') {
+    analShape.moveTo(0.22 * stretch, 0);
+    analShape.lineTo(0.18 * stretch, -0.14);
+    analShape.lineTo(-0.34 * stretch, -0.11);
+    analShape.lineTo(-0.38 * stretch, 0);
+    analShape.closePath();
+  } else {
+    analShape.moveTo(0.07 * stretch, 0);
+    analShape.lineTo(-0.08 * stretch, -0.125);
+    analShape.lineTo(-0.15 * stretch, -0.01);
+    analShape.closePath();
+  }
   const analGeo = new THREE.ShapeGeometry(analShape, 6);
   analGeo.rotateY(Math.PI / 2);
   const analFin = new THREE.Mesh(analGeo, finMat);
-  analFin.position.set(0, -0.135, 0.18 * stretch);
+  analFin.position.set(0, -0.13 * heightMult, shapeType === 'catfish' ? 0.06 * stretch : 0.18 * stretch);
   fish.add(analFin);
 
   // Paired pectoral fins (pivoted for gentle rowing animation)
   const pecShape = new THREE.Shape();
   pecShape.moveTo(0, 0);
-  pecShape.quadraticCurveTo(-0.11, 0.05, -0.18, -0.02);
-  pecShape.quadraticCurveTo(-0.11, -0.08, 0, -0.02);
+  pecShape.quadraticCurveTo(-0.12, 0.055, -0.2, -0.02);
+  pecShape.quadraticCurveTo(-0.12, -0.085, 0, -0.02);
   pecShape.closePath();
   const pecGeo = new THREE.ShapeGeometry(pecShape, 6);
   pecGeo.rotateY(Math.PI / 2);
 
   const pecLeft = new THREE.Mesh(pecGeo, finMat);
-  pecLeft.position.set(-0.072, -0.055, -0.13 * stretch);
+  pecLeft.position.set(-flankX, -0.058 * heightMult, -0.13 * stretch);
   pecLeft.rotation.set(0.2, -0.45, 0.3);
   const pecRight = new THREE.Mesh(pecGeo, finMat);
-  pecRight.position.set(0.072, -0.055, -0.13 * stretch);
+  pecRight.position.set(flankX, -0.058 * heightMult, -0.13 * stretch);
   pecRight.rotation.set(0.2, 0.45, -0.3);
   fish.add(pecLeft, pecRight);
 
   // Paired pelvic fins
   const pelvicGeo = new THREE.ShapeGeometry(pecShape, 4);
-  pelvicGeo.scale(0.65, 0.65, 0.65);
+  pelvicGeo.scale(0.68, 0.68, 0.68);
   pelvicGeo.rotateY(Math.PI / 2);
   const pelLeft = new THREE.Mesh(pelvicGeo, finMat);
-  pelLeft.position.set(-0.04, -0.165, 0.02 * stretch);
+  pelLeft.position.set(-flankX * 0.56, -0.165 * heightMult, 0.02 * stretch);
   pelLeft.rotation.set(0.45, -0.3, 0.25);
   const pelRight = new THREE.Mesh(pelvicGeo, finMat);
-  pelRight.position.set(0.04, -0.165, 0.02 * stretch);
+  pelRight.position.set(flankX * 0.56, -0.165 * heightMult, 0.02 * stretch);
   pelRight.rotation.set(0.45, 0.3, -0.25);
   fish.add(pelLeft, pelRight);
 
-  // Pivoted forked caudal tail fin (wags smoothly side-to-side)
+  // Species-specific pivoted caudal tail fin
   const tailPivot = new THREE.Group();
-  tailPivot.position.set(0, 0.005, 0.38 * stretch);
+  tailPivot.position.set(0, 0.005, halfLen * 0.92);
   const tailShape = new THREE.Shape();
-  tailShape.moveTo(0, 0.06);
-  tailShape.quadraticCurveTo(-0.16, 0.16, -0.29, 0.22);
-  tailShape.quadraticCurveTo(-0.2, 0.04, -0.13, 0.0);
-  tailShape.quadraticCurveTo(-0.2, -0.04, -0.28, -0.2);
-  tailShape.quadraticCurveTo(-0.15, -0.14, 0, -0.05);
-  tailShape.closePath();
+  if (shapeType === 'sturgeon') {
+    // Asymmetric heterocercal shark-like tail
+    tailShape.moveTo(0, 0.055);
+    tailShape.quadraticCurveTo(-0.18, 0.22, -0.34, 0.32);
+    tailShape.quadraticCurveTo(-0.22, 0.08, -0.12, -0.01);
+    tailShape.quadraticCurveTo(-0.16, -0.09, -0.21, -0.14);
+    tailShape.quadraticCurveTo(-0.11, -0.1, 0, -0.045);
+    tailShape.closePath();
+  } else if (shapeType === 'catfish') {
+    // Broad rounded paddle tail
+    tailShape.moveTo(0, 0.06);
+    tailShape.quadraticCurveTo(-0.22, 0.14, -0.29, 0.04);
+    tailShape.quadraticCurveTo(-0.31, -0.04, -0.25, -0.12);
+    tailShape.quadraticCurveTo(-0.14, -0.12, 0, -0.055);
+    tailShape.closePath();
+  } else {
+    // Crisp forked tail
+    const tall = shapeType === 'deep' ? 0.26 : 0.22;
+    tailShape.moveTo(0, 0.06);
+    tailShape.quadraticCurveTo(-0.17, tall * 0.72, -0.31, tall);
+    tailShape.quadraticCurveTo(-0.2, 0.04, -0.12, 0.0);
+    tailShape.quadraticCurveTo(-0.2, -0.04, -0.3, -tall * 0.95);
+    tailShape.quadraticCurveTo(-0.16, -tall * 0.65, 0, -0.05);
+    tailShape.closePath();
+  }
   const tailGeo = new THREE.ShapeGeometry(tailShape, 8);
   tailGeo.rotateY(Math.PI / 2);
   const tailMesh = new THREE.Mesh(tailGeo, finMat);

@@ -37,8 +37,10 @@ import { EchoSounderWidget } from './EchoSounderWidget';
 import type { SonarProfile } from '../game/echoSounder';
 import type { EchoSounderItem } from '../game/types';
 import {
+  BAITS,
   BAIT_BY_ID,
   BOAT_RENTAL_COST,
+  FLOAT_BY_ID,
   LINE_BY_ID,
   REEL_BY_ID,
   ROD_BY_ID,
@@ -79,6 +81,7 @@ export interface TackleConfirmPayload {
   reelId: string;
   lineId: string;
   baitId: string;
+  floatId?: string;
   groundbaitAction: 'keep' | 'clear' | 'apply';
   groundbaitBatchId?: string;
 }
@@ -103,6 +106,7 @@ export function QuickTackleDrawer({
   const [draftRodId, setDraftRodId] = useState(save.equipped.rodId);
   const [draftReelId, setDraftReelId] = useState(save.equipped.reelId);
   const [draftLineId, setDraftLineId] = useState(save.equipped.lineId);
+  const [draftFloatId, setDraftFloatId] = useState(save.equipped.floatId ?? '');
   const [draftBaitId, setDraftBaitId] = useState(save.equipped.baitId);
   // '__keep__' | '__clear__' | groundbait batch id
   const [draftGroundbait, setDraftGroundbait] = useState<string>(() => {
@@ -121,26 +125,60 @@ export function QuickTackleDrawer({
     }
   }, [save.groundbaitBatches, draftGroundbait]);
 
+  useEffect(() => {
+    setDraftRodId(save.equipped.rodId);
+    setDraftReelId(save.equipped.reelId);
+    setDraftLineId(save.equipped.lineId);
+    setDraftFloatId(save.equipped.floatId ?? '');
+    setDraftBaitId(save.equipped.baitId);
+  }, [
+    save.equipped.rodId,
+    save.equipped.reelId,
+    save.equipped.lineId,
+    save.equipped.floatId,
+    save.equipped.baitId,
+  ]);
+
   const draftRod = ROD_BY_ID[draftRodId] ?? ROD_BY_ID[save.equipped.rodId];
-  const compatibleBaits = Object.entries(save.baitInventory)
-    .filter(([id, count]) => {
-      const b = BAIT_BY_ID[id];
-      return b && count > 0 && b.rigTypes.includes(draftRod.rigType);
-    })
-    .map(([id]) => BAIT_BY_ID[id]);
+  const compatibleBaits = BAITS.filter((b) => {
+    const qty = Number(save.baitInventory[b.id] ?? 0);
+    return Number.isFinite(qty) && qty > 0 && b.rigTypes.includes(draftRod.rigType);
+  });
+
+  // Never leave draftBaitId pointing at a 0-count or incompatible bait while dropdown visually displays another item
+  useEffect(() => {
+    if (compatibleBaits.length === 0) return;
+    if (!compatibleBaits.some((b) => b.id === draftBaitId)) {
+      setDraftBaitId(compatibleBaits[0].id);
+    }
+  }, [compatibleBaits, draftBaitId]);
+
+  useEffect(() => {
+    if (save.ownedLineIds.length > 0 && !save.ownedLineIds.includes(draftLineId)) {
+      setDraftLineId(save.ownedLineIds[0]);
+    }
+  }, [save.ownedLineIds, draftLineId]);
+
+  const ownedFloatIds = save.ownedFloatIds ?? [];
+  useEffect(() => {
+    if (ownedFloatIds.length > 0 && !ownedFloatIds.includes(draftFloatId)) {
+      setDraftFloatId(ownedFloatIds[0]);
+    }
+  }, [ownedFloatIds, draftFloatId]);
 
   const handleRodChange = (newRodId: string) => {
     setDraftRodId(newRodId);
     const nextRod = ROD_BY_ID[newRodId];
     if (!nextRod) return;
     const currentBait = BAIT_BY_ID[draftBaitId];
-    if (!currentBait || !currentBait.rigTypes.includes(nextRod.rigType)) {
-      const firstCompat = Object.entries(save.baitInventory).find(([id, count]) => {
-        const b = BAIT_BY_ID[id];
-        return b && count > 0 && b.rigTypes.includes(nextRod.rigType);
+    const currentQty = Number(save.baitInventory[draftBaitId] ?? 0);
+    if (!currentBait || currentQty <= 0 || !currentBait.rigTypes.includes(nextRod.rigType)) {
+      const firstCompat = BAITS.find((b) => {
+        const qty = Number(save.baitInventory[b.id] ?? 0);
+        return Number.isFinite(qty) && qty > 0 && b.rigTypes.includes(nextRod.rigType);
       });
       if (firstCompat) {
-        setDraftBaitId(firstCompat[0]);
+        setDraftBaitId(firstCompat.id);
       }
     }
   };
@@ -155,11 +193,16 @@ export function QuickTackleDrawer({
       groundbaitBatchId = draftGroundbait;
     }
 
+    const safeBaitId = compatibleBaits.some((b) => b.id === draftBaitId)
+      ? draftBaitId
+      : compatibleBaits[0]?.id ?? draftBaitId;
+
     onConfirm({
       rodId: draftRodId,
       reelId: draftReelId,
       lineId: draftLineId,
-      baitId: draftBaitId,
+      baitId: safeBaitId,
+      floatId: draftFloatId || undefined,
       groundbaitAction,
       groundbaitBatchId,
     });
@@ -239,17 +282,46 @@ export function QuickTackleDrawer({
               id="quick-line"
               value={draftLineId}
               onChange={(e) => setDraftLineId(e.target.value)}
-              disabled={!canEditRig}
+              disabled={!canEditRig || save.ownedLineIds.length === 0}
               className="w-full bg-[#101a15] border border-white/15 rounded-lg px-2.5 py-2 text-[#edf3ee] disabled:opacity-55"
             >
-              {save.ownedLineIds.map((id) => (
-                <option key={id} value={id}>
-                  {LINE_BY_ID[id].name}
-                </option>
-              ))}
+              {save.ownedLineIds.length === 0 ? (
+                <option value="">Нет лески — купите в Магазине</option>
+              ) : (
+                save.ownedLineIds.map((id) => (
+                  <option key={id} value={id}>
+                    {LINE_BY_ID[id]?.name ?? id}
+                  </option>
+                ))
+              )}
             </select>
           </div>
         </div>
+
+        {draftRod.rigType === 'float' && (
+          <div>
+            <label htmlFor="quick-float" className="block text-[#a9baa9] mb-1">
+              Поплавок
+            </label>
+            <select
+              id="quick-float"
+              value={draftFloatId}
+              onChange={(e) => setDraftFloatId(e.target.value)}
+              disabled={!canEditRig || ownedFloatIds.length === 0}
+              className="w-full bg-[#101a15] border border-white/15 rounded-lg px-2.5 py-2 text-[#edf3ee] disabled:opacity-55"
+            >
+              {ownedFloatIds.length === 0 ? (
+                <option value="">Нет поплавка — купите в Магазине</option>
+              ) : (
+                ownedFloatIds.map((id) => (
+                  <option key={id} value={id}>
+                    {FLOAT_BY_ID[id]?.name ?? id}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+        )}
 
         <div>
           <label htmlFor="quick-bait" className="block text-[#a9baa9] mb-1">
@@ -258,13 +330,13 @@ export function QuickTackleDrawer({
           <select
             id="quick-bait"
             data-testid="quick-bait-select"
-            value={draftBaitId}
+            value={compatibleBaits.some((b) => b.id === draftBaitId) ? draftBaitId : compatibleBaits[0]?.id ?? ''}
             onChange={(e) => setDraftBaitId(e.target.value)}
             disabled={!canEditRig}
             className="w-full bg-[#101a15] border border-white/15 rounded-lg px-2.5 py-2 text-[#edf3ee] disabled:opacity-55"
           >
             {compatibleBaits.length === 0 ? (
-              <option value={draftBaitId}>Нет подходящей наживки — зайдите в магазин</option>
+              <option value="">Нет подходящей наживки — зайдите в магазин</option>
             ) : (
               compatibleBaits.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -572,7 +644,7 @@ export function FishingHud({
   }, []);
 
   const rod = ROD_BY_ID[save.equipped.rodId] ?? ROD_BY_ID['rod_float_bamboo'];
-  const line = LINE_BY_ID[save.equipped.lineId] ?? LINE_BY_ID['line_mono_4'];
+  const line = save.equipped.lineId ? LINE_BY_ID[save.equipped.lineId] ?? null : null;
   const bait = BAIT_BY_ID[save.equipped.baitId];
   const baitCount = bait?.isLure ? '∞' : String(save.baitInventory[save.equipped.baitId] ?? 0);
   const keepnetCap = evaluateKeepnetCapacity(save);
@@ -1177,7 +1249,7 @@ export function FishingHud({
                 <span className="truncate">Снасть: {RIG_LABELS[rod.rigType]}</span>
               </div>
               <div className="text-[10px] sm:text-[11px] text-[#c8d8ca] mt-0.5 truncate">
-                {bait?.name ?? '—'} ({baitCount}) · {line.strengthKg}кг
+                {bait?.name ?? '—'} ({baitCount}) · {line ? `${line.strengthKg}кг` : 'нет лески!'}
               </div>
               {save.activeGroundbait && (
                 <div className="text-[10px] text-[#7fd19f] flex items-center gap-1 mt-0.5 truncate">
@@ -1209,7 +1281,7 @@ export function FishingHud({
             </button>
           )}
 
-          {readyCrayfishTrapCount > 0 && onCheckReadyCrayfishTrap && phase !== 'fighting' && (
+          {readyCrayfishTrapCount > 0 && onCheckReadyCrayfishTrap && phase !== 'fighting' ? (
             <button
               type="button"
               data-testid="crayfish-ready-alert-btn"
@@ -1217,20 +1289,61 @@ export function FishingHud({
               className="rounded-xl px-3 py-1.5 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer bg-[#c96c24] hover:bg-[#e07d2f] text-white border border-[#ffd8ad] shadow-lg animate-pulse"
             >
               <Anchor className="w-3.5 h-3.5 shrink-0" />
-              <span>РАКОЛОВКА ({readyCrayfishTrapCount})! Вынуть</span>
+              <span>РАКОЛОВКА ({readyCrayfishTrapCount}) ГОТОВА! Вынуть</span>
             </button>
+          ) : (
+            crayfishTrapsSummary.length > 0 &&
+            phase !== 'fighting' &&
+            (() => {
+              const minSec = Math.max(
+                1,
+                Math.min(...crayfishTrapsSummary.map((t) => t.remainingSec || 1)),
+              );
+              const pct = Math.max(8, Math.min(95, Math.round(((30 - minSec) / 30) * 100)));
+              return (
+                <div
+                  data-testid="crayfish-soaking-pill"
+                  className="hud-panel rounded-xl px-2.5 py-1.5 text-[11px] text-[#ffd8a8] border border-[#e39b56]/45 flex items-center gap-2"
+                >
+                  <Anchor className="w-3.5 h-3.5 shrink-0 text-[#f2a359]" />
+                  <div className="min-w-[104px]">
+                    <div className="flex items-center justify-between gap-2 font-mono-num leading-none mb-1">
+                      <span className="font-semibold">Раколовка ({crayfishTrapsSummary.length})</span>
+                      <span className="text-[#f5c76e]">~{minSec} сек</span>
+                    </div>
+                    <div className="h-1 rounded-full bg-white/15 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#e39b56] transition-all duration-300"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()
           )}
 
-          {secondaryRod?.deployed && secondaryRod.phase === 'biting' && onHookSecondaryRod && phase !== 'fighting' && (
+          {secondaryRod?.deployed && secondaryRod.phase === 'biting' && onHookSecondaryRod && phase !== 'fighting' ? (
             <button
               type="button"
               data-testid="secondary-rod-bite-btn"
               onClick={onHookSecondaryRod}
-              className="rounded-xl px-3 py-1.5 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer bg-[#d49a38] hover:bg-[#e5aa46] text-[#111914] border border-[#fff0b8] shadow-lg animate-pulse"
+              className="rounded-xl px-3.5 py-2 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer bg-[#e66a1c] hover:bg-[#ff7a24] text-white border-2 border-[#fff0b8] shadow-2xl animate-pulse"
             >
-              <Bell className="w-3.5 h-3.5 shrink-0" />
-              <span>ДОНКА #2! Подсечь</span>
+              <Bell className="w-4 h-4 shrink-0 animate-bounce" />
+              <span>ДОНКА #2: ПОКЛЁВКА! Подсечь</span>
             </button>
+          ) : (
+            secondaryRod?.deployed &&
+            phase !== 'fighting' && (
+              <div
+                data-testid="secondary-rod-waiting-pill"
+                className="hud-panel rounded-xl px-2.5 py-1 text-[11px] text-[#c7d9cb] border border-white/15 flex items-center gap-1.5"
+              >
+                <Bell className="w-3.5 h-3.5 shrink-0 text-[#86e0a5]" />
+                <span>Донка #2 ждёт ({secondaryRod.distanceM} м)</span>
+              </div>
+            )
           )}
 
           {nodderRod && iceAvailable && onHookNodderRod && phase !== 'fighting' && (() => {
