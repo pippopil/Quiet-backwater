@@ -11,6 +11,7 @@ import { VEHICLE_BY_ID } from '../data/catalog';
 import type {
   ActiveFightState,
   AppShellState,
+  BobberAmpuleMode,
   CameraMode,
   DeliveryStage,
   FishingPhase,
@@ -36,6 +37,13 @@ import {
   stepRodPhysics,
   type RodPhysicsState,
 } from '../rodPhysics';
+import {
+  computeBoatSprayPlan,
+  createBoatSpringState,
+  resetBoatSpringState,
+  stepBoatWavePhysics,
+  type BoatSpringState,
+} from './boatPhysics';
 import {
   createAnglerRig,
   createDetailedUnderwaterFishGroup,
@@ -439,7 +447,15 @@ export class FishingWorld3D {
   private boatAnchored = false;
   private boatHeading = -2.45;
   private boatSpeed = 0;
+  private boatTurnRate = 0;
+  private boatSpring: BoatSpringState = createBoatSpringState(0.04);
   private boatWakeTimer = 0;
+  private boatBowSprayAccum = 0;
+  private boatSternSprayAccum = 0;
+  private boatSidePortAccum = 0;
+  private boatSideStarboardAccum = 0;
+  private boatWakeFoamAccum = 0;
+  private lastBoatSlamIntensity = 0;
   private lastZoneEmitTime = 0;
 
   // 2-step Cargo Delivery checkpoint state
@@ -650,6 +666,27 @@ export class FishingWorld3D {
   private splashCursor = 0;
   private lastFightSplashSec = 0;
 
+  // Dedicated Boat Spray Droplet Pool & V-Wake Surface Foam Trail
+  private boatSprayPoints: THREE.Points;
+  private boatSprayPositions: Float32Array;
+  private boatSprayVelocities: Float32Array;
+  private boatSprayLife: Float32Array;
+  private boatSprayMaxLife: Float32Array;
+  private boatSprayCount = 160;
+  private boatSprayCursor = 0;
+  private boatWakePuffGeo: THREE.PlaneGeometry;
+  private boatWakePuffs: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    age: number;
+    maxAge: number;
+    vx: number;
+    vz: number;
+    baseScale: number;
+    maxScale: number;
+  }> = [];
+  private boatWakeCursor = 0;
+
   // Pooled Ambient Surface Rings (Migrating Fish Rings & Predator Hunting Boils)
   private ambientRings: Array<{
     mesh: THREE.Mesh;
@@ -697,6 +734,7 @@ export class FishingWorld3D {
   private falseStrikeKick = 0; // snappy upward rod twitch on early hook-set
   private cameraShake = 0; // subtle camera micro-tremor for spinning strike feedback
   private rodEquipped = true;
+  private bobberAmpuleMode: BobberAmpuleMode = 'auto';
   private touchSensitivity = 0.65;
   private fishingSync: FishingVisualSync = {
     phase: 'idle',
@@ -1461,6 +1499,59 @@ export class FishingWorld3D {
     this.splashPoints = new THREE.Points(splashGeo, splashMat);
     this.splashPoints.frustumCulled = false;
     this.scene.add(this.splashPoints);
+
+    // Dedicated GPU Boat Water Spray Particles (Bow V-Spray, Chine Turn Spray, Stern Wake & Wave Slams)
+    this.boatSprayPositions = new Float32Array(this.boatSprayCount * 3);
+    this.boatSprayVelocities = new Float32Array(this.boatSprayCount * 3);
+    this.boatSprayLife = new Float32Array(this.boatSprayCount);
+    this.boatSprayMaxLife = new Float32Array(this.boatSprayCount);
+    for (let i = 0; i < this.boatSprayCount; i++) {
+      this.boatSprayPositions[i * 3 + 1] = -25;
+      this.boatSprayLife[i] = 0;
+      this.boatSprayMaxLife[i] = 0.6;
+    }
+    const boatSprayGeo = new THREE.BufferGeometry();
+    const boatSprayAttr = new THREE.BufferAttribute(this.boatSprayPositions, 3);
+    boatSprayAttr.setUsage(THREE.DynamicDrawUsage);
+    boatSprayGeo.setAttribute('position', boatSprayAttr);
+    const boatSprayMat = new THREE.PointsMaterial({
+      color: 0xf4fbff,
+      map: this.textures.mistPuffMap,
+      size: 0.3,
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+    });
+    this.boatSprayPoints = new THREE.Points(boatSprayGeo, boatSprayMat);
+    this.boatSprayPoints.frustumCulled = false;
+    this.fishingGroup.add(this.boatSprayPoints);
+
+    // Pooled Soft V-Wake Foam Puffs trailing behind the moving hull on the water surface
+    this.boatWakePuffGeo = new THREE.PlaneGeometry(0.95, 1.45);
+    for (let i = 0; i < 20; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xeff8fc,
+        map: this.textures.mistPuffMap,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.boatWakePuffGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.y = 0.05;
+      mesh.visible = false;
+      this.fishingGroup.add(mesh);
+      this.boatWakePuffs.push({
+        mesh,
+        mat,
+        age: 99,
+        maxAge: 1.5,
+        vx: 0,
+        vz: 0,
+        baseScale: 0.55,
+        maxScale: 2.3,
+      });
+    }
 
     // Pooled Ambient Water Surface Rings for Migrating Fish & Predator Hunting Splashes
     this.ambientRingGeo = new THREE.RingGeometry(0.18, 0.255, 28);
@@ -2384,6 +2475,298 @@ export class FishingWorld3D {
     }
   }
 
+  private sampleBoatLocalWaveY(
+    bx: number,
+    bz: number,
+    cb: number,
+    sb: number,
+    uAmp: number,
+    uWind: number,
+    lx: number,
+    lz: number,
+  ): number {
+    const wx = bx + lx * cb + lz * sb;
+    const wz = bz - lx * sb + lz * cb;
+    const shoreDist = Math.max(0, -lakeSignedLandDist(wx, wz));
+    const shoreDamp = THREE.MathUtils.smoothstep(shoreDist, 0.35, 9.5);
+    return sampleWaterWaveHeight(wx, wz, this.elapsed, uAmp, uWind, shoreDamp);
+  }
+
+  private spawnBoatSprayDrop(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    life: number,
+  ): void {
+    const idx = this.boatSprayCursor;
+    this.boatSprayCursor = (this.boatSprayCursor + 1) % this.boatSprayCount;
+    this.boatSprayPositions[idx * 3] = x;
+    this.boatSprayPositions[idx * 3 + 1] = y;
+    this.boatSprayPositions[idx * 3 + 2] = z;
+    this.boatSprayVelocities[idx * 3] = vx;
+    this.boatSprayVelocities[idx * 3 + 1] = vy;
+    this.boatSprayVelocities[idx * 3 + 2] = vz;
+    this.boatSprayLife[idx] = life;
+    this.boatSprayMaxLife[idx] = life;
+  }
+
+  private emitBoatSprayLocal(
+    bx: number,
+    by: number,
+    bz: number,
+    cb: number,
+    sb: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    lvx: number,
+    lvy: number,
+    lvz: number,
+    spread: number,
+    lifeBase: number,
+  ): void {
+    const jx = (Math.random() - 0.5) * 0.14;
+    const jz = (Math.random() - 0.5) * 0.18;
+    const wx = bx + (lx + jx) * cb + (lz + jz) * sb;
+    const wz = bz - (lx + jx) * sb + (lz + jz) * cb;
+    const wy = by + ly + Math.random() * 0.06;
+
+    const svx = lvx + (Math.random() - 0.5) * spread;
+    const svy = lvy + Math.random() * spread * 0.85;
+    const svz = lvz + (Math.random() - 0.5) * spread;
+    const wvx = svx * cb + svz * sb;
+    const wvz = -svx * sb + svz * cb;
+    this.spawnBoatSprayDrop(wx, wy, wz, wvx, svy, wvz, lifeBase + Math.random() * 0.28);
+  }
+
+  private spawnBoatWakeFoam(
+    bx: number,
+    bz: number,
+    bYaw: number,
+    cb: number,
+    sb: number,
+    sideSign: number,
+    speedAbs: number,
+  ): void {
+    const slot = this.boatWakePuffs[this.boatWakeCursor];
+    this.boatWakeCursor = (this.boatWakeCursor + 1) % this.boatWakePuffs.length;
+    const lx = sideSign * 0.48;
+    const lz = -1.78;
+    const wx = bx + lx * cb + lz * sb;
+    const wz = bz - lx * sb + lz * cb;
+    const shoreDist = Math.max(0, -lakeSignedLandDist(wx, wz));
+    const shoreDamp = THREE.MathUtils.smoothstep(shoreDist, 0.35, 9.5);
+    const waveY = sampleWaterWaveHeight(
+      wx,
+      wz,
+      this.elapsed,
+      this.waterMat.uniforms.uWaveAmp.value,
+      this.waterMat.uniforms.uWindSpeed.value,
+      shoreDamp,
+    );
+
+    const speedNorm = THREE.MathUtils.clamp(speedAbs / 6.0, 0.2, 1.1);
+    const outSpeed = (0.55 + speedNorm * 0.72) * sideSign;
+    const backSpeed = -0.35 - speedNorm * 0.55;
+    slot.vx = outSpeed * cb + backSpeed * sb;
+    slot.vz = -outSpeed * sb + backSpeed * cb;
+    slot.age = 0;
+    slot.maxAge = 1.15 + speedNorm * 0.55;
+    slot.baseScale = 0.52 + speedNorm * 0.25;
+    slot.maxScale = 1.85 + speedNorm * 1.15;
+    slot.mesh.position.set(wx, waveY + 0.052, wz);
+    slot.mesh.rotation.z = bYaw + sideSign * 0.32 + (Math.random() - 0.5) * 0.2;
+    slot.mesh.scale.setScalar(slot.baseScale);
+    slot.mat.opacity = 0.38 + speedNorm * 0.16;
+    slot.mesh.visible = true;
+  }
+
+  private emitBoatMovementSpray(
+    dt: number,
+    speed: number,
+    turnRate: number,
+    waveAmp: number,
+    slamIntensity: number,
+  ): void {
+    const plan = computeBoatSprayPlan(speed, turnRate, waveAmp, slamIntensity, this.inBoat);
+    const bx = this.mooredBoat.position.x;
+    const by = this.mooredBoat.position.y;
+    const bz = this.mooredBoat.position.z;
+    const bYaw = this.mooredBoat.rotation.y;
+    const cb = Math.cos(bYaw);
+    const sb = Math.sin(bYaw);
+    let dirty = false;
+
+    // 1. Symmetrical bow V-spray sheets fanning outward from both shoulders
+    if (plan.bowRate > 0) {
+      this.boatBowSprayAccum += plan.bowRate * dt;
+      while (this.boatBowSprayAccum >= 1) {
+        this.boatBowSprayAccum -= 1;
+        this.emitBoatSprayLocal(
+          bx, by, bz, cb, sb,
+          0.32, 0.14, 1.56,
+          plan.bowSpeed * 1.05, 1.05 + plan.bowSpeed * 0.42, -0.35 * plan.bowSpeed,
+          0.55, 0.36,
+        );
+        this.emitBoatSprayLocal(
+          bx, by, bz, cb, sb,
+          -0.32, 0.14, 1.56,
+          -plan.bowSpeed * 1.05, 1.05 + plan.bowSpeed * 0.42, -0.35 * plan.bowSpeed,
+          0.55, 0.36,
+        );
+        dirty = true;
+      }
+    } else {
+      this.boatBowSprayAccum = 0;
+    }
+
+    // 2. Churning stern wake spray behind transom
+    if (plan.sternRate > 0) {
+      this.boatSternSprayAccum += plan.sternRate * dt;
+      while (this.boatSternSprayAccum >= 1) {
+        this.boatSternSprayAccum -= 1;
+        const side = (Math.random() - 0.5) * 0.85;
+        this.emitBoatSprayLocal(
+          bx, by, bz, cb, sb,
+          side, 0.08, -1.9,
+          side * 0.85, 0.72 + plan.sternSpeed * 0.34, -plan.sternSpeed * 0.65,
+          0.42, 0.34,
+        );
+        dirty = true;
+      }
+    } else {
+      this.boatSternSprayAccum = 0;
+    }
+
+    // 3. Lateral chine spray when carving turns across waves
+    if (plan.sideStarboardRate > 0) {
+      this.boatSideStarboardAccum += plan.sideStarboardRate * dt;
+      while (this.boatSideStarboardAccum >= 1) {
+        this.boatSideStarboardAccum -= 1;
+        this.emitBoatSprayLocal(
+          bx, by, bz, cb, sb,
+          0.74, 0.12, 0.25 + (Math.random() - 0.5) * 1.2,
+          plan.sideSpeed * 1.15, 1.1 + plan.sideSpeed * 0.35, -0.22,
+          0.48, 0.38,
+        );
+        dirty = true;
+      }
+    } else {
+      this.boatSideStarboardAccum = 0;
+    }
+    if (plan.sidePortRate > 0) {
+      this.boatSidePortAccum += plan.sidePortRate * dt;
+      while (this.boatSidePortAccum >= 1) {
+        this.boatSidePortAccum -= 1;
+        this.emitBoatSprayLocal(
+          bx, by, bz, cb, sb,
+          -0.74, 0.12, 0.25 + (Math.random() - 0.5) * 1.2,
+          -plan.sideSpeed * 1.15, 1.1 + plan.sideSpeed * 0.35, -0.22,
+          0.48, 0.38,
+        );
+        dirty = true;
+      }
+    } else {
+      this.boatSidePortAccum = 0;
+    }
+
+    // 4. Bow wave-slam burst when slamming down into a steep crest
+    if (plan.slamBurst > 0) {
+      const burstCount = Math.round(8 + plan.slamBurst * 16);
+      for (let k = 0; k < burstCount; k++) {
+        const sideSign = k % 2 === 0 ? 1 : -1;
+        const speedMag = 1.4 + plan.slamBurst * 2.1;
+        this.emitBoatSprayLocal(
+          bx, by, bz, cb, sb,
+          sideSign * (0.24 + Math.random() * 0.24),
+          0.16,
+          1.45 + (Math.random() - 0.5) * 0.35,
+          sideSign * speedMag * (0.75 + Math.random() * 0.55),
+          1.55 + plan.slamBurst * 1.65,
+          (Math.random() - 0.35) * 0.9,
+          0.7,
+          0.45,
+        );
+      }
+      this.spawnSurfaceActivity(
+        'fish_ring',
+        bx + 1.55 * sb,
+        bz + 1.55 * cb,
+        0.55 + plan.slamBurst * 0.65,
+      );
+      dirty = true;
+    }
+
+    // 5. Soft white V-wake foam puffs drifting outward behind transom
+    if (plan.wakeFoamRate > 0) {
+      this.boatWakeFoamAccum += plan.wakeFoamRate * dt;
+      while (this.boatWakeFoamAccum >= 1) {
+        this.boatWakeFoamAccum -= 1;
+        this.spawnBoatWakeFoam(bx, bz, bYaw, cb, sb, 1, Math.abs(speed));
+        this.spawnBoatWakeFoam(bx, bz, bYaw, cb, sb, -1, Math.abs(speed));
+      }
+    } else {
+      this.boatWakeFoamAccum = 0;
+    }
+
+    if (dirty) {
+      this.boatSprayPoints.geometry.attributes.position.needsUpdate = true;
+    }
+  }
+
+  private updateBoatSprayAndWake(dt: number): void {
+    let anyActive = false;
+    const windDriftX = Math.cos(this.elapsed * 0.25) * this.currentWeather.windSpeedMs * 0.08;
+    const windDriftZ = Math.sin(this.elapsed * 0.25) * this.currentWeather.windSpeedMs * 0.08;
+    for (let i = 0; i < this.boatSprayCount; i++) {
+      if (this.boatSprayLife[i] <= 0) continue;
+      anyActive = true;
+      this.boatSprayLife[i] -= dt;
+      if (this.boatSprayLife[i] <= 0) {
+        this.boatSprayPositions[i * 3 + 1] = -25;
+        continue;
+      }
+      // Gravity + gentle air drag + wind push for crisp arcing mist droplets
+      const drag = Math.exp(-1.45 * dt);
+      this.boatSprayVelocities[i * 3] = this.boatSprayVelocities[i * 3] * drag + windDriftX * dt;
+      this.boatSprayVelocities[i * 3 + 1] -= 8.8 * dt;
+      this.boatSprayVelocities[i * 3 + 2] = this.boatSprayVelocities[i * 3 + 2] * drag + windDriftZ * dt;
+      this.boatSprayPositions[i * 3] += this.boatSprayVelocities[i * 3] * dt;
+      this.boatSprayPositions[i * 3 + 1] += this.boatSprayVelocities[i * 3 + 1] * dt;
+      this.boatSprayPositions[i * 3 + 2] += this.boatSprayVelocities[i * 3 + 2] * dt;
+      if (this.boatSprayPositions[i * 3 + 1] < 0.01) {
+        this.boatSprayLife[i] = 0;
+        this.boatSprayPositions[i * 3 + 1] = -25;
+      }
+    }
+    if (anyActive) {
+      this.boatSprayPoints.geometry.attributes.position.needsUpdate = true;
+    }
+
+    for (let i = 0; i < this.boatWakePuffs.length; i++) {
+      const slot = this.boatWakePuffs[i];
+      if (slot.age >= slot.maxAge) continue;
+      slot.age += dt;
+      if (slot.age >= slot.maxAge) {
+        slot.mesh.visible = false;
+        continue;
+      }
+      const t = slot.age / slot.maxAge;
+      const easeOut = 1 - Math.pow(1 - t, 2.0);
+      slot.mesh.position.x += slot.vx * dt;
+      slot.mesh.position.z += slot.vz * dt;
+      slot.vx *= Math.exp(-1.1 * dt);
+      slot.vz *= Math.exp(-1.1 * dt);
+      slot.mesh.scale.setScalar(slot.baseScale + easeOut * (slot.maxScale - slot.baseScale));
+      const fadeIn = Math.min(1, t * 5.0);
+      const fadeOut = Math.pow(1 - t, 1.45);
+      slot.mat.opacity = 0.42 * fadeIn * fadeOut;
+    }
+  }
+
   public setInputState(partial: Partial<WorldInputState>): void {
     Object.assign(this.input, partial);
   }
@@ -2531,6 +2914,11 @@ export class FishingWorld3D {
     this.container.dataset.graphicsQuality = quality;
   }
 
+  public setBobberAmpuleMode(mode: BobberAmpuleMode): void {
+    this.bobberAmpuleMode = mode;
+    this.container.dataset.bobberAmpule = mode;
+  }
+
   public setRenderPaused(paused: boolean): void {
     this.renderPaused = paused;
     if (!paused) {
@@ -2547,8 +2935,11 @@ export class FishingWorld3D {
     if (inBoat && !wasInBoat) {
       // Board moored boat right beside the pier
       this.boatSpeed = 0;
+      this.boatTurnRate = 0;
       this.boatHeading = Math.PI;
-      this.mooredBoat.position.set(this.mooredBoat.position.x, -0.03, Math.min(-14.5, this.mooredBoat.position.z));
+      this.lastBoatSlamIntensity = 0;
+      this.mooredBoat.position.set(this.mooredBoat.position.x, 0.03, Math.min(-14.5, this.mooredBoat.position.z));
+      resetBoatSpringState(this.boatSpring, 0.03);
       this.anglerPos.set(this.mooredBoat.position.x, 0.065, this.mooredBoat.position.z);
       this.anglerYaw = Math.PI;
       this.anglerVelX = 0;
@@ -2556,8 +2947,11 @@ export class FishingWorld3D {
     } else if (!inBoat && wasInBoat) {
       // Step safely back onto the pier & moor the boat beside it
       this.boatSpeed = 0;
+      this.boatTurnRate = 0;
+      this.lastBoatSlamIntensity = 0;
       this.mooredBoat.position.set(-5.2, 0.04, -13.4);
       this.mooredBoat.rotation.y = -2.45;
+      resetBoatSpringState(this.boatSpring, 0.04);
       this.anglerPos.set(0, PIER_DECK_Y, -7.8);
       this.anglerYaw = Math.PI;
       this.anglerVelX = 0;
@@ -5006,7 +5400,7 @@ export class FishingWorld3D {
   private updateFishingScene(dt: number): void {
     const sync = this.fishingSync;
 
-    // Wave-synced 4-point Gerstner buoyancy on the wooden rowboat so hull rides atop crests
+    // Second-order spring buoyancy driven by 7-point Gerstner wave sampling across hull footprint
     const bx = this.mooredBoat.position.x;
     const bz = this.mooredBoat.position.z;
     const bYaw = this.mooredBoat.rotation.y;
@@ -5014,27 +5408,35 @@ export class FishingWorld3D {
     const sb = Math.sin(bYaw);
     const uAmp = this.waterMat.uniforms.uWaveAmp.value;
     const uWind = this.waterMat.uniforms.uWindSpeed.value;
-    const sampleYAtLocal = (lx: number, lz: number) => {
-      const wx = bx + lx * cb + lz * sb;
-      const wz = bz - lx * sb + lz * cb;
-      const shoreDist = Math.max(0, -lakeSignedLandDist(wx, wz));
-      const shoreDamp = THREE.MathUtils.smoothstep(shoreDist, 0.35, 9.5);
-      return sampleWaterWaveHeight(wx, wz, this.elapsed, uAmp, uWind, shoreDamp);
-    };
-    const centerY = sampleYAtLocal(0, 0);
-    const bowY = sampleYAtLocal(0, 1.55);
-    const sternY = sampleYAtLocal(0, -1.55);
-    const plusXY = sampleYAtLocal(0.62, 0);
-    const minusXY = sampleYAtLocal(-0.62, 0);
-    const avgWaterY = (centerY * 2 + bowY + sternY + plusXY + minusXY) / 6;
-    const targetBoatY = avgWaterY - 0.03;
-    const targetPitch = THREE.MathUtils.clamp(-Math.atan2(bowY - sternY, 3.1) * 0.78, -0.11, 0.11);
-    const targetRoll = THREE.MathUtils.clamp(Math.atan2(plusXY - minusXY, 1.24) * 0.72, -0.12, 0.12);
-
-    this.mooredBoat.position.y = THREE.MathUtils.damp(this.mooredBoat.position.y, targetBoatY, 7.2, dt);
-    this.mooredBoat.rotation.x = THREE.MathUtils.damp(this.mooredBoat.rotation.x, targetPitch, 6.2, dt);
-    this.mooredBoat.rotation.z = THREE.MathUtils.damp(this.mooredBoat.rotation.z, targetRoll, 6.2, dt);
+    const boatPhys = stepBoatWavePhysics(
+      this.boatSpring,
+      {
+        centerY: this.sampleBoatLocalWaveY(bx, bz, cb, sb, uAmp, uWind, 0, 0),
+        bowY: this.sampleBoatLocalWaveY(bx, bz, cb, sb, uAmp, uWind, 0, 1.68),
+        sternY: this.sampleBoatLocalWaveY(bx, bz, cb, sb, uAmp, uWind, 0, -1.68),
+        bowPortY: this.sampleBoatLocalWaveY(bx, bz, cb, sb, uAmp, uWind, -0.5, 1.05),
+        bowStarboardY: this.sampleBoatLocalWaveY(bx, bz, cb, sb, uAmp, uWind, 0.5, 1.05),
+        sternPortY: this.sampleBoatLocalWaveY(bx, bz, cb, sb, uAmp, uWind, -0.58, -1.25),
+        sternStarboardY: this.sampleBoatLocalWaveY(bx, bz, cb, sb, uAmp, uWind, 0.58, -1.25),
+      },
+      {
+        dt,
+        elapsed: this.elapsed,
+        speed: this.inBoat && !this.boatAnchored ? this.boatSpeed : 0,
+        turnRate: this.inBoat && !this.boatAnchored ? this.boatTurnRate : 0,
+        waveAmp: uAmp,
+        windSpeed: uWind,
+        inBoat: this.inBoat,
+      },
+    );
+    this.lastBoatSlamIntensity = boatPhys.slamIntensity;
+    this.mooredBoat.position.y = boatPhys.heave;
+    this.mooredBoat.rotation.x = boatPhys.pitch;
+    this.mooredBoat.rotation.z = boatPhys.roll;
     this.mooredBoat.updateMatrixWorld(true);
+    if (!this.inBoat && boatPhys.slamIntensity > 0.28 && this.mooredBoat.visible) {
+      this.emitBoatMovementSpray(dt, 0, 0, uAmp, boatPhys.slamIntensity * 0.55);
+    }
 
     // Sync exact boat footprint mask so water shader never bleeds into the wooden bilge interior
     this.waterMat.uniforms.uBoatPos.value.set(bx, bz);
@@ -5228,13 +5630,15 @@ export class FishingWorld3D {
       this.lookYawOffset = THREE.MathUtils.damp(this.lookYawOffset, 0, 8, dt);
 
       if (this.inBoat && !this.boatAnchored) {
-        // Row/pilot the rented fishing boat smoothly across the lake inside water bounds
+        // Row/pilot the rented fishing boat smoothly across the lake with inertia, heel, and bow/stern spray
         const maxBoatSpeed = 6.4;
         const turnInput = Math.abs(this.input.moveX) > 0.05 ? this.input.moveX : 0;
         const thrustInput = Math.abs(this.input.moveY) > 0.05 ? this.input.moveY : 0;
-        this.boatHeading -= turnInput * 1.45 * dt;
+        this.boatTurnRate = THREE.MathUtils.damp(this.boatTurnRate, turnInput * 1.48, 6.8, dt);
+        this.boatHeading -= this.boatTurnRate * dt;
         const targetSpeed = thrustInput * maxBoatSpeed;
-        this.boatSpeed = THREE.MathUtils.damp(this.boatSpeed, targetSpeed, 2.8, dt);
+        const speedDamp = Math.abs(thrustInput) > 0.05 ? 2.25 : 1.75;
+        this.boatSpeed = THREE.MathUtils.damp(this.boatSpeed, targetSpeed, speedDamp, dt);
 
         const nextBX = this.mooredBoat.position.x + Math.sin(this.boatHeading) * this.boatSpeed * dt;
         const nextBZ = this.mooredBoat.position.z + Math.cos(this.boatHeading) * this.boatSpeed * dt;
@@ -5255,18 +5659,27 @@ export class FishingWorld3D {
         this.anglerYaw = this.boatHeading;
         walkSpeed = 0;
         strafeSpeed = 0;
+
+        this.emitBoatMovementSpray(
+          dt,
+          this.boatSpeed,
+          this.boatTurnRate,
+          this.waterMat.uniforms.uWaveAmp.value,
+          this.lastBoatSlamIntensity,
+        );
         this.boatWakeTimer -= dt;
-        if (Math.abs(this.boatSpeed) > 0.8 && this.boatWakeTimer <= 0) {
-          this.boatWakeTimer = 0.26;
+        if (Math.abs(this.boatSpeed) > 0.85 && this.boatWakeTimer <= 0) {
+          this.boatWakeTimer = 0.28;
           this.spawnSurfaceActivity(
             'fish_ring',
-            this.mooredBoat.position.x - Math.sin(this.boatHeading) * 1.9,
-            this.mooredBoat.position.z - Math.cos(this.boatHeading) * 1.9,
-            0.75,
+            this.mooredBoat.position.x - Math.sin(this.boatHeading) * 2.05,
+            this.mooredBoat.position.z - Math.cos(this.boatHeading) * 2.05,
+            0.65 + Math.min(0.6, Math.abs(this.boatSpeed) * 0.08),
           );
         }
       } else if (this.inBoat && this.boatAnchored) {
         // Seated & anchored in boat: track exact world bench position so rocking hull never clips angler!
+        this.boatTurnRate = THREE.MathUtils.damp(this.boatTurnRate, 0, 8, dt);
         this.mooredBoat.updateMatrixWorld(true);
         this._boatSeatWorld.copy(this._boatSeatLocal);
         this.mooredBoat.localToWorld(this._boatSeatWorld);
@@ -5275,6 +5688,15 @@ export class FishingWorld3D {
         this.anglerVelZ = 0;
         walkSpeed = 0;
         strafeSpeed = 0;
+        if (this.lastBoatSlamIntensity > 0.16) {
+          this.emitBoatMovementSpray(
+            dt,
+            0,
+            0,
+            this.waterMat.uniforms.uWaveAmp.value,
+            this.lastBoatSlamIntensity,
+          );
+        }
       } else {
         // Smooth human walking inertia (natural start acceleration & gentle foot-plant deceleration)
         const moveSpeed = 3.75;
@@ -5673,9 +6095,10 @@ export class FishingWorld3D {
           14,
           dt,
         );
-        // Night firefly stick («светлячок») pulsing glow on bobber antenna
+        // Night firefly ampule («светлячок») controlled by weather/time setting (off / auto / on)
         const firefly = this.angler.bobberMesh.userData.firefly as
           | {
+              tip?: THREE.Mesh;
               mat: THREE.MeshStandardMaterial;
               haloMat: THREE.MeshBasicMaterial;
               halo: THREE.Mesh;
@@ -5691,20 +6114,38 @@ export class FishingWorld3D {
                 ? (hr - 18.2) / 1.6
                 : hr <= 6.8
                   ? (6.8 - hr) / 1.4
-                  : 0.08;
+                  : 0.0;
+          const activeFactor =
+            this.bobberAmpuleMode === 'off'
+              ? 0.0
+              : this.bobberAmpuleMode === 'on'
+                ? Math.max(0.88, nightFactor)
+                : nightFactor;
+          const isLit = activeFactor > 0.02;
           const isBiting = sync.phase === 'biting';
-          const flicker = isBiting
-            ? 0.65 + 0.35 * Math.abs(Math.sin(this.elapsed * 16))
-            : 0.72 + 0.18 * Math.sin(this.elapsed * 4.1) + 0.1 * Math.sin(this.elapsed * 9.7);
-          const glow = nightFactor * flicker * (isBiting ? 1.85 : 1.0);
-          firefly.mat.emissive.setHex(isBiting ? 0xffae2b : 0x7cff38);
-          firefly.mat.emissiveIntensity = glow * 2.1;
-          firefly.haloMat.color.setHex(isBiting ? 0xffae2b : 0x8dff4f);
-          firefly.haloMat.opacity = Math.min(0.85, glow * 0.42);
-          const hs = 0.85 + glow * 0.45;
-          firefly.halo.scale.set(hs, hs, hs);
-          firefly.light.color.setHex(isBiting ? 0xffae2b : 0x88ff45);
-          firefly.light.intensity = glow * 1.15;
+          if (firefly.tip) firefly.tip.visible = true;
+          firefly.halo.visible = isLit;
+          if (isLit) {
+            const flicker = isBiting
+              ? 0.65 + 0.35 * Math.abs(Math.sin(this.elapsed * 16))
+              : 0.78 + 0.14 * Math.sin(this.elapsed * 4.1) + 0.08 * Math.sin(this.elapsed * 9.7);
+            const glow = activeFactor * flicker * (isBiting ? 1.85 : 1.05);
+            const hex = isBiting ? 0xffae2b : 0x7cff38;
+            firefly.mat.color.setHex(isBiting ? 0xffd07a : 0xa8ff6e);
+            firefly.mat.emissive.setHex(hex);
+            firefly.mat.emissiveIntensity = glow * 2.4;
+            firefly.haloMat.color.setHex(isBiting ? 0xffae2b : 0x8dff4f);
+            firefly.haloMat.opacity = Math.min(0.88, glow * 0.48);
+            const hs = 0.88 + glow * 0.48;
+            firefly.halo.scale.set(hs, hs, hs);
+            firefly.light.color.setHex(isBiting ? 0xffae2b : 0x88ff45);
+            firefly.light.intensity = glow * 1.35;
+          } else {
+            firefly.mat.color.setHex(0x4b5f4a);
+            firefly.mat.emissiveIntensity = 0.0;
+            firefly.haloMat.opacity = 0.0;
+            firefly.light.intensity = 0.0;
+          }
         }
       }
 
@@ -6542,6 +6983,7 @@ export class FishingWorld3D {
           this.updateFishingScene(fixedDt);
           this.updateAmbientWildlife(fixedDt);
           this.updateSplashParticles(fixedDt);
+          this.updateBoatSprayAndWake(fixedDt);
           this.updateAmbientRings(fixedDt);
         } else if (this.sceneMode === 'spearfishing') {
           this.updateSpearfishingScene(fixedDt);
@@ -6713,6 +7155,13 @@ export class FishingWorld3D {
     }
     this.splashPoints.geometry.dispose();
     (this.splashPoints.material as THREE.Material).dispose();
+    this.boatSprayPoints.geometry.dispose();
+    (this.boatSprayPoints.material as THREE.Material).dispose();
+    this.boatWakePuffGeo.dispose();
+    for (const slot of this.boatWakePuffs) {
+      slot.mat.dispose();
+    }
+    this.boatWakePuffs = [];
     this.headlampBeamMesh.geometry.dispose();
     this.headlampBeamMat.dispose();
     this.secondaryLine.geometry.dispose();

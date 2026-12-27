@@ -2,7 +2,14 @@ import { Home, Play, RotateCcw, Settings, Volume2, VolumeX, Wrench } from 'lucid
 import { SEASONS, SEASON_LABELS, TIMES_OF_DAY, TIME_LABELS } from '../game/fishingEngine';
 import { AppUpdatePanel } from './AppUpdatePanel';
 import type { UpdateCheckStatus } from '../game/useAppUpdater';
-import type { GraphicsQuality, PlayerSaveState, Season, TimeOfDay, WeatherState } from '../game/types';
+import type {
+  BobberAmpuleMode,
+  GraphicsQuality,
+  PlayerSaveState,
+  Season,
+  TimeOfDay,
+  WeatherState,
+} from '../game/types';
 
 interface PauseModalProps {
   weather: WeatherState;
@@ -19,6 +26,8 @@ interface PauseModalProps {
   onResume: () => void;
   onChangeSeason: (season: Season) => void;
   onChangeTime: (time: TimeOfDay) => void;
+  bobberAmpuleMode?: BobberAmpuleMode;
+  onChangeBobberAmpuleMode?: (mode: BobberAmpuleMode) => void;
   onReturnTitle: () => void;
   onResetSave: () => void;
   save?: PlayerSaveState;
@@ -55,6 +64,8 @@ export function PauseModal({
   onResume,
   onChangeSeason,
   onChangeTime,
+  bobberAmpuleMode = 'auto',
+  onChangeBobberAmpuleMode,
   onReturnTitle,
   onResetSave,
   save,
@@ -285,8 +296,15 @@ export function PauseModal({
           </button>
         )}
 
-        {/* Season & Time of Day Selector */}
-        <div className="space-y-3 mb-5">
+        {/* Season, Weather & Time of Day Settings */}
+        <div
+          data-testid="pause-weather-time-section"
+          className="space-y-3 mb-5 p-3.5 rounded-xl bg-[#0e1914]/90 border border-white/10"
+        >
+          <div className="text-xs font-bold uppercase tracking-wider text-[#e8bc5c]">
+            Погода и время суток
+          </div>
+
           <div>
             <div className="text-xs font-semibold text-[#c5d6c8] mb-1.5">Время года</div>
             <div className="grid grid-cols-4 gap-1.5">
@@ -326,6 +344,46 @@ export function PauseModal({
               ))}
             </div>
           </div>
+
+          {onChangeBobberAmpuleMode && (
+            <div className="pt-2 border-t border-white/10">
+              <div className="text-xs font-semibold text-[#c5d6c8] mb-1.5">
+                Светящиеся ампулы на поплавках
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'off', label: 'Выкл' },
+                    { id: 'auto', label: 'Авто (ночь)' },
+                    { id: 'on', label: 'Вкл' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`pause-ampule-${opt.id}`}
+                    onClick={() => onChangeBobberAmpuleMode(opt.id)}
+                    className={`py-2 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                      bobberAmpuleMode === opt.id
+                        ? opt.id === 'off'
+                          ? 'bg-[#3b4a42] text-white'
+                          : 'bg-[#5ec243] text-[#0c1a0a]'
+                        : 'bg-[#121e19] text-[#bfd1c2] hover:bg-[#1b2c25]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-[#9bb1a0] mt-1.5 leading-snug">
+                {bobberAmpuleMode === 'off'
+                  ? 'Светлячок погашен — поплавок виден только по силуэту и бликам.'
+                  : bobberAmpuleMode === 'on'
+                    ? 'Светящаяся ампула горит всегда (удобно ночью, в туман и в дождь).'
+                    : 'Ампула автоматически загорается в сумерках и ночью, при поклёвке мигает оранжевым.'}
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="space-y-2.5">

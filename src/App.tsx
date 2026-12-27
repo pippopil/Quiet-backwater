@@ -141,7 +141,7 @@ import {
   stepTipUps,
   stepWarmthLevel,
 } from './game/iceFishing';
-import type { ActiveNodderRod, AugerDiameterMm } from './game/types';
+import type { ActiveNodderRod, AugerDiameterMm, BobberAmpuleMode } from './game/types';
 import {
   canAccessSpearfishing,
   createSpearfishingCatch,
@@ -570,6 +570,10 @@ export default function App() {
   useEffect(() => {
     soundEngine.setVoiceEnabled(save.anglerVoiceEnabled !== false);
   }, [save.anglerVoiceEnabled]);
+
+  useEffect(() => {
+    worldRef.current?.setBobberAmpuleMode(save.bobberAmpuleMode ?? 'auto');
+  }, [save.bobberAmpuleMode]);
 
   // Continuous seasonal & time-of-day nature soundscape + live echo sounder scan updates
   useEffect(() => {
@@ -1008,6 +1012,7 @@ export default function App() {
     world.setGraphicsQuality(initial.graphicsQuality ?? 'balanced');
     world.setSceneMode(sceneModeRef.current);
     world.setTouchSensitivity(initial.touchSensitivity ?? 0.65);
+    world.setBobberAmpuleMode(initial.bobberAmpuleMode ?? 'auto');
     world.setVehicleDamage(
       initial.vehicleDamage?.[initial.selectedVehicleId] ?? createHealthyVehicleDamage(),
     );
@@ -3539,6 +3544,18 @@ export default function App() {
     }));
   };
 
+  const handleChangeBobberAmpuleMode = (mode: BobberAmpuleMode) => {
+    worldRef.current?.setBobberAmpuleMode(mode);
+    setSave((prev) => ({ ...prev, bobberAmpuleMode: mode }));
+    const label =
+      mode === 'off'
+        ? 'Светящиеся ампулы на поплавках выключены.'
+        : mode === 'on'
+          ? 'Светящиеся ампулы на поплавках включены постоянно.'
+          : 'Ампулы на поплавках: авторежим для сумерек и ночи.';
+    showToast(label, 2000);
+  };
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0d1512]">
       {/* Isolated Full-Viewport 3D WebGL Canvas Mount */}
@@ -3677,6 +3694,7 @@ export default function App() {
           onCheckFlaggedTipUp={handleCheckFlaggedTipUp}
           onPlaceCrayfishTrap={handlePlaceCrayfishTrap}
           onCheckReadyCrayfishTrap={handleCheckReadyCrayfishTrap}
+          onChangeBobberAmpuleMode={handleChangeBobberAmpuleMode}
           onGoHome={handleGoHome}
           onMoveInput={(x, y) => worldRef.current?.setInputState({ moveX: x, moveY: y })}
           onPrimaryActionDown={handlePrimaryActionDown}
@@ -3877,6 +3895,8 @@ export default function App() {
           onResume={() => setShellState('playing')}
           onChangeSeason={handleChangeSeason}
           onChangeTime={handleChangeTime}
+          bobberAmpuleMode={save.bobberAmpuleMode ?? 'auto'}
+          onChangeBobberAmpuleMode={handleChangeBobberAmpuleMode}
           onReturnTitle={() => {
             soundEngine.stopEngine();
             setHubTab(null);

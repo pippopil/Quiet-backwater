@@ -1144,10 +1144,10 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     roughness: 0.18,
   });
   const fireflyTip = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.015, 0.048, 4, 8),
+    new THREE.CapsuleGeometry(0.016, 0.056, 4, 8),
     fireflyMat,
   );
-  fireflyTip.position.y = 0.34;
+  fireflyTip.position.y = 0.345;
   const fireflyHaloMat = new THREE.MeshBasicMaterial({
     color: 0x8dff4f,
     transparent: true,
@@ -1155,11 +1155,12 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const fireflyHalo = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), fireflyHaloMat);
-  fireflyHalo.position.y = 0.34;
-  const fireflyLight = new THREE.PointLight(0x88ff45, 0.0, 5.2, 2.0);
-  fireflyLight.position.y = 0.36;
+  const fireflyHalo = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), fireflyHaloMat);
+  fireflyHalo.position.y = 0.345;
+  const fireflyLight = new THREE.PointLight(0x88ff45, 0.0, 5.8, 1.9);
+  fireflyLight.position.y = 0.37;
   bobberMesh.userData.firefly = {
+    tip: fireflyTip,
     mat: fireflyMat,
     haloMat: fireflyHaloMat,
     halo: fireflyHalo,

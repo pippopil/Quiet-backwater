@@ -69,6 +69,7 @@ import type { SpotActivityEvaluation, WaterZoneEvaluation } from '../game/fishMi
 import type {
   ActiveFightState,
   ActiveNodderRod,
+  BobberAmpuleMode,
   CameraMode,
   FishingPhase,
   PlayerSaveState,
@@ -521,6 +522,7 @@ interface FishingHudProps {
   onChangeSpinningStyle: (style: SpinningRetrieveStyle) => void;
   onConfirmTackle: (payload: TackleConfirmPayload) => void;
   onAdvanceTime: () => void;
+  onChangeBobberAmpuleMode?: (mode: BobberAmpuleMode) => void;
 }
 
 export function FishingHud({
@@ -606,6 +608,7 @@ export function FishingHud({
   onChangeSpinningStyle,
   onConfirmTackle,
   onAdvanceTime,
+  onChangeBobberAmpuleMode,
 }: FishingHudProps) {
   const [tackleOpen, setTackleOpen] = useState(false);
   const [tipUpPickerOpen, setTipUpPickerOpen] = useState(false);
@@ -938,6 +941,51 @@ export function FishingHud({
                 <div className="text-[10px] font-mono-num text-[#8ad8ec] flex items-center justify-between gap-2 pt-1 border-t border-white/10">
                   <span>{currentZoneLabel || 'Течение реки'}</span>
                   <span>{currentSpeed.toFixed(1)} м/с</span>
+                </div>
+              )}
+              {onChangeBobberAmpuleMode && (
+                <div className="pt-1.5 border-t border-white/10 space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-[#bfd2c3]">
+                    <span>Ампула на поплавке</span>
+                    <span className="font-semibold text-[#9ef27a]">
+                      {(save.bobberAmpuleMode ?? 'auto') === 'off'
+                        ? 'Выкл'
+                        : (save.bobberAmpuleMode ?? 'auto') === 'on'
+                          ? 'Вкл'
+                          : 'Ночь'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'off', label: 'Выкл' },
+                        { id: 'auto', label: 'Ночь' },
+                        { id: 'on', label: 'Вкл' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (save.bobberAmpuleMode ?? 'auto') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`hud-ampule-${opt.id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onChangeBobberAmpuleMode(opt.id);
+                          }}
+                          className={`py-1 px-1.5 rounded-md text-[10px] font-semibold cursor-pointer ${
+                            active
+                              ? opt.id === 'off'
+                                ? 'bg-[#3b4a42] text-white'
+                                : 'bg-[#5ec243] text-[#0c1a0a]'
+                              : 'bg-black/30 text-[#b7cbbd] hover:bg-white/10'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>

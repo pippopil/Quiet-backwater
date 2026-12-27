@@ -28,6 +28,7 @@ export type VehicleClass = 'sedan' | 'offroad' | 'swamp_buggy' | 'hovercraft';
 export type TerrainType = 'asphalt' | 'dirt' | 'mud' | 'swamp' | 'ice_water';
 
 export type GraphicsQuality = 'eco' | 'balanced' | 'high';
+export type BobberAmpuleMode = 'off' | 'auto' | 'on';
 export type CameraMode = 'first_person' | 'third_person';
 export type SceneMode = 'home' | 'fishing' | 'driving' | 'spearfishing';
 export type AppShellState = 'title' | 'playing' | 'paused';
@@ -785,6 +786,7 @@ export interface PlayerSaveState {
   ownedEchoSounderIds?: string[];
   equippedEchoSounderId?: string;
   anglerVoiceEnabled?: boolean;
+  bobberAmpuleMode?: BobberAmpuleMode;
   claimedAchievementIds?: string[];
   totalCrayfishCaught?: number;
   tournamentState?: TournamentSaveState;

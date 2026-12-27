@@ -103,6 +103,7 @@ export function createInitialSaveState(): PlayerSaveState {
     totalCrayfishCaught: 0,
     claimedAchievementIds: [],
     anglerVoiceEnabled: true,
+    bobberAmpuleMode: 'auto',
     updateSchemaVersion: SAVE_SCHEMA_VERSION,
   };
 }
@@ -124,6 +125,12 @@ export function normalizeSaveState(parsed: Partial<PlayerSaveState>): PlayerSave
       parsed.graphicsQuality === 'high'
         ? parsed.graphicsQuality
         : initial.graphicsQuality,
+    bobberAmpuleMode:
+      parsed.bobberAmpuleMode === 'off' ||
+      parsed.bobberAmpuleMode === 'auto' ||
+      parsed.bobberAmpuleMode === 'on'
+        ? parsed.bobberAmpuleMode
+        : initial.bobberAmpuleMode,
     spearfishingGearOwned: Boolean(parsed.spearfishingGearOwned),
     ownedSpearfishingGearIds: Array.isArray(parsed.ownedSpearfishingGearIds)
       ? parsed.ownedSpearfishingGearIds
