@@ -22,6 +22,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Setup Java 21 (for Android Gradle)
         uses: actions/setup-java@v4
@@ -32,11 +33,7 @@ jobs:
       - name: Install dependencies & resolve release version
         id: meta
         run: |
-          if [ -f "package-lock.json" ]; then
-            npm ci --legacy-peer-deps || npm install --legacy-peer-deps
-          else
-            npm install --legacy-peer-deps
-          fi
+          npm ci --legacy-peer-deps || npm install --legacy-peer-deps
           APP_VERSION=$(node -e "const fs=require('fs');const s=fs.readFileSync('src/game/appUpdate.ts','utf8');const m=s.match(/APP_VERSION\s*=\s*['\"]([^'\"]+)['\"]/);if(!m)throw new Error('APP_VERSION not found');console.log(m[1]);")
           FULL_VERSION="${APP_VERSION}.${{ github.run_number }}"
           echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
@@ -93,7 +90,7 @@ jobs:
             echo "key_alias=tikhaya_release" >> "$GITHUB_OUTPUT"
             echo "key_pass=$GEN_PASS" >> "$GITHUB_OUTPUT"
             echo "persistent=false" >> "$GITHUB_OUTPUT"
-            echo "No ANDROID_KEYSTORE_BASE64 secret found; generated valid ephemeral RSA-2048 JKS keystore."
+            echo "No ANDROID_KEYSTORE_BASE64 secret found; generated ephemeral RSA-2048 JKS keystore."
           fi
 
       - name: Install Pillow for launcher icon generation
@@ -101,7 +98,6 @@ jobs:
 
       - name: Build & sign Player and DEV APKs
         env:
-          APP_VERSION: ${{ steps.meta.outputs.app_version }}
           FULL_VERSION: ${{ steps.meta.outputs.full_version }}
           RUN_NUMBER: ${{ github.run_number }}
           GH_REPO: ${{ github.repository }}
@@ -121,385 +117,22 @@ jobs:
             local APP_NAME="$3"
             local APK_FILE="$4"
 
-            echo "========================================"
-            echo "Building edition: $EDITION ($APP_ID)"
-            echo "Output: $APK_FILE"
-            echo "========================================"
-
-            # 1. Build web bundle for this edition with real repo & build number baked in
+            echo "=== Building edition: $EDITION ($APP_ID) -> $APK_FILE ==="
             rm -rf dist
             VITE_APP_EDITION="$EDITION" \
             GITHUB_RUN_NUMBER="$RUN_NUMBER" \
             GITHUB_REPOSITORY="$GH_REPO" \
             npm run build
 
-            # 2. Write edition-specific Capacitor config
-            node -e "
-              const fs = require('fs');
-              const cfg = JSON.parse(fs.readFileSync('$RUNNER_TEMP/capacitor.config.orig.json', 'utf8'));
-              cfg.appId = process.argv[1];
-              cfg.appName = process.argv[2];
-              fs.writeFileSync('capacitor.config.json', JSON.stringify(cfg, null, 2) + '\n');
-            " "$APP_ID" "$APP_NAME"
-
-            # 3. Fresh Android project sync for clean packageId & resources
+            node scripts/android/patch-android-project.mjs capacitor "$RUNNER_TEMP/capacitor.config.orig.json" "$APP_ID" "$APP_NAME"
             rm -rf android
             npx cap add android
             npx cap sync android
 
-            # 4. Patch build.gradle (strictly increasing versionCode, matching versionName, disable minify)
-            node -e "
-              const fs = require('fs');
-              const p = 'android/app/build.gradle';
-              let g = fs.readFileSync(p, 'utf8');
-              const vc = Number(process.argv[1]);
-              const vn = process.argv[2];
-              if (/versionCode\s+\d+/.test(g)) {
-                g = g.replace(/versionCode\s+\d+/, 'versionCode ' + vc);
-              } else {
-                throw new Error('Could not find versionCode in android/app/build.gradle');
-              }
-              if (/versionName\s+['\"][^'\"]+['\"]/.test(g)) {
-                g = g.replace(/versionName\s+['\"][^'\"]+['\"]/, 'versionName \"' + vn + '\"');
-              } else {
-                throw new Error('Could not find versionName in android/app/build.gradle');
-              }
-              g = g.replace(/minifyEnabled\s+true/g, 'minifyEnabled false');
-              fs.writeFileSync(p, g);
-              console.log('Patched build.gradle: versionCode=' + vc + ', versionName=' + vn);
-            " "$RUN_NUMBER" "$FULL_VERSION"
+            node scripts/android/patch-android-project.mjs android "$APP_ID" "$RUN_NUMBER" "$FULL_VERSION"
+            python3 scripts/android/generate-icons.py "$EDITION"
 
-            # 5. Ensure INTERNET and REQUEST_INSTALL_PACKAGES permissions are present for in-app GitHub Releases APK updater
-            node -e "
-              const fs = require('fs');
-              const p = 'android/app/src/main/AndroidManifest.xml';
-              let m = fs.readFileSync(p, 'utf8');
-              if (!m.includes('android.permission.INTERNET')) {
-                m = m.replace('<application', '    <uses-permission android:name=\"android.permission.INTERNET\" />\n\n    <application');
-                console.log('Added INTERNET permission to AndroidManifest.xml');
-              }
-              if (!m.includes('android.permission.REQUEST_INSTALL_PACKAGES')) {
-                m = m.replace('<application', '    <uses-permission android:name=\"android.permission.REQUEST_INSTALL_PACKAGES\" />\n\n    <application');
-                console.log('Added REQUEST_INSTALL_PACKAGES permission to AndroidManifest.xml');
-              }
-              fs.writeFileSync(p, m);
-            "
-
-            # 5b. Inject native Android TextToSpeech bridge (window.AndroidNativeTTS) so gruff Russian voice speaks reliably offline in WebView
-            python3 - "$APP_ID" << 'PYTTS'
-          import os, sys
-
-          app_id = sys.argv[1]
-          java_dir = os.path.join("android/app/src/main/java", *app_id.split("."))
-          main_act = os.path.join(java_dir, "MainActivity.java")
-          if not os.path.exists(main_act):
-            print(f"MainActivity.java not found at {main_act}, skipping TTS bridge.")
-            sys.exit(0)
-
-          code = f"""package {app_id};
-
-          import android.app.DownloadManager;
-          import android.content.BroadcastReceiver;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.IntentFilter;
-          import android.content.pm.PackageInfo;
-          import android.media.AudioAttributes;
-          import android.net.Uri;
-          import android.os.Build;
-          import android.os.Bundle;
-          import android.os.Environment;
-          import android.provider.Settings;
-          import android.speech.tts.TextToSpeech;
-          import android.webkit.JavascriptInterface;
-          import android.webkit.WebView;
-          import com.getcapacitor.BridgeActivity;
-          import java.util.Locale;
-
-          public class MainActivity extends BridgeActivity implements TextToSpeech.OnInitListener {{
-              private TextToSpeech tts;
-              private volatile boolean ttsReady = false;
-              private volatile long pendingDownloadId = -1L;
-              private BroadcastReceiver apkDownloadReceiver;
-
-              @Override
-              public void onCreate(Bundle savedInstanceState) {{
-                  super.onCreate(savedInstanceState);
-                  try {{
-                      tts = new TextToSpeech(getApplicationContext(), this);
-                      tts.setAudioAttributes(new AudioAttributes.Builder()
-                          .setUsage(AudioAttributes.USAGE_GAME)
-                          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                          .build());
-                  }} catch (Throwable ignored) {{}}
-                  registerApkDownloadReceiver();
-                  attachJsBridges();
-              }}
-
-              @Override
-              public void onStart() {{
-                  super.onStart();
-                  attachJsBridges();
-              }}
-
-              private void attachJsBridges() {{
-                  try {{
-                      if (this.bridge != null && this.bridge.getWebView() != null) {{
-                          WebView wv = this.bridge.getWebView();
-                          wv.addJavascriptInterface(new NativeTtsBridge(), "AndroidNativeTTS");
-                          wv.addJavascriptInterface(new NativeAppUpdaterBridge(), "AndroidAppUpdater");
-                      }}
-                  }} catch (Throwable ignored) {{}}
-              }}
-
-              private void registerApkDownloadReceiver() {{
-                  if (apkDownloadReceiver != null) return;
-                  apkDownloadReceiver = new BroadcastReceiver() {{
-                      @Override
-                      public void onReceive(Context context, Intent intent) {{
-                          long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
-                          if (id != -1L && id == pendingDownloadId) {{
-                              pendingDownloadId = -1L;
-                              launchApkInstaller(id);
-                          }}
-                      }}
-                  }};
-                  IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
-                  try {{
-                      if (Build.VERSION.SDK_INT >= 33) {{
-                          registerReceiver(apkDownloadReceiver, filter, Context.RECEIVER_EXPORTED);
-                      }} else {{
-                          registerReceiver(apkDownloadReceiver, filter);
-                      }}
-                  }} catch (Throwable ignored) {{}}
-              }}
-
-              private void launchApkInstaller(long downloadId) {{
-                  try {{
-                      DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-                      if (dm == null) return;
-                      Uri apkUri = dm.getUriForDownloadedFile(downloadId);
-                      if (apkUri == null) return;
-                      Intent installIntent = new Intent(Intent.ACTION_VIEW);
-                      installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-                      installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                      startActivity(installIntent);
-                  }} catch (Throwable ignored) {{}}
-              }}
-
-              @Override
-              public void onInit(int status) {{
-                  if (status == TextToSpeech.SUCCESS && tts != null) {{
-                      int langRes = tts.setLanguage(new Locale("ru", "RU"));
-                      if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {{
-                          tts.setLanguage(Locale.getDefault());
-                      }}
-                      tts.setPitch(0.76f);
-                      tts.setSpeechRate(0.90f);
-                      ttsReady = true;
-                  }}
-              }}
-
-              @Override
-              public void onDestroy() {{
-                  if (apkDownloadReceiver != null) {{
-                      try {{ unregisterReceiver(apkDownloadReceiver); }} catch (Throwable ignored) {{}}
-                      apkDownloadReceiver = null;
-                  }}
-                  if (tts != null) {{
-                      try {{
-                          tts.stop();
-                          tts.shutdown();
-                      }} catch (Throwable ignored) {{}}
-                      tts = null;
-                  }}
-                  super.onDestroy();
-              }}
-
-              public class NativeAppUpdaterBridge {{
-                  @JavascriptInterface
-                  public String getInstalledVersion() {{
-                      try {{
-                          PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
-                          long vc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
-                          String vn = pi.versionName != null ? pi.versionName.replace("\\"", "") : "";
-                          String pn = getPackageName().replace("\\"", "");
-                          return "{{\\"versionName\\":\\"" + vn + "\\",\\"versionCode\\":" + vc + ",\\"packageName\\":\\"" + pn + "\\"}}";
-                      }} catch (Throwable e) {{
-                          return "{{}}";
-                      }}
-                  }}
-
-                  @JavascriptInterface
-                  public boolean canInstallPackages() {{
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-                          try {{
-                              return getPackageManager().canRequestPackageInstalls();
-                          }} catch (Throwable e) {{
-                              return true;
-                          }}
-                      }}
-                      return true;
-                  }}
-
-                  @JavascriptInterface
-                  public void openInstallPermissionSettings() {{
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {{
-                          try {{
-                              Intent intent = new Intent(
-                                  Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                  Uri.parse("package:" + getPackageName())
-                              );
-                              intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                              startActivity(intent);
-                          }} catch (Throwable ignored) {{}}
-                      }}
-                  }}
-
-                  @JavascriptInterface
-                  public boolean openExternalUrl(String url) {{
-                      if (url == null || !url.startsWith("https://")) return false;
-                      try {{
-                          Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                          i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                          startActivity(i);
-                          return true;
-                      }} catch (Throwable e) {{
-                          return false;
-                      }}
-                  }}
-
-                  @JavascriptInterface
-                  public boolean downloadAndInstallApk(String url, String filename) {{
-                      if (url == null || !url.startsWith("https://")) return false;
-                      try {{
-                          String safeName = (filename == null || filename.trim().isEmpty())
-                              ? "Tikhaya-Zavod-3D-update.apk"
-                              : filename.replaceAll("[^A-Za-z0-9._-]", "_");
-                          if (!safeName.toLowerCase(Locale.ROOT).endsWith(".apk")) safeName += ".apk";
-                          DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-                          req.setTitle("Тихая Заводь 3D — обновление");
-                          req.setDescription(safeName);
-                          req.setMimeType("application/vnd.android.package-archive");
-                          req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                          req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName);
-                          req.setAllowedOverMetered(true);
-                          req.setAllowedOverRoaming(true);
-                          DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-                          if (dm == null) return openExternalUrl(url);
-                          pendingDownloadId = dm.enqueue(req);
-                          return true;
-                      }} catch (Throwable e) {{
-                          return openExternalUrl(url);
-                      }}
-                  }}
-              }}
-
-              public class NativeTtsBridge {{
-                  @JavascriptInterface
-                  public boolean isReady() {{
-                      return ttsReady && tts != null;
-                  }}
-
-                  @JavascriptInterface
-                  public void stop() {{
-                      if (tts != null) {{
-                          try {{ tts.stop(); }} catch (Throwable ignored) {{}}
-                      }}
-                  }}
-
-                  @JavascriptInterface
-                  public void speak(String text, double pitch, double rate, double volume, boolean interrupt) {{
-                      if (tts == null || text == null || text.trim().isEmpty()) return;
-                      runOnUiThread(() -> {{
-                          try {{
-                              if (tts == null || !ttsReady) return;
-                              tts.setPitch((float) Math.max(0.5, Math.min(1.4, pitch)));
-                              tts.setSpeechRate((float) Math.max(0.6, Math.min(1.4, rate)));
-                              Bundle params = new Bundle();
-                              params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (float) Math.max(0.1, Math.min(1.0, volume)));
-                              int queueMode = interrupt ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD;
-                              tts.speak(text, queueMode, params, "tz_" + System.currentTimeMillis());
-                          }} catch (Throwable ignored) {{}}
-                      }});
-                  }}
-              }}
-          }}
-          """
-          with open(main_act, "w", encoding="utf-8") as f:
-            f.write(code)
-          print(f"Injected AndroidNativeTTS + AndroidAppUpdater bridges into {main_act}")
-          PYTTS
-
-            # 6. Apply original launcher icon (with amber DEV corner badge on developer edition)
-            python3 - "$EDITION" << 'PYEOF'
-          import os, sys
-          from PIL import Image, ImageDraw, ImageFont
-
-          edition = sys.argv[1]
-          src = "src/assets/images/app_icon_1796843962816.jpg"
-          if not os.path.exists(src):
-            print("Icon source not found, keeping default.")
-            sys.exit(0)
-
-          base = Image.open(src).convert("RGBA")
-
-          if edition == "dev":
-            overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-            draw = ImageDraw.Draw(overlay)
-            w, h = base.size
-            band_h = max(16, int(h * 0.28))
-            y0 = h - band_h
-            draw.rectangle([0, y0, w, h], fill=(212, 154, 56, 238))
-            draw.rectangle([0, y0, w, y0 + max(2, h // 48)], fill=(255, 240, 190, 255))
-            label = "DEV"
-            font_size = max(12, int(band_h * 0.72))
-            font = None
-            for fp in (
-              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-              "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-            ):
-              if os.path.exists(fp):
-                font = ImageFont.truetype(fp, font_size)
-                break
-            if font is None:
-              font = ImageFont.load_default()
-            bbox = draw.textbbox((0, 0), label, font=font)
-            tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-            tx = (w - tw) / 2 - bbox[0]
-            ty = y0 + (band_h - th) / 2 - bbox[1]
-            draw.text((tx, ty), label, font=font, fill=(17, 25, 20, 255))
-            base = Image.alpha_composite(base, overlay)
-
-          densities = {
-            "mipmap-mdpi": 48,
-            "mipmap-hdpi": 72,
-            "mipmap-xhdpi": 96,
-            "mipmap-xxhdpi": 144,
-            "mipmap-xxxhdpi": 192,
-          }
-          res_base = "android/app/src/main/res"
-          for folder, size in densities.items():
-            out_dir = os.path.join(res_base, folder)
-            os.makedirs(out_dir, exist_ok=True)
-            resized = base.resize((size, size), Image.Resampling.LANCZOS)
-            for fname in ("ic_launcher.png", "ic_launcher_round.png"):
-              resized.save(os.path.join(out_dir, fname), "PNG")
-            # Adaptive foreground padded inside safe zone (66% of canvas)
-            fg = Image.new("RGBA", (size, size), (13, 21, 18, 255))
-            inner = int(size * 0.72)
-            inner_img = base.resize((inner, inner), Image.Resampling.LANCZOS)
-            off = (size - inner) // 2
-            fg.paste(inner_img, (off, off), inner_img)
-            fg.save(os.path.join(out_dir, "ic_launcher_foreground.png"), "PNG")
-          print(f"Applied {edition} icon to Android mipmap resources.")
-          PYEOF
-
-            # 7. Compile release APK (unsigned), align, sign (v1+v2+v3), and verify!
-            cd android
-            chmod +x gradlew
-            ./gradlew assembleRelease --no-daemon
-            cd ..
+            (cd android && chmod +x gradlew && ./gradlew assembleRelease --no-daemon)
 
             local UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
             local ALIGNED="$RUNNER_TEMP/app-${EDITION}-aligned.apk"
@@ -523,8 +156,6 @@ jobs:
 
           build_edition "player" "ru.tikhayazavod.fishing3d" "Тихая Заводь 3D" "Tikhaya-Zavod-3D-v${FULL_VERSION}.apk"
           build_edition "dev" "ru.tikhayazavod.fishing3d.dev" "Тихая Заводь 3D [DEV]" "Tikhaya-Zavod-3D-DEV-v${FULL_VERSION}.apk"
-
-          # Restore original capacitor.config.json
           cp "$RUNNER_TEMP/capacitor.config.orig.json" capacitor.config.json
 
       - name: Generate release manifest JSON
@@ -535,36 +166,12 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           PERSISTENT_KS: ${{ steps.keystore.outputs.persistent }}
         run: |
-          node -e "
-            const fs = require('fs');
-            const path = require('path');
-            const dir = 'release-output';
-            const files = fs.readdirSync(dir).filter(f => f.endsWith('.apk')).map(f => ({
-              name: f,
-              edition: /-DEV-/i.test(f) ? 'dev' : 'player',
-              sizeBytes: fs.statSync(path.join(dir, f)).size,
-            }));
-            const manifest = {
-              version: process.env.APP_VERSION,
-              fullVersion: process.env.FULL_VERSION,
-              buildNumber: Number(process.env.RUN_NUMBER),
-              tagName: process.env.TAG_NAME,
-              builtAt: new Date().toISOString(),
-              hasPersistentKeystore: process.env.PERSISTENT_KS === 'true',
-              assets: files,
-            };
-            fs.writeFileSync(path.join(dir, 'release-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
-            console.log(JSON.stringify(manifest, null, 2));
-          "
+          node scripts/android/generate-release-manifest.mjs
           if [ "$PERSISTENT_KS" != "true" ]; then
             {
-              echo "### ⚠️ Внимание: временный ключ подписи APK"
-              echo "Секрет \`ANDROID_KEYSTORE_BASE64\` не найден — Android отклонит установку поверх старого APK с ошибкой «Приложение не установлено»."
-              echo "Добавьте в **Settings → Secrets and variables → Actions**:"
-              echo "- \`ANDROID_KEYSTORE_BASE64\`"
-              echo "- \`ANDROID_KEYSTORE_PASSWORD\`"
-              echo "- \`ANDROID_KEY_ALIAS\`"
-              echo "- \`ANDROID_KEY_PASSWORD\`"
+              echo "### Внимание: временный ключ подписи APK"
+              echo "Секрет \`ANDROID_KEYSTORE_BASE64\` не найден — Android отклонит установку поверх старого APK."
+              echo "Добавьте в **Settings -> Secrets and variables -> Actions**: \`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -593,7 +200,6 @@ jobs:
             ### Чтобы обновление работало ПОВЕРХ без удаления старой версии:
             Добавьте в GitHub *Settings → Secrets and variables → Actions* секреты:
             `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
-            После этого все релизы будут подписываться одним постоянным ключом и обновляться поверх с сохранением прогресса.
           files: |
             release-output/*.apk
             release-output/release-manifest.json

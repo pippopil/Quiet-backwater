@@ -33,6 +33,8 @@ interface DevNotesModalProps {
   notes: DevNote[];
   currentContext: Omit<DevNoteContext, 'appVersion' | 'buildId'>;
   onChangeNotes: (next: DevNote[]) => void;
+  perfOverlayEnabled?: boolean;
+  onTogglePerfOverlay?: () => void;
   onClose: () => void;
 }
 
@@ -44,6 +46,8 @@ export function DevNotesModal({
   notes,
   currentContext,
   onChangeNotes,
+  perfOverlayEnabled = false,
+  onTogglePerfOverlay,
   onClose,
 }: DevNotesModalProps) {
   const [draftText, setDraftText] = useState('');
@@ -165,13 +169,30 @@ export function DevNotesModal({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[#c9d7cc] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onTogglePerfOverlay && (
+              <button
+                type="button"
+                data-testid="toggle-perf-overlay-btn"
+                onClick={onTogglePerfOverlay}
+                className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
+                  perfOverlayEnabled
+                    ? 'bg-[#2a654b] border-[#6ec494]/70 text-white'
+                    : 'bg-[#1a2921] border-white/15 text-[#b7cabd] hover:bg-[#24382d]'
+                }`}
+                title="Показать FPS, draw calls, геометрию и память текстур"
+              >
+                FPS {perfOverlayEnabled ? 'ВКЛ' : 'ВЫКЛ'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[#c9d7cc] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Add Note Form */}

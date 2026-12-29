@@ -5,6 +5,7 @@ import { ArtifactAuctionModal } from './components/ArtifactAuctionModal';
 import { ArtifactModal } from './components/ArtifactModal';
 import { CatchModal } from './components/CatchModal';
 import { DevNotesModal } from './components/DevNotesModal';
+import { DevPerfOverlay } from './components/DevPerfOverlay';
 import { DrivingHud } from './components/DrivingHud';
 import { FishDiaryModal } from './components/FishDiaryModal';
 import { FishingHud, type TackleConfirmPayload } from './components/FishingHud';
@@ -263,6 +264,26 @@ export default function App() {
     IS_DEV_EDITION ? loadDevNotes() : [],
   );
   const [devNotesOpen, setDevNotesOpen] = useState(false);
+  const [devPerfOverlay, setDevPerfOverlay] = useState<boolean>(() => {
+    if (!IS_DEV_EDITION) return false;
+    try {
+      return window.localStorage.getItem('tz_dev_perf_overlay') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleDevPerfOverlay = useCallback(() => {
+    setDevPerfOverlay((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('tz_dev_perf_overlay', next ? '1' : '0');
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+  const getPerfStats = useCallback(() => worldRef.current?.getPerfStats() ?? null, []);
   const openDevNotesCount = devNotes.filter((n) => !n.done).length;
   useEffect(() => {
     if (!IS_DEV_EDITION) return;
@@ -981,6 +1002,11 @@ export default function App() {
         onFootstep: (surface, speedNorm) => {
           if (shellStateRef.current === 'playing' && sceneModeRef.current === 'fishing') {
             soundEngine.playFootstep(surface, speedNorm);
+          }
+        },
+        onCampfireCrackle: (intensity, pan) => {
+          if (shellStateRef.current === 'playing' && sceneModeRef.current === 'fishing') {
+            soundEngine.playCampfireCrackle(intensity, pan);
           }
         },
         onHomeProximityChange: (nearCar, nearBench) => {
@@ -3973,9 +3999,14 @@ export default function App() {
         </button>
       )}
       {IS_DEV_EDITION && (
+        <DevPerfOverlay visible={devPerfOverlay} getStats={getPerfStats} />
+      )}
+      {IS_DEV_EDITION && (
         <DevNotesModal
           visible={devNotesOpen}
           notes={devNotes}
+          perfOverlayEnabled={devPerfOverlay}
+          onTogglePerfOverlay={handleToggleDevPerfOverlay}
           currentContext={{
             sceneMode,
             waterId: currentWater.id,

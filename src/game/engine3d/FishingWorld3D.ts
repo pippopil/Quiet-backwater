@@ -51,10 +51,12 @@ import {
   createMooredRowboat,
   createNpcAnglerRig,
   createRoadHazardSign,
+  createShoreCampfire,
   createVehicleRig,
   createWoodenPier,
   type AnglerRig,
   type CabinRig,
+  type CampfireRig,
   type NpcAnglerRig,
   type PierRig,
   type VehicleRig,
@@ -190,6 +192,19 @@ export interface WorldCallbacks {
   onHomeProximityChange?: (nearCar: boolean, nearBench: boolean) => void;
   onNearbyNpcChange?: (npcSlotIndex: number | null, distanceM: number) => void;
   onFootstep?: (surface: 'grass' | 'snow' | 'wood' | 'gravel' | 'ice', speedNorm: number) => void;
+  onCampfireCrackle?: (intensity: number, pan: number) => void;
+}
+
+export interface PerfStats {
+  fps: number;
+  frameMs: number;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  programs: number;
+  pixelRatio: number;
+  jsHeapMb: number | null;
 }
 
 function detectSoftwareGl(): boolean {
@@ -611,6 +626,31 @@ export class FishingWorld3D {
   private shoreMat: THREE.MeshStandardMaterial;
   private pierRig: PierRig;
   private cabinRig: CabinRig;
+  private shoreCampfire: CampfireRig;
+  private campfirePos = new THREE.Vector3(-7.6, 0.2, 8.2);
+  private campfireSparkPoints: THREE.Points;
+  private campfireSparkPositions: Float32Array;
+  private campfireSparkVelocities: Float32Array;
+  private campfireSparkLife: Float32Array;
+  private campfireSparkCount = 48;
+  private campfireSparkCursor = 0;
+  private campfireSparkAccum = 0;
+  private campfireSmokeGeo: THREE.PlaneGeometry;
+  private campfireSmokePuffs: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshBasicMaterial;
+    age: number;
+    maxAge: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    baseScale: number;
+    maxScale: number;
+  }> = [];
+  private campfireSmokeCursor = 0;
+  private campfireSmokeAccum = 0;
+  private lastCampfireCrackleSec = 0;
+  private tackleFireLight: THREE.PointLight;
   private mooredBoat: THREE.Group;
   private angler: AnglerRig;
   private parkedVehicleContainer: THREE.Group;
@@ -777,6 +817,10 @@ export class FishingWorld3D {
     reeling: false,
   };
   private lastFrameMs = performance.now();
+  private perfAccumSec = 0;
+  private perfFrames = 0;
+  private perfFps = 0;
+  private perfLastFrameMs = 0;
   private elapsed = 0;
   private frameId = 0;
   private disposed = false;
@@ -1232,6 +1276,74 @@ export class FishingWorld3D {
     this.cabinRig.root.position.set(-14.5, shoreHeightAt(-14.5, 11.8), 11.8);
     this.cabinRig.root.rotation.y = 0.28;
     this.fishingGroup.add(this.cabinRig.root);
+
+    // Cozy crackling shoreline campfire between pier entrance, NPC angler & log cabin
+    const fireGroundY = Math.max(0.18, shoreHeightAt(-7.6, 8.2));
+    this.campfirePos.set(-7.6, fireGroundY, 8.2);
+    this.shoreCampfire = createShoreCampfire(
+      this.textures.woodMap,
+      this.textures.woodNormal,
+      this.textures.rockMap,
+      this.textures.rockNormal,
+      this.textures.glowOrbMap,
+    );
+    this.shoreCampfire.root.position.copy(this.campfirePos);
+    this.fishingGroup.add(this.shoreCampfire.root);
+
+    // Pooled glowing campfire sparks/embers rising with corkscrew wind drift
+    this.campfireSparkPositions = new Float32Array(this.campfireSparkCount * 3);
+    this.campfireSparkVelocities = new Float32Array(this.campfireSparkCount * 3);
+    this.campfireSparkLife = new Float32Array(this.campfireSparkCount);
+    for (let i = 0; i < this.campfireSparkCount; i++) {
+      this.campfireSparkPositions[i * 3 + 1] = -30;
+      this.campfireSparkLife[i] = 0;
+    }
+    const sparkGeo = new THREE.BufferGeometry();
+    const sparkAttr = new THREE.BufferAttribute(this.campfireSparkPositions, 3);
+    sparkAttr.setUsage(THREE.DynamicDrawUsage);
+    sparkGeo.setAttribute('position', sparkAttr);
+    const sparkMat = new THREE.PointsMaterial({
+      color: 0xffb347,
+      map: this.textures.glowOrbMap,
+      size: 0.16,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.campfireSparkPoints = new THREE.Points(sparkGeo, sparkMat);
+    this.campfireSparkPoints.frustumCulled = false;
+    this.fishingGroup.add(this.campfireSparkPoints);
+
+    // Pooled soft campfire smoke wisps rising gently above the hanging kettle
+    this.campfireSmokeGeo = new THREE.PlaneGeometry(0.85, 0.85);
+    for (let i = 0; i < 16; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xaab0b5,
+        map: this.textures.mistPuffMap,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.campfireSmokeGeo, mat);
+      mesh.visible = false;
+      this.fishingGroup.add(mesh);
+      this.campfireSmokePuffs.push({
+        mesh,
+        mat,
+        age: 99,
+        maxAge: 3.4,
+        vx: 0,
+        vy: 0.7,
+        vz: 0,
+        baseScale: 0.45,
+        maxScale: 2.4,
+      });
+    }
+
+    // Soft warm flickering rim light near rod & reel for night firelight reflections on tackle
+    this.tackleFireLight = new THREE.PointLight(0xff8e34, 0, 4.2, 1.8);
+    this.fishingGroup.add(this.tackleFireLight);
 
     // Lifelike moored wooden clinker rowboat («лодка-плоскодонка») floating in left cove off the pier head
     this.mooredBoat = createMooredRowboat(this.textures.woodMap, this.textures.woodNormal);
@@ -2764,6 +2876,180 @@ export class FishingWorld3D {
       const fadeIn = Math.min(1, t * 5.0);
       const fadeOut = Math.pow(1 - t, 1.45);
       slot.mat.opacity = 0.42 * fadeIn * fadeOut;
+    }
+  }
+
+  private spawnCampfireSpark(burstPower = 1.0): void {
+    const idx = this.campfireSparkCursor;
+    this.campfireSparkCursor = (this.campfireSparkCursor + 1) % this.campfireSparkCount;
+    const fx = this.campfirePos.x;
+    const fy = this.campfirePos.y + 0.34;
+    const fz = this.campfirePos.z;
+    const ang = Math.random() * Math.PI * 2;
+    const rad = Math.random() * 0.16;
+    this.campfireSparkPositions[idx * 3] = fx + Math.cos(ang) * rad;
+    this.campfireSparkPositions[idx * 3 + 1] = fy + Math.random() * 0.18;
+    this.campfireSparkPositions[idx * 3 + 2] = fz + Math.sin(ang) * rad;
+    this.campfireSparkVelocities[idx * 3] = (Math.random() - 0.5) * 0.7 * burstPower;
+    this.campfireSparkVelocities[idx * 3 + 1] = (1.1 + Math.random() * 1.4) * burstPower;
+    this.campfireSparkVelocities[idx * 3 + 2] = (Math.random() - 0.5) * 0.7 * burstPower;
+    this.campfireSparkLife[idx] = 0.85 + Math.random() * 1.25;
+  }
+
+  private spawnCampfireSmoke(nightFactor: number): void {
+    const slot = this.campfireSmokePuffs[this.campfireSmokeCursor];
+    this.campfireSmokeCursor = (this.campfireSmokeCursor + 1) % this.campfireSmokePuffs.length;
+    slot.age = 0;
+    slot.maxAge = 3.2 + Math.random() * 1.4;
+    slot.baseScale = 0.45 + Math.random() * 0.18;
+    slot.maxScale = 2.4 + Math.random() * 0.8;
+    const wind = this.currentWeather.windSpeedMs;
+    slot.vx = 0.18 + wind * 0.09 + (Math.random() - 0.5) * 0.15;
+    slot.vy = 0.75 + Math.random() * 0.35;
+    slot.vz = 0.08 + wind * 0.04 + (Math.random() - 0.5) * 0.15;
+    slot.mesh.position.set(
+      this.campfirePos.x + (Math.random() - 0.5) * 0.22,
+      this.campfirePos.y + 0.92,
+      this.campfirePos.z + (Math.random() - 0.5) * 0.22,
+    );
+    slot.mesh.scale.setScalar(slot.baseScale);
+    slot.mat.color.setHex(nightFactor > 0.35 ? 0x6b5649 : 0xb2b8bc);
+    slot.mat.opacity = 0;
+    slot.mesh.visible = true;
+  }
+
+  private updateCampfire(dt: number): void {
+    const hr = ((this.timeHours % 24) + 24) % 24;
+    const nightFactor =
+      hr >= 19.8 || hr <= 5.4
+        ? 1.0
+        : hr >= 18.2
+          ? (hr - 18.2) / 1.6
+          : hr <= 6.8
+            ? (6.8 - hr) / 1.4
+            : 0.0;
+    const windSpeed = this.currentWeather.windSpeedMs;
+    const { flicker, cracklePop } = this.shoreCampfire.update(this.elapsed, nightFactor, windSpeed);
+
+    // Emit steady rising embers/sparks + burst on crackle pop
+    const sparkRate = 6.5 + nightFactor * 5.0;
+    this.campfireSparkAccum += sparkRate * dt;
+    let sparksDirty = false;
+    while (this.campfireSparkAccum >= 1) {
+      this.campfireSparkAccum -= 1;
+      this.spawnCampfireSpark(0.95);
+      sparksDirty = true;
+    }
+
+    if (cracklePop > 0.62 && this.elapsed - this.lastCampfireCrackleSec > 0.85) {
+      this.lastCampfireCrackleSec = this.elapsed;
+      const burstCount = 5 + Math.floor(cracklePop * 6);
+      for (let b = 0; b < burstCount; b++) {
+        this.spawnCampfireSpark(1.25 + Math.random() * 0.45);
+      }
+      sparksDirty = true;
+
+      const distToPlayer = Math.hypot(
+        this.anglerPos.x - this.campfirePos.x,
+        this.anglerPos.z - this.campfirePos.z,
+      );
+      if (distToPlayer < 26) {
+        const proximity = THREE.MathUtils.clamp(1 - distToPlayer / 26, 0, 1);
+        this.camera.getWorldDirection(_v1);
+        const pan = computeSpatialAudioPan(
+          this.camera.position.x,
+          this.camera.position.z,
+          _v1.x,
+          _v1.z,
+          this.campfirePos.x,
+          this.campfirePos.z,
+        );
+        this.callbacks.onCampfireCrackle?.(proximity * cracklePop * 0.9, pan);
+      }
+    }
+
+    let anySpark = sparksDirty;
+    const windDriftX = windSpeed * 0.085;
+    const windDriftZ = windSpeed * 0.04;
+    for (let i = 0; i < this.campfireSparkCount; i++) {
+      if (this.campfireSparkLife[i] <= 0) continue;
+      anySpark = true;
+      this.campfireSparkLife[i] -= dt;
+      if (this.campfireSparkLife[i] <= 0) {
+        this.campfireSparkPositions[i * 3 + 1] = -30;
+        continue;
+      }
+      const swirl = Math.sin(this.elapsed * 5.2 + i * 1.9) * 0.65;
+      this.campfireSparkVelocities[i * 3] += (swirl + windDriftX - this.campfireSparkVelocities[i * 3] * 1.1) * dt;
+      this.campfireSparkVelocities[i * 3 + 2] += (Math.cos(this.elapsed * 4.4 + i) * 0.45 + windDriftZ - this.campfireSparkVelocities[i * 3 + 2] * 1.1) * dt;
+      this.campfireSparkPositions[i * 3] += this.campfireSparkVelocities[i * 3] * dt;
+      this.campfireSparkPositions[i * 3 + 1] += this.campfireSparkVelocities[i * 3 + 1] * dt;
+      this.campfireSparkPositions[i * 3 + 2] += this.campfireSparkVelocities[i * 3 + 2] * dt;
+    }
+    if (anySpark) {
+      this.campfireSparkPoints.geometry.attributes.position.needsUpdate = true;
+    }
+
+    // Smoke wisps
+    this.campfireSmokeAccum += 2.6 * dt;
+    while (this.campfireSmokeAccum >= 1) {
+      this.campfireSmokeAccum -= 1;
+      this.spawnCampfireSmoke(nightFactor);
+    }
+    for (let i = 0; i < this.campfireSmokePuffs.length; i++) {
+      const slot = this.campfireSmokePuffs[i];
+      if (slot.age >= slot.maxAge) continue;
+      slot.age += dt;
+      if (slot.age >= slot.maxAge) {
+        slot.mesh.visible = false;
+        continue;
+      }
+      const t = slot.age / slot.maxAge;
+      slot.mesh.position.x += slot.vx * dt;
+      slot.mesh.position.y += slot.vy * dt;
+      slot.mesh.position.z += slot.vz * dt;
+      slot.mesh.lookAt(this.camera.position);
+      const easeOut = 1 - Math.pow(1 - t, 1.8);
+      slot.mesh.scale.setScalar(slot.baseScale + easeOut * (slot.maxScale - slot.baseScale));
+      const fadeIn = Math.min(1, t * 4.5);
+      const fadeOut = Math.pow(1 - t, 1.55);
+      slot.mat.opacity = (nightFactor > 0.35 ? 0.14 : 0.22) * fadeIn * fadeOut;
+    }
+
+    // Soft dancing flame reflections on fishing rod, reel, metal spool & guides at night
+    const showGlint = nightFactor > 0.04 && this.rodEquipped && this.sceneMode === 'fishing';
+    if (showGlint) {
+      const fireDist = Math.hypot(
+        this.anglerPos.x - this.campfirePos.x,
+        this.anglerPos.z - this.campfirePos.z,
+      );
+      const fireProx = THREE.MathUtils.clamp(1 - fireDist / 28, 0, 1);
+      const lanternDist = Math.hypot(
+        this.anglerPos.x - this.pierRig.lanternPosition.x,
+        this.anglerPos.z - this.pierRig.lanternPosition.z,
+      );
+      const lanternProx = THREE.MathUtils.clamp(1 - lanternDist / 16, 0, 1);
+      const combinedProx = Math.min(1, Math.max(fireProx * 1.1, lanternProx * 0.65));
+      const glintIntensity = nightFactor * combinedProx * (0.45 + flicker * 0.42);
+
+      this.angler.setWarmFireGlint(glintIntensity);
+      this.angler.rodAnchor.getWorldPosition(_v1);
+      const useFire = fireProx >= lanternProx * 0.8;
+      const srcX = useFire ? this.campfirePos.x : this.pierRig.lanternPosition.x;
+      const srcZ = useFire ? this.campfirePos.z : this.pierRig.lanternPosition.z;
+      const dx = srcX - _v1.x;
+      const dz = srcZ - _v1.z;
+      const dLen = Math.hypot(dx, dz) || 1;
+      this.tackleFireLight.position.set(
+        _v1.x + (dx / dLen) * 0.62,
+        _v1.y + 0.32,
+        _v1.z + (dz / dLen) * 0.62,
+      );
+      this.tackleFireLight.color.setHex(useFire ? 0xff8628 : 0xffae4a);
+      this.tackleFireLight.intensity = glintIntensity * 2.1;
+    } else {
+      this.angler.setWarmFireGlint(0);
+      this.tackleFireLight.intensity = 0;
     }
   }
 
@@ -6951,6 +7237,14 @@ export class FishingWorld3D {
 
     const rawDt = Math.max(0.0005, (nowMs - this.lastFrameMs) / 1000);
     this.lastFrameMs = nowMs;
+    this.perfLastFrameMs = rawDt * 1000;
+    this.perfAccumSec += rawDt;
+    this.perfFrames += 1;
+    if (this.perfAccumSec >= 0.45) {
+      this.perfFps = Math.round(this.perfFrames / this.perfAccumSec);
+      this.perfAccumSec = 0;
+      this.perfFrames = 0;
+    }
 
     // Silent Dynamic Resolution Scaling on real GPUs (never triggered on software WebGL or Photo Mode)
     if (!this.isSoftwareGl && !this.photoMode && this.shellState === 'playing' && this.graphicsQuality !== 'eco') {
@@ -6981,6 +7275,7 @@ export class FishingWorld3D {
           this.updateHomeScene(fixedDt);
         } else if (this.sceneMode === 'fishing') {
           this.updateFishingScene(fixedDt);
+          this.updateCampfire(fixedDt);
           this.updateAmbientWildlife(fixedDt);
           this.updateSplashParticles(fixedDt);
           this.updateBoatSprayAndWake(fixedDt);
@@ -7118,6 +7413,25 @@ export class FishingWorld3D {
     }
   };
 
+  public getPerfStats(): PerfStats {
+    const info = this.renderer.info;
+    const perfWithMem = performance as Performance & {
+      memory?: { usedJSHeapSize?: number };
+    };
+    const heapBytes = perfWithMem.memory?.usedJSHeapSize;
+    return {
+      fps: this.perfFps,
+      frameMs: this.perfLastFrameMs,
+      drawCalls: info.render.calls,
+      triangles: info.render.triangles,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      programs: info.programs ? info.programs.length : 0,
+      pixelRatio: this.renderer.getPixelRatio(),
+      jsHeapMb: typeof heapBytes === 'number' ? heapBytes / (1024 * 1024) : null,
+    };
+  }
+
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
@@ -7162,6 +7476,14 @@ export class FishingWorld3D {
       slot.mat.dispose();
     }
     this.boatWakePuffs = [];
+    this.shoreCampfire.dispose();
+    this.campfireSparkPoints.geometry.dispose();
+    (this.campfireSparkPoints.material as THREE.Material).dispose();
+    this.campfireSmokeGeo.dispose();
+    for (const slot of this.campfireSmokePuffs) {
+      slot.mat.dispose();
+    }
+    this.campfireSmokePuffs = [];
     this.headlampBeamMesh.geometry.dispose();
     this.headlampBeamMat.dispose();
     this.secondaryLine.geometry.dispose();

@@ -1,16 +1,16 @@
 import * as THREE from 'three';
 import type { TerrainType } from '../types';
 
-const GRASS_TEX_URL = '/src/assets/images/pbr_forest_meadow_ground_1797104263142.jpg';
-const WOOD_TEX_URL = '/src/assets/images/pbr_weathered_timber_planks_1797104265845.jpg';
-const ASPHALT_TEX_URL = '/src/assets/images/pbr_country_asphalt_road_1797104262836.jpg';
-const MOUNTAIN_TEX_URL = '/src/assets/images/pbr_alpine_mountain_rock_1797104265300.jpg';
-const SPRUCE_TEX_URL = '/src/assets/images/real_spruce_tree_1797108948999.jpg';
-const BIRCH_TEX_URL = '/src/assets/images/real_birch_tree_1797108949881.jpg';
-const SHRUB_TEX_URL = '/src/assets/images/real_wild_shrub_1797108974364.jpg';
-const FABRIC_TEX_URL = '/src/assets/images/pbr_outdoor_canvas_fabric_1797108956042.jpg';
-const PINE_BARK_TEX_URL = '/src/assets/images/pbr_pine_bark_real_1797110409677.jpg';
-const ROOF_SHINGLES_TEX_URL = '/src/assets/images/pbr_cabin_roof_shingles_1797110408941.jpg';
+const GRASS_TEX_URL = '/src/assets/images/pbr_forest_meadow_ground_1797104263142.webp';
+const WOOD_TEX_URL = '/src/assets/images/pbr_weathered_timber_planks_1797104265845.webp';
+const ASPHALT_TEX_URL = '/src/assets/images/pbr_country_asphalt_road_1797104262836.webp';
+const MOUNTAIN_TEX_URL = '/src/assets/images/pbr_alpine_mountain_rock_1797104265300.webp';
+const SPRUCE_TEX_URL = '/src/assets/images/real_spruce_tree_1797108948999.webp';
+const BIRCH_TEX_URL = '/src/assets/images/real_birch_tree_1797108949881.webp';
+const SHRUB_TEX_URL = '/src/assets/images/real_wild_shrub_1797108974364.webp';
+const FABRIC_TEX_URL = '/src/assets/images/pbr_outdoor_canvas_fabric_1797108956042.webp';
+const PINE_BARK_TEX_URL = '/src/assets/images/pbr_pine_bark_real_1797110409677.webp';
+const ROOF_SHINGLES_TEX_URL = '/src/assets/images/pbr_cabin_roof_shingles_1797110408941.webp';
 
 export interface TextureBundle {
   grassMap: THREE.Texture;

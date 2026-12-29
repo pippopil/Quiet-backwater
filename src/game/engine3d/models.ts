@@ -61,6 +61,18 @@ export interface AnglerRig {
   ) => void;
   syncRodToHand: (inThirdPerson: boolean, wristPitchOffset?: number, fallbackPitch?: number) => void;
   syncLeftHandToReelHandle: (active: boolean) => void;
+  setWarmFireGlint: (intensity: number) => void;
+}
+
+export interface CampfireRig {
+  root: THREE.Group;
+  flameWorldOffset: THREE.Vector3;
+  update: (
+    elapsed: number,
+    nightFactor: number,
+    windSpeed: number,
+  ) => { flicker: number; cracklePop: number };
+  dispose: () => void;
 }
 
 export interface PierRig {
@@ -1750,6 +1762,32 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     leftElbow.quaternion.copy(_ikForeQuat);
   };
 
+  const setWarmFireGlint = (intensity: number): void => {
+    const g = THREE.MathUtils.clamp(intensity, 0, 1);
+    if (g <= 0.008) {
+      metalMat.emissiveIntensity = 0;
+      spoolGoldMat.emissiveIntensity = 0;
+      gunmetalMat.emissiveIntensity = 0;
+      blankMat.emissiveIntensity = 0;
+      monoSpoolMat.emissiveIntensity = 0;
+      corkMat.emissiveIntensity = 0;
+      return;
+    }
+    // Soft warm amber-orange flame sheen catching metal spool, guide rings, blank & cork grip
+    metalMat.emissive.setHex(0xff9636);
+    metalMat.emissiveIntensity = g * 0.62;
+    spoolGoldMat.emissive.setHex(0xff9e3c);
+    spoolGoldMat.emissiveIntensity = g * 0.56;
+    gunmetalMat.emissive.setHex(0xff7e26);
+    gunmetalMat.emissiveIntensity = g * 0.36;
+    blankMat.emissive.setHex(0xff7622);
+    blankMat.emissiveIntensity = g * 0.28;
+    monoSpoolMat.emissive.setHex(0xffa44a);
+    monoSpoolMat.emissiveIntensity = g * 0.24;
+    corkMat.emissive.setHex(0xff7d28);
+    corkMat.emissiveIntensity = g * 0.14;
+  };
+
   setRigVisual('float');
 
   return {
@@ -1778,6 +1816,7 @@ export function createAnglerRig(textures: TextureBundle): AnglerRig {
     updateHumanPose,
     syncRodToHand,
     syncLeftHandToReelHandle,
+    setWarmFireGlint,
   };
 }
 
@@ -3818,6 +3857,320 @@ export function createDetailedUnderwaterFishGroup(spec: {
   fish.scale.setScalar(spec.sizeScale ?? 1.0);
   return fish;
 }
+
+/**
+ * Handcrafted lakeside campfire with stone ring, ash/ember mound, crossed charred logs,
+ * hanging cast-iron kettle tripod, rustic sitting log, layered animated flame tongues,
+ * crackling flicker logic, and warm night illumination. Pivoted flush at y = 0.
+ */
+export function createShoreCampfire(
+  woodMap: THREE.Texture,
+  woodNormal: THREE.Texture,
+  rockMap: THREE.Texture,
+  rockNormal: THREE.Texture,
+  glowOrbMap: THREE.Texture,
+): CampfireRig {
+  const root = new THREE.Group();
+  const disposablesGeo: THREE.BufferGeometry[] = [];
+  const disposablesMat: THREE.Material[] = [];
+
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposablesGeo.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposablesMat.push(m);
+    return m;
+  };
+
+  // 1. Charred earth / ash pit disc
+  const ashMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x1e1b18,
+      roughness: 0.96,
+      metalness: 0.02,
+    }),
+  );
+  const ashDisc = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.62, 0.72, 0.08, 16)), ashMat);
+  ashDisc.position.y = 0.03;
+  ashDisc.receiveShadow = true;
+  root.add(ashDisc);
+
+  // 2. Ring of 11 varied river stones around the fire pit
+  const stoneMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x625d56,
+      map: rockMap,
+      normalMap: rockNormal,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughness: 0.93,
+      metalness: 0.03,
+    }),
+  );
+  const baseStoneGeo = trackGeo(new THREE.DodecahedronGeometry(0.16, 1));
+  for (let i = 0; i < 11; i++) {
+    const ang = (i / 11) * Math.PI * 2 + Math.sin(i * 3.1) * 0.11;
+    const rad = 0.66 + Math.cos(i * 2.3) * 0.05;
+    const stone = new THREE.Mesh(baseStoneGeo, stoneMat);
+    stone.position.set(Math.cos(ang) * rad, 0.08 + (i % 2) * 0.02, Math.sin(ang) * rad);
+    stone.scale.set(1.12 + (i % 3) * 0.14, 0.62 + (i % 2) * 0.16, 0.92 + ((i + 1) % 3) * 0.1);
+    stone.rotation.set(i * 0.5, ang, i * 0.35);
+    stone.castShadow = true;
+    stone.receiveShadow = true;
+    root.add(stone);
+  }
+
+  // 3. Glowing hot ember coal bed inside ring
+  const emberMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3b180b,
+      emissive: 0xff5a12,
+      emissiveIntensity: 1.6,
+      roughness: 0.85,
+      metalness: 0.04,
+    }),
+  );
+  const emberGeo = trackGeo(new THREE.DodecahedronGeometry(0.065, 0));
+  const emberMeshes: THREE.Mesh[] = [];
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + i * 0.3;
+    const r = 0.08 + ((i * 7) % 10) * 0.028;
+    const coal = new THREE.Mesh(emberGeo, emberMat);
+    coal.position.set(Math.cos(a) * r, 0.085 + (i % 3) * 0.015, Math.sin(a) * r);
+    coal.scale.set(1.3, 0.58, 1.05);
+    coal.rotation.set(i, a, i * 0.7);
+    root.add(coal);
+    emberMeshes.push(coal);
+  }
+
+  // 4. Five crossed weathered firewood logs angled into the center
+  const logMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x4b3525,
+      map: woodMap,
+      normalMap: woodNormal,
+      normalScale: new THREE.Vector2(1.1, 1.1),
+      roughness: 0.94,
+    }),
+  );
+  const charTipMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x241610,
+      emissive: 0xff6b1c,
+      emissiveIntensity: 1.25,
+      roughness: 0.9,
+    }),
+  );
+  const logGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.072, 0.88, 8));
+  const tipGeo = trackGeo(new THREE.CylinderGeometry(0.048, 0.056, 0.16, 8));
+  for (let i = 0; i < 5; i++) {
+    const ang = (i / 5) * Math.PI * 2 + 0.25;
+    const logGroup = new THREE.Group();
+    logGroup.position.set(Math.cos(ang) * 0.22, 0.16 + (i % 2) * 0.04, Math.sin(ang) * 0.22);
+    logGroup.rotation.y = -ang + Math.PI * 0.5;
+    logGroup.rotation.x = 0.42 + (i % 2) * 0.12;
+    const logMesh = new THREE.Mesh(logGeo, logMat);
+    logMesh.castShadow = true;
+    const tipMesh = new THREE.Mesh(tipGeo, charTipMat);
+    tipMesh.position.y = 0.34;
+    logGroup.add(logMesh, tipMesh);
+    root.add(logGroup);
+  }
+
+  // 5. Iron kettle hanging on forked wooden sticks over the flames
+  const ironMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x202224, roughness: 0.52, metalness: 0.78 }),
+  );
+  const stickGeo = trackGeo(new THREE.CylinderGeometry(0.025, 0.036, 1.48, 7));
+  const leftStick = new THREE.Mesh(stickGeo, logMat);
+  leftStick.position.set(-0.92, 0.7, 0);
+  leftStick.rotation.z = -0.1;
+  leftStick.castShadow = true;
+  const rightStick = new THREE.Mesh(stickGeo, logMat);
+  rightStick.position.set(0.92, 0.7, 0);
+  rightStick.rotation.z = 0.1;
+  rightStick.castShadow = true;
+  const crossBar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.02, 0.022, 1.92, 7)), ironMat);
+  crossBar.rotation.z = Math.PI / 2;
+  crossBar.position.set(0, 1.32, 0);
+  crossBar.castShadow = true;
+  const hook = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.008, 0.008, 0.38, 6)), ironMat);
+  hook.position.set(0, 1.13, 0);
+  const kettle = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.16, 0.19, 0.25, 14)), ironMat);
+  kettle.position.set(0, 0.88, 0);
+  kettle.castShadow = true;
+  const kettleRim = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.162, 0.012, 6, 14)), ironMat);
+  kettleRim.rotation.x = Math.PI / 2;
+  kettleRim.position.set(0, 1.0, 0);
+  root.add(leftStick, rightStick, crossBar, hook, kettle, kettleRim);
+
+  // 6. Rustic split-log bench beside the fire for cozy shoreline storytelling
+  const benchGroup = new THREE.Group();
+  benchGroup.position.set(0.32, 0, 1.38);
+  benchGroup.rotation.y = -0.16;
+  const benchLog = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.19, 0.2, 1.45, 10)), logMat);
+  benchLog.rotation.z = Math.PI / 2;
+  benchLog.position.y = 0.34;
+  benchLog.castShadow = true;
+  benchLog.receiveShadow = true;
+  const legGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.125, 0.26, 8));
+  const benchLegL = new THREE.Mesh(legGeo, logMat);
+  benchLegL.position.set(-0.48, 0.13, 0);
+  benchLegL.castShadow = true;
+  const benchLegR = new THREE.Mesh(legGeo, logMat);
+  benchLegR.position.set(0.48, 0.13, 0);
+  benchLegR.castShadow = true;
+  benchGroup.add(benchLog, benchLegL, benchLegR);
+  root.add(benchGroup);
+
+  // 7. Layered animated 3D flame tongues (outer amber, middle orange, inner bright gold core)
+  const makeFlameGeo = (radius: number, height: number): THREE.BufferGeometry => {
+    const pts = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(radius * 0.92, height * 0.14),
+      new THREE.Vector2(radius, height * 0.3),
+      new THREE.Vector2(radius * 0.62, height * 0.58),
+      new THREE.Vector2(radius * 0.24, height * 0.84),
+      new THREE.Vector2(0.0, height),
+    ];
+    return trackGeo(new THREE.LatheGeometry(pts, 10));
+  };
+
+  const outerFlameMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xff4d0f,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const midFlameMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xff9a24,
+      transparent: true,
+      opacity: 0.86,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const coreFlameMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xffe885,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+
+  const flameGroup = new THREE.Group();
+  flameGroup.position.set(0, 0.14, 0);
+  const outerFlames: THREE.Mesh[] = [];
+  const outerGeo = makeFlameGeo(0.24, 0.66);
+  const midGeo = makeFlameGeo(0.17, 0.54);
+  const coreGeo = makeFlameGeo(0.1, 0.36);
+
+  for (let i = 0; i < 4; i++) {
+    const f = new THREE.Mesh(outerGeo, outerFlameMat);
+    const a = (i / 4) * Math.PI * 2;
+    f.position.set(Math.cos(a) * 0.08, 0, Math.sin(a) * 0.08);
+    f.rotation.y = a;
+    flameGroup.add(f);
+    outerFlames.push(f);
+  }
+  const midFlame = new THREE.Mesh(midGeo, midFlameMat);
+  midFlame.position.y = 0.03;
+  const coreFlame = new THREE.Mesh(coreGeo, coreFlameMat);
+  coreFlame.position.y = 0.04;
+  flameGroup.add(midFlame, coreFlame);
+  root.add(flameGroup);
+
+  // Soft volumetric glow halo sprite surrounding the fire
+  const haloMat = trackMat(
+    new THREE.SpriteMaterial({
+      map: glowOrbMap,
+      color: 0xff9636,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  const haloSprite = new THREE.Sprite(haloMat);
+  haloSprite.position.set(0, 0.44, 0);
+  haloSprite.scale.set(1.65, 1.5, 1);
+  root.add(haloSprite);
+
+  // Dynamic warm flickering PointLight illuminating stones, bench, cabin & shore
+  const fireLight = new THREE.PointLight(0xff8a2c, 4.5, 22, 1.45);
+  fireLight.position.set(0, 0.72, 0);
+  root.add(fireLight);
+
+  let nextPopTime = 1.6;
+  let cracklePulse = 0;
+
+  return {
+    root,
+    flameWorldOffset: new THREE.Vector3(0, 0.42, 0),
+    update: (elapsed: number, nightFactor: number, windSpeed: number) => {
+      // Layered organic non-harmonic flame flicker + sharp wood-crackle pops
+      if (elapsed >= nextPopTime) {
+        cracklePulse = 0.65 + 0.35 * Math.abs(Math.sin(elapsed * 19.7));
+        nextPopTime = elapsed + 1.15 + ((Math.sin(elapsed * 12.9898) * 43758.5453) % 1 + 1) % 1 * 2.4;
+      } else {
+        cracklePulse = Math.max(0, cracklePulse - 0.06);
+      }
+
+      const slowBreath = 0.86 + Math.sin(elapsed * 3.7) * 0.1 + Math.sin(elapsed * 7.3) * 0.06;
+      const fastJitter = Math.sin(elapsed * 15.9) * 0.08 + Math.cos(elapsed * 23.4) * 0.05;
+      const flicker = THREE.MathUtils.clamp(slowBreath + fastJitter + cracklePulse * 0.45, 0.58, 1.55);
+
+      const windTilt = Math.min(0.32, windSpeed * 0.032);
+      const swayX = Math.sin(elapsed * 4.9) * 0.09 + windTilt * 0.7;
+      const swayZ = Math.cos(elapsed * 4.1) * 0.08 + windTilt * 0.35;
+
+      for (let i = 0; i < outerFlames.length; i++) {
+        const f = outerFlames[i];
+        const phase = i * 1.65;
+        const hScale = 0.85 + Math.sin(elapsed * (6.8 + i) + phase) * 0.18 + cracklePulse * 0.36;
+        const wScale = 0.92 + Math.cos(elapsed * (5.7 + i * 0.6) + phase) * 0.12;
+        f.scale.set(wScale, hScale, wScale);
+        f.rotation.x = swayZ + Math.sin(elapsed * 9.2 + phase) * 0.08;
+        f.rotation.z = -swayX + Math.cos(elapsed * 8.4 + phase) * 0.08;
+      }
+      midFlame.scale.set(0.94 + fastJitter * 0.4, 0.92 + flicker * 0.16, 0.94 - fastJitter * 0.35);
+      midFlame.rotation.set(swayZ * 0.85, elapsed * 0.9, -swayX * 0.85);
+      coreFlame.scale.set(0.95, 0.86 + flicker * 0.2, 0.95);
+      coreFlame.rotation.set(swayZ * 0.6, -elapsed * 1.4, -swayX * 0.6);
+
+      emberMat.emissiveIntensity = 1.1 + flicker * 0.95;
+      charTipMat.emissiveIntensity = 0.85 + flicker * 0.72;
+      for (let i = 0; i < emberMeshes.length; i++) {
+        const pulse = 0.92 + 0.14 * Math.sin(elapsed * 3.8 + i * 1.1);
+        emberMeshes[i].scale.y = 0.56 * pulse;
+      }
+
+      const nightBoost = 0.45 + THREE.MathUtils.clamp(nightFactor, 0, 1) * 1.55;
+      haloMat.opacity = THREE.MathUtils.clamp((0.26 + nightFactor * 0.34) * (0.8 + flicker * 0.25), 0.18, 0.78);
+      const hs = (1.4 + nightFactor * 0.65) * (0.88 + flicker * 0.16);
+      haloSprite.scale.set(hs * 1.08, hs * 0.96, 1);
+
+      fireLight.intensity = (2.6 + nightBoost * 5.8) * flicker;
+      fireLight.position.set(swayX * 0.45, 0.68 + cracklePulse * 0.12, swayZ * 0.45);
+
+      return { flicker, cracklePop: cracklePulse };
+    },
+    dispose: () => {
+      for (const g of disposablesGeo) g.dispose();
+      for (const m of disposablesMat) m.dispose();
+    },
+  };
+}
+
 
 
 

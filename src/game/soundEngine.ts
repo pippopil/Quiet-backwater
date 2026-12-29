@@ -134,6 +134,62 @@ class ProceduralSoundEngine {
     this.ambience.playFishSplash(ctx, size, pan);
   }
 
+  public playCampfireCrackle(intensity = 0.65, pan = 0): void {
+    const ctx = this.ensureContext();
+    if (!ctx || this.muted) return;
+    const now = ctx.currentTime;
+    const clamped = Math.max(0.12, Math.min(1.0, intensity));
+
+    // 1. Crisp dry pine-wood snap micro-impulse
+    const popCount = clamped > 0.6 ? 2 : 1;
+    for (let p = 0; p < popCount; p++) {
+      const startT = now + p * (0.018 + Math.random() * 0.032);
+      const len = Math.floor(ctx.sampleRate * (0.012 + Math.random() * 0.014));
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const env = Math.pow(1 - i / len, 2.8);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1600 + Math.random() * 2200, startT);
+      bp.Q.value = 1.6;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.085 * clamped * (p === 0 ? 1 : 0.6), startT);
+      g.gain.exponentialRampToValueAtTime(0.0008, startT + len / ctx.sampleRate);
+
+      src.connect(bp);
+      bp.connect(g);
+      this.connectToOutput(ctx, g, pan);
+      src.start(startT);
+    }
+
+    // 2. Very brief warm sizzle ember tail
+    const hissLen = Math.floor(ctx.sampleRate * 0.065);
+    const hissBuf = ctx.createBuffer(1, hissLen, ctx.sampleRate);
+    const hissData = hissBuf.getChannelData(0);
+    for (let i = 0; i < hissLen; i++) {
+      hissData[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / hissLen, 2.0);
+    }
+    const hissSrc = ctx.createBufferSource();
+    hissSrc.buffer = hissBuf;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(2800, now);
+    const hissGain = ctx.createGain();
+    hissGain.gain.setValueAtTime(0.022 * clamped, now);
+    hissGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.065);
+    hissSrc.connect(hp);
+    hp.connect(hissGain);
+    this.connectToOutput(ctx, hissGain, pan);
+    hissSrc.start(now);
+  }
+
   public playAnglerCue(kind: AnglerCueKind, context?: AnglerCueContext): string | null {
     if (this.muted || !this.voiceEnabled) return null;
     const ctx = this.ensureContext();

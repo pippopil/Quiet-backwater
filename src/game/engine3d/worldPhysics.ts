@@ -651,6 +651,8 @@ export function createBaseFishingObstacles(): WorldObstacle[] {
     { kind: 'obb', x: -14.5, z: 11.4, halfW: 3.65, halfD: 3.7, yaw: 0.28 },
     // Parked player vehicle on shore turnout
     { kind: 'obb', x: 11.0, z: 9.2, halfW: 1.35, halfD: 2.65, yaw: -0.68 },
+    // Shore campfire stone ring & rustic log bench
+    { kind: 'circle', x: -7.6, z: 8.2, radius: 1.05 },
   ];
 }
 
