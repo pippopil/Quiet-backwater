@@ -5,7 +5,6 @@ import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { FISH_BY_ID } from '../data/fishCatalog';
 import { VEHICLE_BY_ID } from '../data/catalog';
 import type {
@@ -68,6 +67,15 @@ import {
   sampleWaterWaveHeight,
 } from './shaders';
 import { createTextureBundle, type TextureBundle } from './textures';
+import {
+  buildBirchCanopyGeometry,
+  buildBirchTrunkGeometry,
+  buildGrassBladeClumpGeometry,
+  buildLayeredBushGeometry,
+  buildSpruceCanopyGeometry,
+  buildSpruceTrunkGeometry,
+  grassDensityNoise,
+} from './foliage';
 import {
   MAX_LOOK_PITCH,
   MIN_LOOK_PITCH,
@@ -282,112 +290,6 @@ function createOutdoorSkyEnvironment(renderer: THREE.WebGLRenderer): THREE.Textu
 }
 
 /**
- * Builds a rich 3D crossed-card canopy geometry for realistic alpha-tested pine/birch foliage.
- */
-function applySphericalCanopyNormals(
-  geo: THREE.BufferGeometry,
-  centerY: number,
-  upBias: number,
-): THREE.BufferGeometry {
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const norm = geo.attributes.normal as THREE.BufferAttribute;
-  const tmp = new THREE.Vector3();
-  for (let i = 0; i < pos.count; i++) {
-    tmp.set(pos.getX(i), (pos.getY(i) - centerY) * 0.65 + upBias, pos.getZ(i)).normalize();
-    norm.setXYZ(i, tmp.x, tmp.y, tmp.z);
-  }
-  norm.needsUpdate = true;
-  return geo;
-}
-
-function buildCrossedFoliageGeometry(isBroadleaf: boolean): THREE.BufferGeometry {
-  const planes: THREE.BufferGeometry[] = [];
-  const specs: Array<[number, number, number, number, number, number]> = isBroadleaf
-    ? [
-        [0, 4.35, 0, 5.4, 5.1, 0],
-        [0, 4.35, 0, 5.4, 5.1, Math.PI / 3],
-        [0, 4.35, 0, 5.4, 5.1, (Math.PI * 2) / 3],
-      ]
-    : [
-        [0, 3.62, 0, 7.2, 7.4, 0],
-        [0, 3.62, 0, 7.2, 7.4, Math.PI / 3],
-        [0, 3.62, 0, 7.2, 7.4, (Math.PI * 2) / 3],
-      ];
-
-  // Emit front + opposite-facing planes so FrontSide preserves smooth spherical normals without DoubleSide flipping!
-  for (const [x, y, z, w, h, ry] of specs) {
-    for (const faceOffset of [0, Math.PI]) {
-      const p = new THREE.PlaneGeometry(w, h, 2, 2);
-      p.rotateY(ry + faceOffset);
-      p.translate(x, y, z);
-      planes.push(p);
-    }
-  }
-  const merged = mergeGeometries(planes, false);
-  planes.forEach((p) => p.dispose());
-  return applySphericalCanopyNormals(merged, isBroadleaf ? 4.1 : 3.2, 2.2);
-}
-
-/**
- * Builds a crossed-plane shoreline grass tuft geometry pivoted at bottom-center.
- */
-function buildGrassTuftGeometry(): THREE.BufferGeometry {
-  const p1 = new THREE.PlaneGeometry(1.05, 0.85);
-  p1.translate(0, 0.4, 0);
-  const p2 = new THREE.PlaneGeometry(1.05, 0.85);
-  p2.rotateY(Math.PI / 3);
-  p2.translate(0, 0.4, 0);
-  const p3 = new THREE.PlaneGeometry(1.05, 0.85);
-  p3.rotateY((Math.PI * 2) / 3);
-  p3.translate(0, 0.4, 0);
-  const merged = mergeGeometries([p1, p2, p3], false);
-  p1.dispose();
-  p2.dispose();
-  p3.dispose();
-  return merged;
-}
-
-/**
- * Builds an organic root-flared tapered tree trunk (LatheGeometry) pivoted at bottom-center
- * so trees blend naturally into the forest floor instead of sticking out like straight poles.
- */
-function buildOrganicTrunkGeometry(): THREE.BufferGeometry {
-  const pts = [
-    new THREE.Vector2(0.42, -0.15),
-    new THREE.Vector2(0.32, 0.25),
-    new THREE.Vector2(0.24, 0.9),
-    new THREE.Vector2(0.2, 2.2),
-    new THREE.Vector2(0.15, 3.6),
-    new THREE.Vector2(0.08, 4.4),
-  ];
-  return new THREE.LatheGeometry(pts, 9);
-}
-
-/**
- * Builds a lush multi-plane alpha-cutout botanical shrub geometry (replaces lumpy solid spheres
- * with airy sunlit lakeside alder/fern bushes that sway gently in the breeze).
- */
-function buildBushGeometry(): THREE.BufferGeometry {
-  const planes: THREE.BufferGeometry[] = [];
-  const specs: Array<[number, number, number, number, number, number]> = [
-    [0, 0.72, 0, 1.85, 1.5, 0],
-    [0, 0.7, 0, 1.8, 1.46, Math.PI / 3],
-    [0, 0.72, 0, 1.82, 1.48, (Math.PI * 2) / 3],
-  ];
-  for (const [x, y, z, w, h, ry] of specs) {
-    for (const faceOffset of [0, Math.PI]) {
-      const p = new THREE.PlaneGeometry(w, h, 2, 2);
-      p.rotateY(ry + faceOffset);
-      p.translate(x, y, z);
-      planes.push(p);
-    }
-  }
-  const merged = mergeGeometries(planes, false);
-  planes.forEach((g) => g.dispose());
-  return applySphericalCanopyNormals(merged, 0.5, 1.1);
-}
-
-/**
  * Sculpted irregular natural granite boulder geometry (deterministic vertex displacement).
  */
 function buildBoulderGeometry(): THREE.BufferGeometry {
@@ -414,6 +316,7 @@ const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 const _mat = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
+const _euler = new THREE.Euler();
 const _scale = new THREE.Vector3();
 const _color = new THREE.Color();
 const _cSkyTop = new THREE.Color();
@@ -739,11 +642,14 @@ export class FishingWorld3D {
   private ambientRingGeo!: THREE.RingGeometry;
 
   // Shared Procedural Geometries
-  private trunkGeo: THREE.BufferGeometry;
+  private pineTrunkGeo: THREE.BufferGeometry;
+  private birchTrunkGeo: THREE.BufferGeometry;
   private pineCanopyGeo: THREE.BufferGeometry;
   private birchCanopyGeo: THREE.BufferGeometry;
   private bushGeo: THREE.BufferGeometry;
-  private grassTuftGeo: THREE.BufferGeometry;
+  private grassShortGeo: THREE.BufferGeometry;
+  private grassMedGeo: THREE.BufferGeometry;
+  private grassTallGeo: THREE.BufferGeometry;
   private boulderGeo: THREE.BufferGeometry;
 
   // Solid collision obstacles for angler walking on pier & shore
@@ -972,12 +878,15 @@ export class FishingWorld3D {
     // High-Fidelity Procedural Texture Suite
     this.textures = createTextureBundle(this.renderer);
 
-    // Shared organic nature geometries
-    this.trunkGeo = buildOrganicTrunkGeometry();
-    this.pineCanopyGeo = buildCrossedFoliageGeometry(false);
-    this.birchCanopyGeo = buildCrossedFoliageGeometry(true);
-    this.bushGeo = buildBushGeometry();
-    this.grassTuftGeo = buildGrassTuftGeometry();
+    // Shared organic nature geometries (branching trunks, tiered boughs, curved 3D grass blades)
+    this.pineTrunkGeo = buildSpruceTrunkGeometry();
+    this.birchTrunkGeo = buildBirchTrunkGeometry();
+    this.pineCanopyGeo = buildSpruceCanopyGeometry();
+    this.birchCanopyGeo = buildBirchCanopyGeometry();
+    this.bushGeo = buildLayeredBushGeometry();
+    this.grassShortGeo = buildGrassBladeClumpGeometry('short');
+    this.grassMedGeo = buildGrassBladeClumpGeometry('medium');
+    this.grassTallGeo = buildGrassBladeClumpGeometry('tall');
     this.boulderGeo = buildBoulderGeometry();
 
     // Dynamic Outdoor Lighting Rig (Warm/Cool Sun-Moon Directional + Sky/Ground Hemisphere)
@@ -2165,27 +2074,36 @@ export class FishingWorld3D {
     };
     const addHomeTrees = (broadleaf: boolean, count: number, seed: number) => {
       const trunkMat = new THREE.MeshStandardMaterial({
-        color: broadleaf ? 0xd2d4cc : 0xded8ce,
+        color: broadleaf ? 0xdad9d0 : 0xded8ce,
         map: broadleaf ? this.textures.birchBarkMap : this.textures.pineBarkMap,
+        normalMap: broadleaf ? null : this.textures.pineBarkNormal,
+        normalScale: new THREE.Vector2(1.2, 1.2),
         roughness: 0.93,
       });
       const canopyMat = new THREE.MeshStandardMaterial({
-        color: broadleaf ? 0xb4cb9f : 0x86a27b,
-        map: broadleaf ? this.textures.birchLeafMap : this.textures.pineBranchMap,
-        alphaTest: 0.3,
-        side: THREE.FrontSide,
-        roughness: 0.96,
+        color: broadleaf ? 0xc2d4aa : 0x9ab08e,
+        map: broadleaf ? this.textures.birchTwigClusterMap : this.textures.pineBoughSprayMap,
+        vertexColors: true,
+        alphaTest: 0.28,
+        side: THREE.DoubleSide,
+        roughness: 0.91,
         envMapIntensity: 0.22,
       });
-      applyWindSway(canopyMat, this.windTimeUniform, 0.045, 1.5);
-      const trunks = new THREE.InstancedMesh(this.trunkGeo, trunkMat, count);
+      applyWindSway(canopyMat, this.windTimeUniform, 0.04, 1.5, this.windStrengthUniform);
+      const trunks = new THREE.InstancedMesh(
+        broadleaf ? this.birchTrunkGeo : this.pineTrunkGeo,
+        trunkMat,
+        count,
+      );
       const canopies = new THREE.InstancedMesh(
         broadleaf ? this.birchCanopyGeo : this.pineCanopyGeo,
         canopyMat,
         count,
       );
       trunks.castShadow = true;
+      trunks.receiveShadow = true;
       canopies.castShadow = true;
+      canopies.receiveShadow = true;
       let idx = 0;
       for (let i = 0; i < count; i++) {
         const k = i + seed;
@@ -2195,25 +2113,37 @@ export class FishingWorld3D {
         const z = Math.sin(angle) * r;
         // Keep north dirt road clear!
         if (z < -8 && Math.abs(x - 2.2) < 6.8) continue;
-        const s = 0.9 + hash01(k * 5.3) * 0.7;
+        const s = 0.88 + hash01(k * 5.3) * 0.68;
+        const sx = s * (0.88 + hash01(k * 6.1) * 0.26);
+        const sy = s * (0.84 + hash01(k * 6.7) * 0.36);
         const y = homeGroundY(x, z) - 0.1;
         _v1.set(x, y, z);
-        _quat.setFromAxisAngle(_v2.set(0, 1, 0), hash01(k * 7.1) * Math.PI * 2);
-        _scale.set(s, s, s);
+        _euler.set(
+          (hash01(k * 10.3) - 0.5) * 0.06,
+          hash01(k * 7.1) * Math.PI * 2,
+          (hash01(k * 11.7) - 0.5) * 0.06,
+        );
+        _quat.setFromEuler(_euler);
+        _scale.set(sx, sy, sx);
         _mat.compose(_v1, _quat, _scale);
         canopies.setMatrixAt(idx, _mat);
-        _scale.set(s * (broadleaf ? 0.46 : 0.54), s * (broadleaf ? 0.95 : 0.66), s * (broadleaf ? 0.46 : 0.54));
-        _mat.compose(_v1, _quat, _scale);
         trunks.setMatrixAt(idx, _mat);
-        _color.setHex(0xffffff).offsetHSL(0, 0, (hash01(k * 8.9) - 0.5) * 0.09);
+        _color.setHex(0xffffff).offsetHSL(
+          (hash01(k * 8.3) - 0.5) * 0.035,
+          (hash01(k * 9.3) - 0.5) * 0.08,
+          (hash01(k * 8.9) - 0.5) * 0.11,
+        );
         canopies.setColorAt(idx, _color);
         idx++;
         if (r < 45) {
-          this.homeObstacles.push({ kind: 'circle', x, z, radius: 0.36 * s });
+          this.homeObstacles.push({ kind: 'circle', x, z, radius: 0.36 * sx });
         }
       }
       trunks.count = idx;
       canopies.count = idx;
+      trunks.instanceMatrix.needsUpdate = true;
+      canopies.instanceMatrix.needsUpdate = true;
+      if (canopies.instanceColor) canopies.instanceColor.needsUpdate = true;
       trunks.computeBoundingSphere();
       canopies.computeBoundingSphere();
       this.homeGroup.add(trunks, canopies);
@@ -2221,35 +2151,69 @@ export class FishingWorld3D {
     addHomeTrees(true, 46, 701);
     addHomeTrees(false, 64, 901);
 
-    // Grass tufts around the fence & meadow edge
-    const hGrassCount = 96;
-    const hGrassMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      map: this.textures.grassClusterMap,
-      alphaTest: 0.36,
-      side: THREE.DoubleSide,
-      roughness: 0.88,
-    });
-    applyWindSway(hGrassMat, this.windTimeUniform, 0.08, 0.08);
-    const hGrass = new THREE.InstancedMesh(this.grassTuftGeo, hGrassMat, hGrassCount);
-    let gi = 0;
-    for (let i = 0; i < hGrassCount; i++) {
-      const a = hash01(i * 4.3) * Math.PI * 2;
-      const r = 11.5 + hash01(i * 6.1) * 26;
-      const x = Math.cos(a) * r;
-      const z = Math.sin(a) * r;
-      if (z < -6 && Math.abs(x - 2.2) < 5.2) continue;
-      if (Math.hypot(x - -8.5, z - 4.5) < 5.2) continue;
-      const s = 0.75 + hash01(i * 8.7) * 0.75;
-      _v1.set(x, homeGroundY(x, z) - 0.04, z);
-      _quat.setFromAxisAngle(_v2.set(0, 1, 0), hash01(i * 3.1) * Math.PI * 2);
-      _scale.set(s, s, s);
-      _mat.compose(_v1, _quat, _scale);
-      hGrass.setMatrixAt(gi++, _mat);
+    // Multi-height 3D curved grass clumps around the fence & meadow edge
+    const hGrassSpecs: Array<{
+      geo: THREE.BufferGeometry;
+      count: number;
+      seed: number;
+      sway: number;
+      minR: number;
+      spanR: number;
+      scaleMin: number;
+      scaleSpan: number;
+      hStretch: number;
+    }> = [
+      { geo: this.grassShortGeo, count: 190, seed: 1101, sway: 0.09, minR: 9.2, spanR: 28, scaleMin: 0.85, scaleSpan: 0.55, hStretch: 1.0 },
+      { geo: this.grassMedGeo, count: 150, seed: 1301, sway: 0.14, minR: 11.0, spanR: 26, scaleMin: 0.82, scaleSpan: 0.62, hStretch: 1.05 },
+      { geo: this.grassTallGeo, count: 72, seed: 1501, sway: 0.19, minR: 13.5, spanR: 23, scaleMin: 0.78, scaleSpan: 0.58, hStretch: 1.12 },
+    ];
+    for (const tier of hGrassSpecs) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xf4f2e8,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        roughness: 0.76,
+        envMapIntensity: 0.3,
+      });
+      applyWindSway(mat, this.windTimeUniform, tier.sway, 0.02, this.windStrengthUniform, 1.55);
+      const mesh = new THREE.InstancedMesh(tier.geo, mat, tier.count);
+      mesh.receiveShadow = true;
+      let gi = 0;
+      for (let i = 0; i < tier.count * 2 && gi < tier.count; i++) {
+        const k = tier.seed + i * 3.17;
+        const a = hash01(k * 4.3) * Math.PI * 2;
+        const r = tier.minR + hash01(k * 6.1) * tier.spanR;
+        const x = Math.cos(a) * r;
+        const z = Math.sin(a) * r;
+        if (z < -6 && Math.abs(x - 2.2) < 5.2) continue;
+        if (Math.hypot(x - -8.5, z - 4.5) < 5.2) continue;
+        const patch = grassDensityNoise(x, z, tier.seed * 0.01);
+        if (patch < 0.24 && hash01(k * 9.1) > 0.35) continue;
+        const sw = (tier.scaleMin + hash01(k * 8.7) * tier.scaleSpan) * (0.85 + patch * 0.3);
+        const sh = sw * (0.76 + hash01(k * 5.9) * 0.65) * tier.hStretch * (0.82 + patch * 0.38);
+        _v1.set(x, homeGroundY(x, z) - 0.03, z);
+        _euler.set(
+          (hash01(k * 2.1) - 0.5) * 0.14,
+          hash01(k * 3.1) * Math.PI * 2,
+          (hash01(k * 2.7) - 0.5) * 0.14,
+        );
+        _quat.setFromEuler(_euler);
+        _scale.set(sw, sh, sw);
+        _mat.compose(_v1, _quat, _scale);
+        mesh.setMatrixAt(gi, _mat);
+        _color.setHex(0xffffff).offsetHSL(
+          (hash01(k * 7.1) - 0.5) * 0.045,
+          (hash01(k * 7.7) - 0.5) * 0.1,
+          (hash01(k * 5.1) - 0.5) * 0.16,
+        );
+        mesh.setColorAt(gi++, _color);
+      }
+      mesh.count = gi;
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      this.homeGroup.add(mesh);
     }
-    hGrass.count = gi;
-    hGrass.computeBoundingSphere();
-    this.homeGroup.add(hGrass);
   }
 
   private applyPixelRatio(dpr: number): void {
@@ -4637,19 +4601,22 @@ export class FishingWorld3D {
       roughness: 0.92,
     });
     const canopyMat = new THREE.MeshStandardMaterial({
-      color: 0x8ca680,
-      map: this.textures.pineBranchMap,
-      alphaTest: 0.3,
-      side: THREE.FrontSide,
-      roughness: 0.96,
+      color: 0x9ab28e,
+      map: this.textures.pineBoughSprayMap,
+      vertexColors: true,
+      alphaTest: 0.28,
+      side: THREE.DoubleSide,
+      roughness: 0.91,
       envMapIntensity: 0.22,
     });
-    applyWindSway(canopyMat, this.windTimeUniform, 0.04, 1.4);
+    applyWindSway(canopyMat, this.windTimeUniform, 0.04, 1.4, this.windStrengthUniform);
 
-    const trunks = new THREE.InstancedMesh(this.trunkGeo, trunkMat, count);
+    const trunks = new THREE.InstancedMesh(this.pineTrunkGeo, trunkMat, count);
     const canopies = new THREE.InstancedMesh(this.pineCanopyGeo, canopyMat, count);
     trunks.castShadow = true;
+    trunks.receiveShadow = true;
     canopies.castShadow = true;
+    canopies.receiveShadow = true;
 
     let tIdx = 0;
     for (let i = 0; i < count * 2 && tIdx < count; i++) {
@@ -4666,23 +4633,35 @@ export class FishingWorld3D {
       const surf = sampleOpenWorldSurface(x, z);
       if (surf.distFromRoadM < surf.roadWidthM * 0.85 + 2.4) continue;
 
-      const s = 0.92 + hash01(i * 37.1) * 0.72;
+      const s = 0.88 + hash01(i * 37.1) * 0.78;
+      const sx = s * (0.86 + hash01(i * 17.3) * 0.26);
+      const sy = s * (0.86 + hash01(i * 23.7) * 0.34);
       const baseY = surf.baseHeightY - 0.1;
       _v1.set(x, baseY, z);
-      _quat.setFromAxisAngle(_v2.set(0, 1, 0), i * 1.17);
-      _scale.set(s, s, s);
+      _euler.set(
+        (hash01(i * 41.3) - 0.5) * 0.055,
+        i * 1.17,
+        (hash01(i * 43.9) - 0.5) * 0.055,
+      );
+      _quat.setFromEuler(_euler);
+      _scale.set(sx, sy, sx);
       _mat.compose(_v1, _quat, _scale);
       canopies.setMatrixAt(tIdx, _mat);
-      _scale.set(s * 0.62, s * 0.68, s * 0.62);
-      _mat.compose(_v1, _quat, _scale);
       trunks.setMatrixAt(tIdx, _mat);
-      _color.setHex(0xffffff).offsetHSL(0, 0, ((i % 7) - 3) * 0.03);
+      _color.setHex(0xffffff).offsetHSL(
+        (hash01(i * 13.7) - 0.5) * 0.03,
+        0,
+        ((i % 7) - 3) * 0.032,
+      );
       canopies.setColorAt(tIdx, _color);
       tIdx++;
-      this.driveTreeObstacles.push({ kind: 'circle', x, z, radius: 0.48 * s });
+      this.driveTreeObstacles.push({ kind: 'circle', x, z, radius: 0.44 * sx });
     }
     trunks.count = tIdx;
     canopies.count = tIdx;
+    trunks.instanceMatrix.needsUpdate = true;
+    canopies.instanceMatrix.needsUpdate = true;
+    if (canopies.instanceColor) canopies.instanceColor.needsUpdate = true;
     trunks.computeBoundingSphere();
     canopies.computeBoundingSphere();
     this.roadPropsGroup.add(trunks, canopies);
@@ -4880,16 +4859,21 @@ export class FishingWorld3D {
       roughness: 0.92,
     });
     const canopyMat = new THREE.MeshStandardMaterial({
-      color: terrain === 'ice_water' ? 0x8ea8ae : isBirch ? 0xb4ca9e : 0x8ca680,
-      map: isBirch ? this.textures.birchLeafMap : this.textures.pineBranchMap,
-      alphaTest: 0.3,
-      side: THREE.FrontSide,
-      roughness: 0.96,
+      color: terrain === 'ice_water' ? 0x9ab2b6 : isBirch ? 0xc0d4a8 : 0x98b28c,
+      map: isBirch ? this.textures.birchTwigClusterMap : this.textures.pineBoughSprayMap,
+      vertexColors: true,
+      alphaTest: 0.28,
+      side: THREE.DoubleSide,
+      roughness: 0.91,
       envMapIntensity: 0.22,
     });
-    applyWindSway(canopyMat, this.windTimeUniform, 0.04, 1.4);
+    applyWindSway(canopyMat, this.windTimeUniform, 0.04, 1.4, this.windStrengthUniform);
 
-    const trunks = new THREE.InstancedMesh(this.trunkGeo, trunkMat, count);
+    const trunks = new THREE.InstancedMesh(
+      isBirch ? this.birchTrunkGeo : this.pineTrunkGeo,
+      trunkMat,
+      count,
+    );
     const canopies = new THREE.InstancedMesh(
       isBirch ? this.birchCanopyGeo : this.pineCanopyGeo,
       canopyMat,
@@ -4913,43 +4897,54 @@ export class FishingWorld3D {
         OPEN_DRIVE_HALF_WIDTH - 6,
       );
       if (Math.abs(x - roadX) < 8.5) continue;
-      const s = 0.9 + hash01(i * 37.1) * 0.72;
+      const s = 0.88 + hash01(i * 37.1) * 0.78;
+      const sx = s * (0.86 + hash01(i * 13.3) * 0.26);
+      const sy = s * (0.84 + hash01(i * 17.7) * 0.36);
       const baseY = driveTerrainHeightAt(x, z, terrain, this.driveHazards) - 0.1;
 
       _v1.set(x, baseY, z);
-      _quat.setFromAxisAngle(_v2.set(0, 1, 0), i * 1.17);
-      _scale.set(s, s, s);
+      _euler.set(
+        (hash01(i * 29.1) - 0.5) * 0.055,
+        i * 1.17,
+        (hash01(i * 31.3) - 0.5) * 0.055,
+      );
+      _quat.setFromEuler(_euler);
+      _scale.set(sx, sy, sx);
       _mat.compose(_v1, _quat, _scale);
       canopies.setMatrixAt(tIdx, _mat);
-      if (!isBirch) {
-        _scale.set(s * 0.62, s * 0.68, s * 0.62);
-        _mat.compose(_v1, _quat, _scale);
-      }
       trunks.setMatrixAt(tIdx, _mat);
 
-      _color.setHex(0xffffff).offsetHSL(0, 0, ((i % 7) - 3) * 0.03);
+      _color.setHex(0xffffff).offsetHSL(
+        (hash01(i * 11.7) - 0.5) * 0.032,
+        0,
+        ((i % 7) - 3) * 0.035,
+      );
       canopies.setColorAt(tIdx, _color);
       tIdx++;
 
-      this.driveTreeObstacles.push({ kind: 'circle', x, z, radius: 0.48 * s });
+      this.driveTreeObstacles.push({ kind: 'circle', x, z, radius: 0.44 * sx });
     }
     trunks.count = tIdx;
     canopies.count = tIdx;
+    trunks.instanceMatrix.needsUpdate = true;
+    canopies.instanceMatrix.needsUpdate = true;
+    if (canopies.instanceColor) canopies.instanceColor.needsUpdate = true;
     trunks.computeBoundingSphere();
     canopies.computeBoundingSphere();
     this.roadPropsGroup.add(trunks, canopies);
 
-    // 3. Roadside shrubs along the curved trail edges
+    // 3. Roadside shrubs along the curved trail edges (curved dome foliage)
     const roadBushCount = 84;
     const roadBushMat = new THREE.MeshStandardMaterial({
-      color: terrain === 'ice_water' ? 0x99b2ac : 0xa4bc92,
+      color: terrain === 'ice_water' ? 0x99b2ac : 0xadc49a,
       map: this.textures.shrubLeafMap,
-      alphaTest: 0.3,
-      side: THREE.FrontSide,
-      roughness: 0.95,
+      vertexColors: true,
+      alphaTest: 0.28,
+      side: THREE.DoubleSide,
+      roughness: 0.92,
       envMapIntensity: 0.22,
     });
-    applyWindSway(roadBushMat, this.windTimeUniform, 0.075, 0.14);
+    applyWindSway(roadBushMat, this.windTimeUniform, 0.075, 0.14, this.windStrengthUniform, 1.3);
     const roadBushes = new THREE.InstancedMesh(this.bushGeo, roadBushMat, roadBushCount);
     roadBushes.castShadow = true;
     roadBushes.receiveShadow = true;
@@ -5084,24 +5079,29 @@ export class FishingWorld3D {
 
       const canopyTint =
         this.currentWeather.season === 'autumn' && broadleaf
-          ? 0xc99a42
+          ? 0xd2a44c
           : isArctic
-            ? 0x7c9792
+            ? 0x8ea6a2
             : broadleaf
-              ? 0xb2c99d
-              : 0x84a079;
+              ? 0xc0d4aa
+              : 0x9ab08e;
 
       const canopyMat = new THREE.MeshStandardMaterial({
         color: canopyTint,
-        map: broadleaf ? this.textures.birchLeafMap : this.textures.pineBranchMap,
-        alphaTest: 0.3,
-        side: THREE.FrontSide,
-        roughness: 0.96,
+        map: broadleaf ? this.textures.birchTwigClusterMap : this.textures.pineBoughSprayMap,
+        vertexColors: true,
+        alphaTest: 0.28,
+        side: THREE.DoubleSide,
+        roughness: 0.91,
         envMapIntensity: 0.22,
       });
-      applyWindSway(canopyMat, this.windTimeUniform, 0.045, 1.5);
+      applyWindSway(canopyMat, this.windTimeUniform, 0.042, 1.5, this.windStrengthUniform);
 
-      const trunks = new THREE.InstancedMesh(this.trunkGeo, trunkMat, totalTrees);
+      const trunks = new THREE.InstancedMesh(
+        broadleaf ? this.birchTrunkGeo : this.pineTrunkGeo,
+        trunkMat,
+        totalTrees,
+      );
       const canopies = new THREE.InstancedMesh(
         broadleaf ? this.birchCanopyGeo : this.pineCanopyGeo,
         canopyMat,
@@ -5130,32 +5130,36 @@ export class FishingWorld3D {
         if (Math.hypot(x - 11.0, z - 9.2) < 5.6) continue;
         if (lakeSignedLandDist(x, z) < 3.6) continue;
 
-        const s = 0.92 + hash01(k * 3.1) * 0.85;
+        const s = 0.88 + hash01(k * 3.1) * 0.88;
+        const sx = s * (0.85 + hash01(k * 4.3) * 0.28);
+        const sy = s * (0.82 + hash01(k * 4.9) * 0.42);
         const baseY = shoreHeightAt(x, z) - 0.12;
 
         // Register solid trunk collider anywhere inside the 360° walkable territory!
         if (Math.hypot(x - LAKE_CENTER_X, z - LAKE_CENTER_Z) < WORLD_ROAM_RADIUS) {
-          this.fishingObstacles.push({ kind: 'circle', x, z, radius: 0.36 * s });
+          this.fishingObstacles.push({ kind: 'circle', x, z, radius: 0.34 * sx });
         }
 
         _v1.set(x, baseY, z);
-        _quat.setFromAxisAngle(_v2.set(0, 1, 0), hash01(k * 7.7) * Math.PI * 2);
-        _scale.set(s, s, s);
+        _euler.set(
+          (hash01(k * 6.7) - 0.5) * 0.06,
+          hash01(k * 7.7) * Math.PI * 2,
+          (hash01(k * 7.3) - 0.5) * 0.06,
+        );
+        _quat.setFromEuler(_euler);
+        _scale.set(sx, sy, sx);
         _mat.compose(_v1, _quat, _scale);
         canopies.setMatrixAt(idx, _mat);
-        if (broadleaf) {
-          _scale.set(s * 0.46, s * 0.96, s * 0.46);
-          _mat.compose(_v1, _quat, _scale);
-        } else {
-          _scale.set(s * 0.52, s * 0.66, s * 0.52);
-          _mat.compose(_v1, _quat, _scale);
-        }
         trunks.setMatrixAt(idx, _mat);
 
+        const hueShift =
+          this.currentWeather.season === 'autumn' && broadleaf
+            ? (hash01(k * 8.3) - 0.5) * 0.085
+            : (hash01(k * 8.3) - 0.5) * 0.036;
         _color.setHex(0xffffff).offsetHSL(
-          (hash01(k * 8.3) - 0.5) * 0.032,
-          0,
-          (hash01(k * 9.1) - 0.5) * 0.09,
+          hueShift,
+          (hash01(k * 8.7) - 0.5) * 0.09,
+          (hash01(k * 9.1) - 0.5) * 0.12,
         );
         canopies.setColorAt(idx, _color);
         idx++;
@@ -5182,17 +5186,18 @@ export class FishingWorld3D {
     }
 
     // 1b. Lush Airy Botanical Alpha-Cutout Shoreline Shrubs encircling the 360° lake
-    const bushCount = 96;
+    const bushCount = 108;
     const bushMat = new THREE.MeshStandardMaterial({
-      color: this.currentWeather.season === 'autumn' ? 0xc89a4e : isArctic ? 0x8ea8a2 : 0xa0ba8e,
+      color: this.currentWeather.season === 'autumn' ? 0xcda054 : isArctic ? 0x94aca6 : 0xaac296,
       map: this.textures.shrubLeafMap,
-      alphaTest: 0.3,
-      side: THREE.FrontSide,
-      roughness: 0.95,
+      vertexColors: true,
+      alphaTest: 0.28,
+      side: THREE.DoubleSide,
+      roughness: 0.92,
       metalness: 0.01,
       envMapIntensity: 0.22,
     });
-    applyWindSway(bushMat, this.windTimeUniform, 0.07, 0.14);
+    applyWindSway(bushMat, this.windTimeUniform, 0.07, 0.14, this.windStrengthUniform, 1.3);
     const bushes = new THREE.InstancedMesh(this.bushGeo, bushMat, bushCount);
     bushes.castShadow = true;
     bushes.receiveShadow = true;
@@ -5205,14 +5210,14 @@ export class FishingWorld3D {
       if (Math.abs(x) < 6.5 && z > -12 && z < 8) continue;
       if (Math.hypot(x - -14.5, z - 11.8) < 5.4) continue;
       if (Math.hypot(x - 11.0, z - 9.2) < 4.6) continue;
-      const s = 0.82 + hash01(i * 6.3) * 0.88;
+      const s = 0.82 + hash01(i * 6.3) * 0.92;
       const by = shoreHeightAt(x, z) - 0.06;
       _v1.set(x, by, z);
       _quat.setFromAxisAngle(_v2.set(0, 1, 0), hash01(i * 4.9) * Math.PI * 2);
-      _scale.set(s * 1.1, s, s * 1.1);
+      _scale.set(s * (0.95 + hash01(i * 5.7) * 0.28), s * (0.85 + hash01(i * 5.1) * 0.35), s * (0.95 + hash01(i * 5.7) * 0.28));
       _mat.compose(_v1, _quat, _scale);
       bushes.setMatrixAt(bIdx, _mat);
-      _color.setHex(0xffffff).offsetHSL((hash01(i * 3.1) - 0.5) * 0.04, 0, (hash01(i * 7.3) - 0.5) * 0.12);
+      _color.setHex(0xffffff).offsetHSL((hash01(i * 3.1) - 0.5) * 0.04, 0, (hash01(i * 7.3) - 0.5) * 0.14);
       bushes.setColorAt(bIdx, _color);
       bIdx++;
     }
@@ -5222,56 +5227,124 @@ export class FishingWorld3D {
     bushes.computeBoundingSphere();
     this.lakePropsGroup.add(bushes);
 
-    // 2. Lush Swaying Shoreline & Meadow Grass Tufts around all 360° of the lake bank
-    const grassCount = this.graphicsQuality === 'eco' ? 300 : this.graphicsQuality === 'balanced' ? 540 : 760;
-    const grassColorHex =
+    // 2. Realistic Multi-Height 3D Curved Grass Blades (Short Turf, Meadow Tussocks, Tall Sedge)
+    const grassSeasonTint =
       this.currentWeather.season === 'winter'
-        ? 0xcbd5d9
+        ? 0xbec2b4
         : this.currentWeather.season === 'autumn'
-          ? 0xd6b874
+          ? 0xd6b06c
           : this.currentWeather.season === 'spring'
-            ? 0xe8f5cf
-            : 0xffffff;
-    const grassMat = new THREE.MeshStandardMaterial({
-      color: grassColorHex,
-      map: this.textures.grassClusterMap,
-      alphaTest: 0.34,
-      side: THREE.DoubleSide,
-      roughness: 0.88,
-    });
-    applyWindSway(grassMat, this.windTimeUniform, 0.16, 0.05, this.windStrengthUniform);
-    const grassMesh = new THREE.InstancedMesh(this.grassTuftGeo, grassMat, grassCount);
-    grassMesh.receiveShadow = true;
-    let gIdx = 0;
-    for (let i = 0; i < grassCount; i++) {
-      const theta = hash01(i * 4.1) * Math.PI * 2;
-      const spread = i < grassCount * 0.68 ? 0.6 + hash01(i * 6.7) * 9.5 : 8.5 + hash01(i * 6.7) * 20;
-      const r = lakeRadiusAtAngle(theta) + spread;
-      const x = LAKE_CENTER_X + Math.cos(theta) * r;
-      const z = LAKE_CENTER_Z + Math.sin(theta) * r;
-      if (Math.abs(x) < 3.4 && z > -10 && z < 5.5) continue;
-      if (Math.hypot(x - -14.5, z - 11.8) < 4.5) continue;
-      if (Math.hypot(x - 11.0, z - 9.2) < 3.4) continue;
-      const s = 0.78 + hash01(i * 8.3) * 1.15;
-      const baseY = shoreHeightAt(x, z) - 0.05;
-      _v1.set(x, baseY, z);
-      _quat.setFromAxisAngle(_v2.set(0, 1, 0), hash01(i * 2.9) * Math.PI * 2);
-      _scale.set(s, s * (0.9 + hash01(i * 3.3) * 0.45), s);
-      _mat.compose(_v1, _quat, _scale);
-      grassMesh.setMatrixAt(gIdx, _mat);
-      _color.setHex(0xffffff).offsetHSL(
-        (hash01(i * 7.1) - 0.5) * 0.04,
-        0,
-        (hash01(i * 5.1) - 0.5) * 0.16,
-      );
-      grassMesh.setColorAt(gIdx, _color);
-      gIdx++;
+            ? 0xdeeac4
+            : 0xf4f2e8;
+    const gQuality = this.graphicsQuality === 'eco' ? 0.55 : this.graphicsQuality === 'balanced' ? 1.0 : 1.42;
+    const grassTiers: Array<{
+      geo: THREE.BufferGeometry;
+      count: number;
+      seed: number;
+      sway: number;
+      nearBand: number;
+      farBand: number;
+      nearRatio: number;
+      scaleMin: number;
+      scaleSpan: number;
+      heightMul: number;
+    }> = [
+      {
+        geo: this.grassShortGeo,
+        count: Math.round(760 * gQuality),
+        seed: 201,
+        sway: 0.1,
+        nearBand: 12.5,
+        farBand: 24,
+        nearRatio: 0.72,
+        scaleMin: 0.85,
+        scaleSpan: 0.65,
+        heightMul: 1.0,
+      },
+      {
+        geo: this.grassMedGeo,
+        count: Math.round(540 * gQuality),
+        seed: 503,
+        sway: 0.16,
+        nearBand: 11.5,
+        farBand: 22,
+        nearRatio: 0.68,
+        scaleMin: 0.82,
+        scaleSpan: 0.72,
+        heightMul: 1.05,
+      },
+      {
+        geo: this.grassTallGeo,
+        count: Math.round(280 * gQuality),
+        seed: 907,
+        sway: 0.22,
+        nearBand: 7.5,
+        farBand: 18,
+        nearRatio: 0.74,
+        scaleMin: 0.78,
+        scaleSpan: 0.68,
+        heightMul: 1.12,
+      },
+    ];
+
+    for (const tier of grassTiers) {
+      const grassMat = new THREE.MeshStandardMaterial({
+        color: grassSeasonTint,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        roughness: 0.74,
+        envMapIntensity: 0.32,
+      });
+      applyWindSway(grassMat, this.windTimeUniform, tier.sway, 0.02, this.windStrengthUniform, 1.6);
+      const grassMesh = new THREE.InstancedMesh(tier.geo, grassMat, tier.count);
+      grassMesh.receiveShadow = true;
+      let gIdx = 0;
+      for (let i = 0; i < tier.count * 2 && gIdx < tier.count; i++) {
+        const k = tier.seed + i * 2.13;
+        const theta = hash01(k * 4.1) * Math.PI * 2;
+        const spread =
+          i < tier.count * tier.nearRatio * 2
+            ? 0.45 + hash01(k * 6.7) * tier.nearBand
+            : 6.5 + hash01(k * 6.7) * tier.farBand;
+        const r = lakeRadiusAtAngle(theta) + spread;
+        const x = LAKE_CENTER_X + Math.cos(theta) * r;
+        const z = LAKE_CENTER_Z + Math.sin(theta) * r;
+        if (Math.abs(x) < 3.4 && z > -10 && z < 5.5) continue;
+        if (Math.hypot(x - -14.5, z - 11.8) < 4.5) continue;
+        if (Math.hypot(x - 11.0, z - 9.2) < 3.4) continue;
+        if (Math.hypot(x - -7.6, z - 8.2) < 1.5) continue; // Keep campfire ash ring bare!
+        // Organic patch clumping: thicker lush tufts near water edge, sparser patches inland
+        const patch = grassDensityNoise(x, z, tier.seed * 0.01);
+        const shoreBoost = spread < 4.5 ? 0.25 : 0;
+        if (patch + shoreBoost < 0.28 && hash01(k * 9.3) > 0.3) continue;
+
+        const sw = (tier.scaleMin + hash01(k * 8.3) * tier.scaleSpan) * (0.82 + patch * 0.34);
+        const sh = sw * (0.72 + hash01(k * 3.3) * 0.72) * tier.heightMul * (0.8 + patch * 0.42);
+        const baseY = shoreHeightAt(x, z) - 0.03;
+        _v1.set(x, baseY, z);
+        _euler.set(
+          (hash01(k * 1.9) - 0.5) * 0.16,
+          hash01(k * 2.9) * Math.PI * 2,
+          (hash01(k * 2.3) - 0.5) * 0.16,
+        );
+        _quat.setFromEuler(_euler);
+        _scale.set(sw, sh, sw);
+        _mat.compose(_v1, _quat, _scale);
+        grassMesh.setMatrixAt(gIdx, _mat);
+        _color.setHex(0xffffff).offsetHSL(
+          (hash01(k * 7.1) - 0.5) * 0.055,
+          (hash01(k * 7.9) - 0.5) * 0.12,
+          (hash01(k * 5.1) - 0.5) * 0.18,
+        );
+        grassMesh.setColorAt(gIdx, _color);
+        gIdx++;
+      }
+      grassMesh.count = gIdx;
+      grassMesh.instanceMatrix.needsUpdate = true;
+      if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
+      grassMesh.computeBoundingSphere();
+      this.lakePropsGroup.add(grassMesh);
     }
-    grassMesh.count = gIdx;
-    grassMesh.instanceMatrix.needsUpdate = true;
-    if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
-    grassMesh.computeBoundingSphere();
-    this.lakePropsGroup.add(grassMesh);
 
     // 3. Cattail Reeds with Dark Velvety Seed Heads clustered in shallow bays around all 360°
     if (pal.hasReeds) {
@@ -7452,11 +7525,14 @@ export class FishingWorld3D {
     }
     this.crayfishTrapMeshes.clear();
     this.resizeObserver.disconnect();
-    this.trunkGeo.dispose();
+    this.pineTrunkGeo.dispose();
+    this.birchTrunkGeo.dispose();
     this.pineCanopyGeo.dispose();
     this.birchCanopyGeo.dispose();
     this.bushGeo.dispose();
-    this.grassTuftGeo.dispose();
+    this.grassShortGeo.dispose();
+    this.grassMedGeo.dispose();
+    this.grassTallGeo.dispose();
     this.boulderGeo.dispose();
     this.openWorldGroundGeo?.dispose();
     for (const tex of this.openWorldSignTextures) {

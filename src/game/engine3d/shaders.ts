@@ -644,12 +644,14 @@ export function applyWindSway(
   swayAmp: number,
   heightStart = 0.15,
   windStrengthUniform?: { value: number },
+  bendPower = 1.0,
 ): void {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWindTime = timeUniform;
     shader.uniforms.uSwayAmp = { value: swayAmp };
     shader.uniforms.uHeightStart = { value: heightStart };
     shader.uniforms.uWindStrength = windStrengthUniform ?? { value: 1.0 };
+    shader.uniforms.uBendPower = { value: bendPower };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -657,19 +659,21 @@ export function applyWindSway(
          uniform float uWindTime;
          uniform float uSwayAmp;
          uniform float uHeightStart;
-         uniform float uWindStrength;`,
+         uniform float uWindStrength;
+         uniform float uBendPower;`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         float swayWeight = max(0.0, transformed.y - uHeightStart);
+         float swayBase = max(0.0, transformed.y - uHeightStart);
+         float swayWeight = uBendPower > 1.01 ? pow(swayBase, uBendPower) : swayBase;
          #ifdef USE_INSTANCING
            vec3 instOrigin = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
            float phase = dot(instOrigin.xz, vec2(0.24, 0.17));
          #else
            float phase = 0.0;
          #endif
-         float gust = sin(uWindTime * 1.9 - phase) + 0.45 * sin(uWindTime * 3.4 - phase * 1.8) + 0.22;
+         float gust = sin(uWindTime * 1.9 - phase) + 0.45 * sin(uWindTime * 3.4 - phase * 1.8) + 0.18;
          float eff = uSwayAmp * clamp(uWindStrength, 0.35, 2.2) * swayWeight;
          transformed.x += gust * eff;
          transformed.z += cos(uWindTime * 1.45 - phase * 0.85) * eff * 0.58;`,

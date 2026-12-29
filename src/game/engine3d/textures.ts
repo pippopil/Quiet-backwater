@@ -27,7 +27,9 @@ export interface TextureBundle {
   pineBarkNormal: THREE.CanvasTexture;
   birchBarkMap: THREE.CanvasTexture;
   pineBranchMap: THREE.CanvasTexture;
+  pineBoughSprayMap: THREE.CanvasTexture;
   birchLeafMap: THREE.CanvasTexture;
+  birchTwigClusterMap: THREE.CanvasTexture;
   shrubLeafMap: THREE.CanvasTexture;
   grassClusterMap: THREE.CanvasTexture;
   lilyPadMap: THREE.CanvasTexture;
@@ -1000,7 +1002,215 @@ function makeShrubFoliageTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Generates an alpha-cutout lakeside grass, sedge & wildflower tuft card.
+ * Generates a dedicated 512x512 horizontal/radial spruce bough spray alpha cutout
+ * (v=0 trunk side, v=1 outer needle tip). Never overwritten by a whole-tree photo!
+ */
+function makePineBoughSprayTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = createSeededRand(17071);
+
+  ctx.clearRect(0, 0, size, size);
+
+  const drawNeedlesAlong = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    count: number,
+    needleLen: number,
+    shadeBias: number,
+  ) => {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const segAng = Math.atan2(dy, dx);
+    for (let i = 0; i < count; i++) {
+      const t = i / Math.max(1, count - 1);
+      const px = x0 + dx * t;
+      const py = y0 + dy * t;
+      for (const side of [-1, 1]) {
+        const ang = segAng + side * (0.48 + rand() * 0.56);
+        const len = needleLen * (0.68 + rand() * 0.56) * (1 - t * 0.25);
+        const tipLight = shadeBias + (1 - py / size) * 0.24 + t * 0.22 + (rand() - 0.42) * 0.22;
+        const r = Math.min(255, Math.max(14, Math.round(30 * tipLight + (tipLight > 1.02 ? 12 : 0))));
+        const g = Math.min(255, Math.max(24, Math.round(62 * tipLight + (tipLight > 1.02 ? 16 : 0))));
+        const b = Math.min(255, Math.max(12, Math.round(34 * tipLight)));
+        ctx.strokeStyle = `rgb(${r},${g},${b})`;
+        ctx.lineWidth = 2.6 + rand() * 1.6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + Math.cos(ang) * len, py + Math.sin(ang) * len);
+        ctx.stroke();
+      }
+    }
+  };
+
+  // Main woody bough spine extending from bottom (trunk, y=506) toward top (outer tip, y=28)
+  ctx.strokeStyle = '#3c2a1c';
+  ctx.lineWidth = 10;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(256, 506);
+  ctx.quadraticCurveTo(252, 270, 256, 36);
+  ctx.stroke();
+
+  // Secondary lateral branchlets fanning outward like a real Norway spruce bough
+  const pairs = 9;
+  for (let p = 0; p < pairs; p++) {
+    const f = p / (pairs - 1);
+    const yBase = 472 - f * 392;
+    const reach = (1 - Math.pow(f, 0.92) * 0.78) * 195 + 24;
+    for (const side of [-1, 1]) {
+      const rLen = reach * (0.76 + rand() * 0.34);
+      const tipX = 256 + side * rLen;
+      const tipY = yBase - (44 + f * 38) * (0.75 + rand() * 0.4);
+      ctx.strokeStyle = '#3d2c1e';
+      ctx.lineWidth = Math.max(2.2, 5.4 - f * 2.8);
+      ctx.beginPath();
+      ctx.moveTo(256, yBase);
+      ctx.quadraticCurveTo(256 + side * rLen * 0.48, yBase - 14, tipX, tipY);
+      ctx.stroke();
+
+      // Tertiary sub-twigs packed with dense fine needles
+      const subCount = Math.max(2, Math.floor((1 - f * 0.5) * 4));
+      for (let s = 1; s <= subCount; s++) {
+        const st = s / (subCount + 0.6);
+        const sx = 256 + side * rLen * st;
+        const sy = yBase - (44 + f * 38) * st * 0.88;
+        const sr = (34 + (1 - f) * 24) * (0.65 + rand() * 0.4);
+        const ang = Math.atan2(tipY - yBase, tipX - 256) + side * (0.52 + rand() * 0.34);
+        drawNeedlesAlong(
+          sx,
+          sy,
+          sx + Math.cos(ang) * sr,
+          sy + Math.sin(ang) * sr,
+          11,
+          20 + (1 - f) * 8,
+          0.62 + st * 0.45,
+        );
+      }
+
+      drawNeedlesAlong(256, yBase, tipX, tipY, Math.floor(rLen / 9), 22 + (1 - f) * 8, 0.72 + f * 0.34);
+    }
+  }
+  drawNeedlesAlong(256, 480, 256, 26, 44, 24, 0.82);
+
+  // Defringe transparent pixels with dark pine green so mipmaps never halo
+  const frame = ctx.getImageData(0, 0, size, size);
+  const d = frame.data;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 12) {
+      d[i] = 28;
+      d[i + 1] = 48;
+      d[i + 2] = 26;
+    }
+  }
+  ctx.putImageData(frame, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Generates a dedicated 512x512 airy birch/alder leafy twig cluster alpha cutout.
+ * Used across ~24 angled curved cluster cards per tree so sky peeks through real leaves.
+ */
+function makeBirchTwigClusterTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = createSeededRand(18191);
+
+  ctx.clearRect(0, 0, size, size);
+
+  // Fine branching woody twigs radiating from center-bottom
+  ctx.lineCap = 'round';
+  const branchTips: Array<[number, number]> = [];
+  for (let i = 0; i < 11; i++) {
+    const spread = ((i / 10) - 0.5) * 350 + (rand() - 0.5) * 32;
+    const h = 190 + rand() * 235;
+    const tx = 256 + spread;
+    const ty = 465 - h;
+    ctx.strokeStyle = '#4b3b2c';
+    ctx.lineWidth = 4.2 + rand() * 1.8;
+    ctx.beginPath();
+    ctx.moveTo(256, 470);
+    ctx.quadraticCurveTo(256 + spread * 0.42, 465 - h * 0.56, tx, ty);
+    ctx.stroke();
+    branchTips.push([tx, ty]);
+  }
+
+  // Serrated birch-like ovate-diamond leaves clustered organically along the twigs
+  for (let i = 0; i < 165; i++) {
+    let lx: number;
+    let ly: number;
+    if (i < 110) {
+      const tip = branchTips[i % branchTips.length];
+      const t = 0.25 + rand() * 0.85;
+      lx = THREE.MathUtils.lerp(256, tip[0], t) + (rand() - 0.5) * 86;
+      ly = THREE.MathUtils.lerp(450, tip[1], t) + (rand() - 0.5) * 86;
+    } else {
+      const a = rand() * Math.PI * 2;
+      const rad = Math.pow(rand(), 0.7) * 195;
+      lx = 256 + Math.cos(a) * rad;
+      ly = 246 + Math.sin(a) * rad * 0.88;
+    }
+
+    const rot = rand() * Math.PI * 2;
+    const lw = 15 + rand() * 14;
+    const lh = 22 + rand() * 19;
+    const sunBoost = Math.max(0, 1 - ly / 460) * 0.44 + (rand() - 0.36) * 0.26;
+    const r = Math.min(255, Math.max(28, Math.round(74 + sunBoost * 82)));
+    const g = Math.min(255, Math.max(48, Math.round(118 + sunBoost * 88)));
+    const b = Math.min(255, Math.max(20, Math.round(42 + sunBoost * 34)));
+
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(rot);
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.beginPath();
+    ctx.moveTo(0, -lh * 0.62);
+    ctx.quadraticCurveTo(lw * 0.68, -lh * 0.12, lw * 0.48, lh * 0.32);
+    ctx.quadraticCurveTo(0, lh * 0.58, -lw * 0.48, lh * 0.32);
+    ctx.quadraticCurveTo(-lw * 0.68, -lh * 0.12, 0, -lh * 0.62);
+    ctx.fill();
+
+    // Fine leaf central vein
+    ctx.strokeStyle = `rgba(${Math.min(255, r + 30)},${Math.min(255, g + 34)},${Math.min(255, b + 14)},0.45)`;
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(0, -lh * 0.45);
+    ctx.lineTo(0, lh * 0.44);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Defringe transparent pixels with leaf olive so mipmaps never halo
+  const frame = ctx.getImageData(0, 0, size, size);
+  const d = frame.data;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 12) {
+      d[i] = 54;
+      d[i + 1] = 82;
+      d[i + 2] = 32;
+    }
+  }
+  ctx.putImageData(frame, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Generates a natural muted alpha-cutout grass & sedge tuft card (no cartoon dots).
  */
 function makeGrassClusterTexture(): THREE.CanvasTexture {
   const size = 256;
@@ -1012,33 +1222,24 @@ function makeGrassClusterTexture(): THREE.CanvasTexture {
 
   ctx.clearRect(0, 0, size, size);
 
-  for (let i = 0; i < 56; i++) {
-    const baseX = 22 + rand() * 212;
-    const height = 95 + rand() * 145;
-    const lean = (rand() - 0.5) * 108;
-    const width = 4 + rand() * 4.2;
+  for (let i = 0; i < 68; i++) {
+    const baseX = 18 + rand() * 220;
+    const height = 78 + rand() * 168;
+    const lean = (rand() - 0.5) * 96;
+    const width = 2.6 + rand() * 3.0;
+    const isDry = rand() > 0.78;
 
     const grad = ctx.createLinearGradient(baseX, 256, baseX + lean, 256 - height);
-    grad.addColorStop(0, '#233818');
-    grad.addColorStop(0.55, '#4b732d');
-    grad.addColorStop(1, rand() > 0.72 ? '#a5ae50' : '#7ca444');
+    grad.addColorStop(0, isDry ? '#2f2b16' : '#1f2e14');
+    grad.addColorStop(0.55, isDry ? '#6f6632' : '#456129');
+    grad.addColorStop(1, isDry ? '#a49552' : '#738e42');
 
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.moveTo(baseX - width * 0.5, 256);
-    ctx.quadraticCurveTo(baseX + lean * 0.35, 256 - height * 0.55, baseX + lean, 256 - height);
-    ctx.quadraticCurveTo(baseX + lean * 0.45 + width * 0.5, 256 - height * 0.52, baseX + width * 0.5, 256);
+    ctx.quadraticCurveTo(baseX + lean * 0.35, 256 - height * 0.58, baseX + lean, 256 - height);
+    ctx.quadraticCurveTo(baseX + lean * 0.45 + width * 0.5, 256 - height * 0.54, baseX + width * 0.5, 256);
     ctx.closePath();
-    ctx.fill();
-  }
-
-  // Tiny wildflower tips for photorealistic lakeside meadow life
-  for (let i = 0; i < 6; i++) {
-    const fx = 50 + rand() * 156;
-    const fy = 68 + rand() * 90;
-    ctx.fillStyle = i % 2 === 0 ? '#f6f0c8' : '#e8c448';
-    ctx.beginPath();
-    ctx.arc(fx, fy, 3.2, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -1472,9 +1673,15 @@ export function createTextureBundle(renderer: THREE.WebGLRenderer): TextureBundl
   pineBranchMap.anisotropy = maxAniso;
   upgradeTextureWithWhiteKeyedPhoto(SPRUCE_TEX_URL, pineBranchMap, [24, 46, 20]);
 
+  const pineBoughSprayMap = makePineBoughSprayTexture();
+  pineBoughSprayMap.anisotropy = maxAniso;
+
   const birchLeafMap = makeBirchLeafTexture();
   birchLeafMap.anisotropy = maxAniso;
   upgradeTextureWithWhiteKeyedPhoto(BIRCH_TEX_URL, birchLeafMap, [44, 72, 26]);
+
+  const birchTwigClusterMap = makeBirchTwigClusterTexture();
+  birchTwigClusterMap.anisotropy = maxAniso;
 
   const shrubLeafMap = makeShrubFoliageTexture();
   shrubLeafMap.anisotropy = maxAniso;
@@ -1577,7 +1784,9 @@ export function createTextureBundle(renderer: THREE.WebGLRenderer): TextureBundl
     pineBarkNormal: pineBarkNormHolder.tex,
     birchBarkMap,
     pineBranchMap,
+    pineBoughSprayMap,
     birchLeafMap,
+    birchTwigClusterMap,
     shrubLeafMap,
     grassClusterMap,
     lilyPadMap,
@@ -1617,7 +1826,9 @@ export function createTextureBundle(renderer: THREE.WebGLRenderer): TextureBundl
       pineBarkNormHolder.tex.dispose();
       birchBarkMap.dispose();
       pineBranchMap.dispose();
+      pineBoughSprayMap.dispose();
       birchLeafMap.dispose();
+      birchTwigClusterMap.dispose();
       shrubLeafMap.dispose();
       grassClusterMap.dispose();
       lilyPadMap.dispose();
